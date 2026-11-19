@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims.md).
+
+- After a compaction, the agent gets the session's exact facts back: the task as first asked, the
+  latest request, your instructions as typed, the test command and how it last ended, files
+  changed, open to-dos, an unresolved error and missing tools. In Claude Code and Codex, in either
+  mode, about 500 tokens once per compaction. `snout compact note off` turns it off. Offline, on 54
+  compactions in real Claude Code sessions (`bench/retention.mjs`), the context after compaction
+  held 46% of the facts the session had established with Claude Code's summary alone and 68% with
+  the note added.
+- `snout compact on` (or `snout compact 250k`) sets where Claude Code and Codex compact in this
+  project: `autoCompactWindow` in `.claude/settings.local.json`, and `model_auto_compact_token_limit`
+  in `.codex/config.toml` where Snout's Codex hooks are. On their 1M-context models Claude Code
+  compacts at about 967K tokens otherwise. Off by default; `snout compact off` removes only what
+  Snout wrote, and a value you set is never replaced.
+- Fixed: commands Claude Code ran through its PowerShell tool (Windows) now count for the test
+  command, errors and missing tools in a session's record, so the left-off note has them too.
+
 ## 0.3.7 (2026-11-18)
 
 Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims.md).

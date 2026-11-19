@@ -23,7 +23,10 @@ import { basename, join, relative, isAbsolute } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const LIB = process.env.SNOUT_LIB || fileURLToPath(new URL("../dist/lib.mjs", import.meta.url));
-const { sessionFacts, memoryText } = await import(pathToFileURL(LIB).href);
+const lib = await import(pathToFileURL(LIB).href);
+const { sessionFacts } = lib;
+// The note Snout gives after a compaction: afterCompaction since 0.3.8, memoryText in 0.3.0 and 0.3.1.
+const snoutNote = (facts, cwd) => (lib.afterCompaction ? lib.afterCompaction(facts, { session: "x" }) : lib.memoryText(facts, [], cwd));
 
 const args = process.argv.slice(2);
 const json = args.includes("--json");
@@ -90,7 +93,7 @@ function factsBefore(entries, end, cwd) {
         if (["Edit", "Write", "MultiEdit"].includes(b.name) && typeof f === "string") facts.set(`file:${f}`, { kind: "file", text: rel(f) });
       } else if (b.type === "tool_result") {
         const u = uses.get(b.tool_use_id);
-        if (u?.name !== "Bash") continue;
+        if (u?.name !== "Bash" && u?.name !== "PowerShell") continue;
         const out = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "");
         const cmd = String(u.input?.command ?? "");
         for (const re of MISSING) { const m = out.match(re); if (m) facts.set(`tool:${m[1]}`, { kind: "tool", text: m[1] }); }
@@ -124,6 +127,7 @@ function kept(fact, context) {
 
 const tmp = mkdtempSync(join(tmpdir(), "snout-retention-"));
 const rows = []; // one per (session, compaction round, fact)
+const noteChars = [];
 for (const file of files) {
   const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
   const entries = lines.map((l) => { try { return JSON.parse(l); } catch { return undefined; } });
@@ -154,7 +158,8 @@ for (const file of files) {
     // Snout's memory from the current build, computed on the transcript up to this compaction.
     const prefix = join(tmp, `p${rows.length}.jsonl`);
     writeFileSync(prefix, lines.slice(0, b).join("\n") + "\n");
-    const snout = memoryText(sessionFacts(prefix, cwd), [], cwd);
+    const snout = snoutNote(sessionFacts(prefix, cwd), cwd);
+    noteChars.push(snout.length);
     const facts = factsBefore(entries, b, cwd);
     for (const f of facts) {
       const a = kept(f, cc), s = kept(f, `${cc}\n${snout}`);
@@ -168,7 +173,7 @@ rmSync(tmp, { recursive: true, force: true });
 const pct = (xs, key) => (xs.length ? `${Math.round((100 * xs.filter((r) => r[key]).length) / xs.length)}%` : "—");
 // Written synchronously: process.exit would cut a piped console.log short.
 if (json) { writeFileSync(1, JSON.stringify(rows, null, 1) + "\n"); process.exit(0); }
-console.log(`${files.length} transcripts, ${new Set(rows.map((r) => r.file + r.round)).size} compactions, ${rows.length} fact checks\n`);
+console.log(`${files.length} transcripts, ${new Set(rows.map((r) => r.file + r.round)).size} compactions, ${rows.length} fact checks; Snout's note averages ${Math.round(noteChars.reduce((a, b) => a + b, 0) / Math.max(1, noteChars.length))} characters (${noteChars.filter((n) => n === 0).length} compactions got none)\n`);
 const table = (title, xs) => {
   console.log(title);
   console.log("  kind   n     CC exact  CC loose   +Snout exact  +Snout loose");

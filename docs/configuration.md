@@ -19,6 +19,8 @@ stores only the keys you set, so upgrades can move the defaults under you.
   "memoryHint": true,             // one line at session start saying earlier sessions and history are on record
   "memoryRecent": false,          // experiment: an index of the three newest sessions under that line
   "memoryLeftOff": true,          // where the last session left off, on a first prompt that continues it
+  "memoryCompact": true,          // the session's exact facts, right after each compaction
+  "compactAt": 300000,            // written by `snout compact on`: the compaction point Snout set (unset by default)
   "memoryNotes": false,           // true: add a saved note to the prompt it fits (opt-in)
   "memoryBudget": 600             // tokens of automatic notes per prompt, when memoryNotes is on
 }
@@ -113,6 +115,17 @@ that work is still unfinished here (within 7 days) and the prompt asks to contin
 its files; any other prompt gets nothing. The note stays within `memoryBudget`. `memoryNotes` shows
 it too. Measured with Claude Code against the session-start line alone
 ([memory](memory.md#what-has-been-measured)).
+
+`memoryCompact` (default on since 0.3.8; `snout compact note on|off`, or `SNOUT_MEMORY_COMPACT=0|1`):
+in either mode, right after Claude Code or Codex compacts a session, the agent gets that session's
+exact facts from its transcript: the task, the latest request, your instructions as typed, the test
+command and its last result, files changed, open to-dos, an unresolved error and missing tools. About
+500 tokens, once per compaction ([memory](memory.md#how-agents-get-it)).
+
+`compactAt` (unset by default; `snout compact on|off|<size>`): the compaction point Snout wrote into
+this project's agent settings, `autoCompactWindow` for Claude Code and `model_auto_compact_token_limit`
+for Codex. Snout keeps it here so it replaces and removes only its own value. Edit it with the
+command, not by hand: the agents read their own files, not this key.
 
 `memoryNotes` (default off; `snout memory notes on|off`, or `SNOUT_MEMORY_NOTES=0|1`): in enforce mode,
 add the saved notes that fit a prompt to it, each with where it came from, once per session. It is off

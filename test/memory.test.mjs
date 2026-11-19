@@ -42,15 +42,21 @@ test("facts from before the compaction survive verbatim: the test command, what'
   assert.equal(f.request, "Issue 1: fix the HNF rank bug", "the compaction summary is not a request");
 });
 
-test("SessionStart after a compaction adds nothing: Claude Code's summary carries on", () => {
+test("SessionStart after a compaction gives the session's facts back; with the note off it adds nothing", () => {
   const dir = mkdtempSync(join(tmpdir(), "snout-mem-cli-"));
   const transcript = session(dir);
   mkdirSync(join(dir, ".snout"), { recursive: true });
   writeFileSync(join(dir, ".snout", "config.json"), JSON.stringify({ mode: "enforce" }));
   const input = JSON.stringify({ hook_event_name: "SessionStart", source: "compact", session_id: "s1", transcript_path: transcript, cwd: dir });
-  const r = spawnSync(process.execPath, [CLI, "session-start"], { cwd: dir, input, encoding: "utf8", env: { ...process.env, SNOUT_MODE: "" } });
+  const env = { ...process.env, SNOUT_MODE: "", SNOUT_MEMORY_COMPACT: "" };
+  const r = spawnSync(process.execPath, [CLI, "session-start"], { cwd: dir, input, encoding: "utf8", env });
   assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stdout, /additionalContext/);
+  const note = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? "";
+  assert.match(note, /before the compaction/);
+  assert.match(note, /sympy\/matrices\/normalforms\.py/);
+  const off = spawnSync(process.execPath, [CLI, "session-start"], { cwd: dir, input, encoding: "utf8", env: { ...env, SNOUT_MEMORY_COMPACT: "0" } });
+  assert.equal(off.status, 0, off.stderr);
+  assert.doesNotMatch(off.stdout, /additionalContext/);
 });
 
 test("only a real test-runner run counts as how tests run, not a script that mentions one", () => {
@@ -186,7 +192,7 @@ test("in a transcript too long to read whole, the first request still comes from
   assert.equal(f.request, "Now update the changelog.");
 });
 
-test("Codex rollout gives the same test and missing-tool facts; SessionStart after a compaction adds nothing", () => {
+test("Codex rollout gives the same test and missing-tool facts, and SessionStart after a compaction gives them back", () => {
   const dir = mkdtempSync(join(tmpdir(), "snout-codex-mem-"));
   mkdirSync(join(dir, ".snout"));
   const file = join(dir, "rollout.jsonl");
@@ -204,9 +210,11 @@ test("Codex rollout gives the same test and missing-tool facts; SessionStart aft
   assert.equal(facts.request, "Fix the HNF rank bug");
   assert.equal(facts.test.command, "python bin/test sympy/matrices/tests/test_normalforms.py");
   assert.deepEqual(facts.missing, [{ name: "pytest", evidence: "No module named pytest" }]);
-  const r = spawnSync(process.execPath, [CLI, "hook", "codex", "SessionStart"], { cwd: dir, input: JSON.stringify({ hook_event_name: "SessionStart", source: "compact", session_id: "s1", transcript_path: file, cwd: dir }), encoding: "utf8", env: { ...process.env, SNOUT_MODE: "" } });
+  const r = spawnSync(process.execPath, [CLI, "hook", "codex", "SessionStart"], { cwd: dir, input: JSON.stringify({ hook_event_name: "SessionStart", source: "compact", session_id: "s1", transcript_path: file, cwd: dir }), encoding: "utf8", env: { ...process.env, SNOUT_MODE: "", SNOUT_MEMORY_COMPACT: "" } });
   assert.equal(r.status, 0, r.stderr);
-  assert.doesNotMatch(r.stdout, /additionalContext/);
+  const note = JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? "";
+  assert.match(note, /Tests run here with: `python bin\/test sympy\/matrices\/tests\/test_normalforms\.py` \(last result: .*12 passed/);
+  assert.match(note, /Not available here: pytest/);
 });
 
 test("current Codex CommandExecution rollout records give exact command results", () => {

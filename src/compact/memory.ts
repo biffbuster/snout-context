@@ -26,7 +26,9 @@ const RAN = /\b\d+ (passed|failed|errors?|skipped)\b|\bRan \d+ tests?\b|tests fi
 const COUNTED = /\b\d+ (?:passed|failed|errors?|skipped)\b|\bRan \d+ tests?\b|\bTests?:\s+\d+|^[#ℹ]?\s*pass\s+\d+\s*$/;
 const GO_FAIL =/^(?:--- FAIL:|FAIL\b)/m;
 /** First words that only mention a runner (`grep pytest`, `pip install pytest`), never run one. */
-const NOT_RUNNER = new Set(["cat", "grep", "rg", "sed", "awk", "head", "tail", "echo", "printf", "ls", "find", "pip", "pip3", "conda", "apt", "apt-get", "brew", "which", "type", "man"]);
+const NOT_RUNNER = new Set(["cat", "grep", "rg", "sed", "awk", "head", "tail", "echo", "printf", "ls", "find", "pip", "pip3", "conda", "apt", "apt-get", "brew", "which", "type", "man",
+  // PowerShell's own, as Claude Code's PowerShell tool runs them (matched lowercased).
+  "get-content", "gc", "select-string", "sls", "get-childitem", "gci", "dir", "write-output", "write-host", "get-command", "gcm", "format-list", "out-string"]);
 
 /**
  * The test-runner part of a shell command, or undefined when none runs one. The runner must appear
@@ -290,7 +292,8 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       }
       if (b.type !== "tool_result") continue;
       const use = uses.get(b.tool_use_id);
-      if (use?.name !== "Bash") continue;
+      // Claude Code on Windows runs commands through its PowerShell tool as well as Bash.
+      if (use?.name !== "Bash" && use?.name !== "PowerShell") continue;
       const command = String(use.input?.command ?? "");
       const out = resultText(b.content);
       // Only test runs: a wait loop or a one-off probe that ran long says nothing about how to test here.
@@ -323,7 +326,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       }
       // A file printed or searched may contain error text; only a command that ran can fail.
       // `cd dir && grep ...` prints as plainly as `grep ...`.
-      const prints = NOT_RUNNER.has(command.trim().replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").split(/\s+/)[0] ?? "");
+      const prints = NOT_RUNNER.has((command.trim().replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").split(/\s+/)[0] ?? "").toLowerCase());
       const err = missing || prints ? undefined : errorLine(out);
       const cmd = oneLine(command, 160);
       if (err && !(runner && PASSED(verdict))) facts.error = { line: oneLine(err, 200), command: cmd };

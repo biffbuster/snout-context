@@ -45,6 +45,7 @@ import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { codexSessionFacts, sessionFacts } from "./compact/memory.js";
 import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
+import { clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
@@ -56,7 +57,7 @@ import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
 import { auditCi, renderCi } from "./audit/ci.js";
 import { docWindow, type DocWindow } from "./gate/longdoc.js";
-import { asksToContinue, captureSession, COMMITS, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
+import { afterCompaction, asksToContinue, captureSession, COMMITS, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
 import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
 import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, type ImportResult } from "./memory/history.js";
@@ -404,6 +405,7 @@ function dispatch(command: string, input: HookInput): void {
     case "replay": return cmdReplay(paths, process.argv.slice(3));
     case "statusline": return cmdStatusline(paths, cfg);
     case "mode": return cmdMode(paths, cfg, process.argv[3]);
+    case "compact": return cmdCompact(paths, cfg, process.argv.slice(3));
     case "allow": return cmdAllow(paths, cfg, process.argv[3]);
     case "apply": return cmdApply(paths, cfg, process.argv.slice(3));
     case "explain": return cmdExplain(paths, cfg, process.argv.slice(3));
@@ -605,14 +607,35 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   startImport(paths, cfg);
   const nudge = importNudge(paths, cfg);
   const brief = startBrief(input, paths, cfg, session);
-  const withBrief = (out: Record<string, unknown>) => (brief ? { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: brief } } : out);
+  const restored = afterCompactNote(input, paths, cfg, session);
+  const context = [brief, restored].filter(Boolean).join("\n\n");
+  const withBrief = (out: Record<string, unknown>) => (context ? { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } : out);
   const s = summarizeLedger(readDecisions(paths.ledger, 5000));
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}\n${nudge}` : report })));
   const kept = s.today.heldBack ? ` · ~${fmtTokens(s.today.heldBack)} tokens kept out today` : "";
   const dash = liveDashboard(configDir(), paths.projectDir);
   const where = dash ? ` · dashboard http://127.0.0.1:${dash.port}/` : " · `snout dashboard` to watch it live";
-  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${where}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${nudge ? `\n${nudge}` : ""}` })));
+  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${where}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${restored ? " · facts from before the compaction given back" : ""}${nudge ? `\n${nudge}` : ""}` })));
+}
+
+/**
+ * Right after a compaction (SessionStart with source "compact", in Claude Code and Codex): the session's
+ * own facts from its transcript (memory/memory.ts afterCompaction), in either mode, on unless
+ * memoryCompact is false. Its record is brought up to date first, so the note's pointer opens it.
+ */
+function afterCompactNote(input: HookInput, paths: Paths, cfg: Config, session: string): string {
+  if ((input.source ?? input.session_start_reason) !== "compact" || cfg.memory === false || cfg.memoryCompact === false || !input.transcript_path || replayDir) return "";
+  try {
+    const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
+    const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts) ?? readCard(paths.snoutDir, session);
+    const text = afterCompaction(facts, { session: card ? session : undefined });
+    if (text) appendRow(join(paths.snoutDir, "recall.jsonl"), { ts: new Date().toISOString(), session, kind: "after-compact", tokensEst: estimateTokens(Buffer.byteLength(text), "x.md") });
+    return text;
+  } catch (err) {
+    recordError("afterCompact", err);
+    return "";
+  }
 }
 
 
@@ -2921,6 +2944,50 @@ function cmdMode(paths: Paths, cfg: Config, next?: string): void {
   if (next !== "observe") say("If Snout trims a file you need, `snout allow <file>` (or the button on the dashboard) keeps it whole.");
 }
 
+/**
+ * `snout compact [on|off|<size>|note on|off]`: where Claude Code and Codex compact in this project
+ * (gate/compact.ts), and the facts given back after each compaction (afterCompactNote).
+ */
+function cmdCompact(paths: Paths, cfg: Config, args: string[]): void {
+  const [what, arg] = args;
+  if (what === "note") {
+    if (arg !== "on" && arg !== "off") return say(`The note after a compaction is ${cfg.memoryCompact !== false ? "on" : "off"}. Usage: snout compact note on|off`);
+    setConfigKey(paths.config, "memoryCompact", arg === "on" ? undefined : false);
+    return say(arg === "on" ? "After each compaction, the agent gets this session's exact facts back: the task, your instructions as typed, the test command, files changed, open to-dos." : "No note after a compaction.");
+  }
+  if (what === "off") {
+    const removed = clearCompactPoint(paths.projectDir, cfg.compactAt);
+    setConfigKey(paths.config, "compactAt", undefined);
+    return say(removed ? "Removed the compaction point Snout set. The agents compact at their defaults again (Claude Code: near the model's context limit)." : "Snout had set no compaction point here; nothing changed.");
+  }
+  const at = what === "on" ? DEFAULT_COMPACT_AT : what ? parseCompactAt(what) : undefined;
+  if (what && at === undefined) return say("Usage: snout compact on|off, snout compact <size> (e.g. 250k), snout compact note on|off");
+  if (at !== undefined) {
+    if (at < MIN_COMPACT_AT) return say(`Claude Code compacts no earlier than ${fmtCompactAt(MIN_COMPACT_AT)} tokens. Pick ${fmtCompactAt(MIN_COMPACT_AT)} or more.`);
+    const change = setCompactPoint(paths.projectDir, at, cfg.compactAt);
+    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", Math.min(1_000_000, at));
+    const point = compactPoint(paths.projectDir, Math.min(1_000_000, at));
+    const lines = [
+      change.claude === "written" ? `Claude Code compacts this project's sessions at ${fmtCompactAt(at)} tokens (autoCompactWindow in .claude/settings.local.json; takes effect in new sessions).`
+        : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point.claude?.value)}) in .claude/settings.local.json. Remove it there to let Snout set one.`
+        : "Claude Code: .claude/settings.local.json isn't valid JSON, so Snout left it alone.",
+      ...(change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`]
+        : change.codex === "kept" ? [`Codex: kept your own model_auto_compact_token_limit (${point.codex?.value}) in .codex/config.toml.`] : []),
+      ...(point.env ? [`Note: CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env} is set in this environment and wins over the setting.`] : []),
+      cfg.memoryCompact === false ? "The note after a compaction is off (snout compact note on)." : "After each compaction the agent gets this session's exact facts back. Undo with: snout compact off",
+    ];
+    return say(lines.join("\n"));
+  }
+  const point = compactPoint(paths.projectDir, cfg.compactAt);
+  const where = (p?: { value: unknown; mine: boolean }) => (p ? `${typeof p.value === "number" ? fmtCompactAt(p.value) : String(p.value)} tokens${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default");
+  say([
+    `Claude Code compacts at: ${point.env ? `${point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
+    ...(point.codex || cfg.compactAt ? [`Codex compacts at: ${where(point.codex)}`] : []),
+    `Note after a compaction: ${cfg.memoryCompact !== false ? "on" : "off"}`,
+    "Usage: snout compact on (300k) | <size> | off · snout compact note on|off",
+  ].join("\n"));
+}
+
 function cmdAllow(paths: Paths, cfg: Config, target?: string): void {
   if (!target) {
     say("Usage: /snout:allow <path-or-glob>");
@@ -3410,6 +3477,7 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout replay [files]       what Snout would have saved on past sessions, offline (--last N, --compact-at 300k, --json)
   snout dashboard            live savings in the browser
   snout mode observe|enforce trim nothing, or trim low-value reads (memory works in both)
+  snout compact on|off       compact long sessions at 300k tokens (or e.g. 250k); facts come back after each
   snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions

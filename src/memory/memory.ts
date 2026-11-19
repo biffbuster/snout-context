@@ -627,6 +627,66 @@ function withoutStops(text: string): { text: string; stopped: boolean } {
   return stopped && kept.length ? { text: kept.join(" "), stopped } : { text, stopped: false };
 }
 
+// ---------- After a compaction ----------
+
+/**
+ * About 600 tokens. Given once per compaction, so with compaction at 300k (`snout compact on`) it is a
+ * fraction of a percent of what the compaction saves.
+ */
+const MAX_AFTER_COMPACT_CHARS = 2400;
+/** The changed-files line's share: about 22 paths of this repo's length. */
+const FILES_CHARS = 800;
+
+/**
+ * The same session's exact facts, right after a compaction: what was asked, the user's instructions as
+ * typed, how tests run and how they last ended, the files changed, open to-dos and an error not yet
+ * resolved. A compaction summary paraphrases, and paraphrase loses what the next step depends on: in the
+ * long-session run of 2026-10-09, after compacting the agent no longer knew how the project's tests ran,
+ * installed another runner and waited out the time limit. Unlike the left-off note this is the session's
+ * own work, so where it was told to stop is kept: that limit still applies. "" when the transcript holds
+ * nothing past the request itself, which the summary already carries.
+ */
+export function afterCompaction(facts: SessionFacts, opts: { session?: string } = {}): string {
+  type Part = { rank: number; line: string };
+  const parts: Part[] = [];
+  const goal = facts.goal ?? facts.request;
+  if (goal) parts.push({ rank: 2, line: `- The task, as first asked: "${clipProse(goal, 700)}"` });
+  const sameAsk = !!facts.goal && !!facts.request && clip(facts.goal, GOAL_CHARS).startsWith(clip(facts.request, GOAL_CHARS).replace(/…$/, ""));
+  if (facts.goal && facts.request && !sameAsk) parts.push({ rank: 3, line: `- Latest request: "${clipProse(facts.request, 400)}"` });
+  // The newest instructions are the ones a long session most often loses; the oldest go first when room is short.
+  const rules = facts.rules.slice(-8);
+  if (rules.length) parts.push({ rank: 1, line: [`- The user's instructions this session, as typed (oldest first; where two conflict, the later holds):`, ...rules.map((r) => `  - "${clipProse(r, 240)}"`)].join("\n") });
+  if (facts.test) parts.push({ rank: 1, line: `- Tests run here with: \`${clip(facts.test.command, 160)}\`${facts.test.result ? ` (last result: ${clip(facts.test.result, 100)})` : ""}` });
+  if (facts.error) parts.push({ rank: 1, line: `- Unresolved: ${clip(facts.error.line, 160)} (from \`${clip(facts.error.command, 80)}\`)` });
+  if (facts.todos.length) parts.push({ rank: 2, line: `- To-dos still open: ${facts.todos.slice(0, 6).map((t) => `"${clipProse(t, 120)}"`).join("; ")}` });
+  // Newest first in the record; the newest are what the work is on now. Whole paths, as many as fit in
+  // FILES_CHARS, so the agent can open one as written.
+  const files: string[] = [];
+  for (const f of facts.changed) {
+    const p = clip(f, 120);
+    if (files.join(", ").length + p.length + 2 > FILES_CHARS) break;
+    files.push(p);
+  }
+  if (files.length) parts.push({ rank: 2, line: `- Files changed this session, newest first: ${files.join(", ")}${facts.changed.length > files.length ? ` (and ${facts.changed.length - files.length} earlier)` : ""}` });
+  const missing = facts.missing.slice(0, 4);
+  if (missing.length) parts.push({ rank: 2, line: `- Not available here: ${missing.map((m) => `${clip(m.name, 40)} (${clip(m.evidence, 80)})`).join("; ")}` });
+  for (const s of facts.slow.slice(0, 2)) parts.push({ rank: 3, line: `- Ran past the tool's time limit (run something narrower): \`${clip(s, 140)}\`` });
+  // The request alone is in the summary already.
+  if (!parts.some((p) => !p.line.startsWith("- The task") && !p.line.startsWith("- Latest request"))) return "";
+  const head = "Snout memory: exact facts from this session before the compaction, from its transcript. The summary above may have paraphrased them; the user's words are quoted as typed. Check them against the code before relying on them.";
+  const pointer = opts.session ? `\n- The rest is in its record: snout_memory_fetch session:${opts.session}` : "";
+  const render = (ps: Part[]) => [head, ...ps.map((p) => p.line)].join("\n");
+  let kept = parts;
+  // What a summary drops and the next step needs is cut last: the least needed go first, newest first within a rank.
+  while (render(kept).length + pointer.length > MAX_AFTER_COMPACT_CHARS && kept.length > 1) {
+    const worst = Math.max(...kept.map((p) => p.rank));
+    const i = kept.map((p) => p.rank).lastIndexOf(worst);
+    kept = kept.filter((_, j) => j !== i);
+  }
+  const text = render(kept);
+  return text.length + pointer.length > MAX_AFTER_COMPACT_CHARS ? `${text.slice(0, MAX_AFTER_COMPACT_CHARS - pointer.length - 1)}…${pointer}` : text + pointer;
+}
+
 /** Whether a prompt asks to pick up earlier work. "Finish the checkout work" does; "run the tests before you finish" doesn't. */
 export const asksToContinue = (prompt: string): boolean =>
   /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b/i.test(proseOf(prompt));
