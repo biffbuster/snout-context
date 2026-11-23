@@ -156,23 +156,28 @@ test("sizes read the way Claude Code's /autocompact reads them", () => {
   assert.equal(parseCompactAt("lots"), undefined);
 });
 
-test("snout compact on writes Claude Code's setting, keeps the rest of the file, and off removes only its own", () => {
+test("snout compact on writes Claude Code's window 33k above the point, keeps the rest of the file, and off removes only its own", () => {
   const p = project();
   const file = join(p.root, ".claude", "settings.local.json");
   mkdirSync(join(p.root, ".claude"));
   writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash(npm test)"] } }));
   const on = p.cli(["compact", "on"]);
   assert.equal(on.status, 0, on.stderr);
-  assert.match(on.stdout, /compacts this project's sessions at 300k tokens/);
+  assert.match(on.stdout, /compacts this project's sessions at about 300k tokens \(autoCompactWindow 333000/);
   let s = JSON.parse(readFileSync(file, "utf8"));
-  assert.equal(s.autoCompactWindow, 300_000);
+  // Claude Code compacts about 33k below its window (a 100k window compacted at 67-68k).
+  assert.equal(s.autoCompactWindow, 333_000);
   assert.deepEqual(s.permissions, { allow: ["Bash(npm test)"] });
   assert.equal(JSON.parse(readFileSync(join(p.root, ".snout", "config.json"), "utf8")).compactAt, 300_000);
   assert.ok(!existsSync(join(p.root, ".codex", "config.toml")), "no Codex config in a project without Snout's Codex hooks");
   // A new size replaces Snout's own value.
   p.cli(["compact", "250k"]);
-  assert.equal(JSON.parse(readFileSync(file, "utf8")).autoCompactWindow, 250_000);
-  assert.match(p.cli(["compact"]).stdout, /250k tokens \(set by Snout\)/);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).autoCompactWindow, 283_000);
+  assert.match(p.cli(["compact"]).stdout, /about 250k tokens \(autoCompactWindow 283k\) \(set by Snout\)/);
+  // The earliest Claude Code allows: its smallest window, 100k, compacts at about 67k.
+  assert.match(p.cli(["compact", "50k"]).stdout, /no earlier than 67k tokens/);
+  p.cli(["compact", "67k"]);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).autoCompactWindow, 100_000);
   const off = p.cli(["compact", "off"]);
   assert.match(off.stdout, /Removed the compaction point Snout set/);
   s = JSON.parse(readFileSync(file, "utf8"));
@@ -189,7 +194,8 @@ test("a compaction point the user set is never replaced or removed", () => {
   assert.equal(JSON.parse(readFileSync(file, "utf8")).autoCompactWindow, 500_000);
   assert.equal(clearCompactPoint(root, 300_000), false);
   assert.equal(JSON.parse(readFileSync(file, "utf8")).autoCompactWindow, 500_000);
-  assert.deepEqual(compactPoint(root, 300_000).claude, { value: 500_000, mine: false, file });
+  assert.deepEqual(compactPoint(root, 300_000).claude, { value: 500_000, point: 467_000, mine: false, file });
+  assert.equal(compactPoint(root, 467_000).claude.mine, true, "Snout's own point is the window less the reserve");
   assert.equal(compactPoint(root, undefined, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" }).env, "200000");
 });
 

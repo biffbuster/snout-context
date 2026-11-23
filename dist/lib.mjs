@@ -8177,8 +8177,13 @@ var beforeAsOf = (at, asOf) => asOf === void 0 || Date.parse(at) < Date.parse(as
 import { existsSync as existsSync21, mkdirSync as mkdirSync14, readFileSync as readFileSync21 } from "node:fs";
 import { join as join28 } from "node:path";
 var DEFAULT_COMPACT_AT = 3e5;
-var MIN_COMPACT_AT = 1e5;
-var MAX_COMPACT_AT = 1e6;
+var CLAUDE_COMPACT_RESERVE = 33e3;
+var CLAUDE_MIN_WINDOW = 1e5;
+var CLAUDE_MAX_WINDOW = 1e6;
+var MIN_COMPACT_AT = CLAUDE_MIN_WINDOW - CLAUDE_COMPACT_RESERVE;
+var MAX_COMPACT_AT = CLAUDE_MAX_WINDOW - CLAUDE_COMPACT_RESERVE;
+var claudeWindow = (at) => at + CLAUDE_COMPACT_RESERVE;
+var claudePointOf = (window) => window - CLAUDE_COMPACT_RESERVE;
 var CODEX_KEY = "model_auto_compact_token_limit";
 var CODEX_MARK = "# set by snout compact";
 function parseCompactAt(text) {
@@ -8214,7 +8219,8 @@ function codexLine(lines) {
 function compactPoint(projectDir, mine, env = process.env) {
   const out = {};
   const settings = readJson(claudeFile(projectDir));
-  if (settings && settings.autoCompactWindow !== void 0) out.claude = { value: settings.autoCompactWindow, mine: mine !== void 0 && settings.autoCompactWindow === mine, file: claudeFile(projectDir) };
+  const w = settings?.autoCompactWindow;
+  if (settings && w !== void 0) out.claude = { value: w, ...typeof w === "number" ? { point: claudePointOf(w) } : {}, mine: mine !== void 0 && w === claudeWindow(mine), file: claudeFile(projectDir) };
   try {
     const lines = readFileSync21(codexFile(projectDir), "utf8").split(/\r?\n/);
     const i = codexLine(lines);
@@ -8226,13 +8232,14 @@ function compactPoint(projectDir, mine, env = process.env) {
 }
 function setCompactPoint(projectDir, tokens2, mine) {
   const at = Math.min(MAX_COMPACT_AT, Math.max(MIN_COMPACT_AT, Math.round(tokens2)));
-  const change = { claude: "written", codex: "skipped" };
+  const window = claudeWindow(at);
+  const change = { at, claude: "written", codex: "skipped" };
   const file3 = claudeFile(projectDir);
   const settings = readJson(file3);
   if (!settings) change.claude = "unreadable";
-  else if (settings.autoCompactWindow !== void 0 && settings.autoCompactWindow !== mine && settings.autoCompactWindow !== at) change.claude = "kept";
+  else if (settings.autoCompactWindow !== void 0 && (mine === void 0 || settings.autoCompactWindow !== claudeWindow(mine)) && settings.autoCompactWindow !== window) change.claude = "kept";
   else {
-    settings.autoCompactWindow = at;
+    settings.autoCompactWindow = window;
     mkdirSync14(join28(projectDir, ".claude"), { recursive: true });
     writeAtomic(file3, JSON.stringify(settings, null, 2) + "\n");
   }
@@ -8260,7 +8267,7 @@ function clearCompactPoint(projectDir, mine) {
   let removed = false;
   const file3 = claudeFile(projectDir);
   const settings = readJson(file3);
-  if (settings && mine !== void 0 && settings.autoCompactWindow === mine) {
+  if (settings && mine !== void 0 && settings.autoCompactWindow === claudeWindow(mine)) {
     delete settings.autoCompactWindow;
     writeAtomic(file3, JSON.stringify(settings, null, 2) + "\n");
     removed = true;
@@ -8954,6 +8961,7 @@ export {
   claudeMdLine,
   claudeRequests,
   claudeSlug,
+  claudeWindow,
   clearCompactPoint,
   closeIndex,
   closestInMeaning,

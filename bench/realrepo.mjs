@@ -77,7 +77,7 @@ const MCP_URL = "https://api.githubcopilot.com/mcp/x/issues/readonly";
 // --compact-at 100k: every arm's Claude Code compacts at this many tokens (autoCompactWindow in the
 // arm's local project settings, .claude/settings.local.json, where `snout compact` writes it); an arm
 // named with its own point (plain@100k) uses that one instead; without either, Claude Code's own point.
-const { parseCompactAt, setCompactPoint } = await import(pathToFileURL(join(REPO, "dist/lib.mjs")).href);
+const { claudeWindow, parseCompactAt, setCompactPoint } = await import(pathToFileURL(join(REPO, "dist/lib.mjs")).href);
 const COMPACT_AT = typeof args["compact-at"] === "string" ? parseCompactAt(args["compact-at"]) : null;
 if (args["compact-at"] && !COMPACT_AT) throw new Error(`--compact-at: not a token count: ${args["compact-at"]}`);
 
@@ -183,7 +183,8 @@ function settings(dir, arm) {
     writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(readFileSync(cfgFile, "utf8")), compactAt: at }) + "\n");
   } else if (at) {
     mkdirSync(join(dir, ".claude"), { recursive: true });
-    writeFileSync(join(dir, ".claude/settings.local.json"), JSON.stringify({ autoCompactWindow: at }, null, 2));
+    // The window that compacts at `at`, as `snout compact` writes it: Claude Code compacts about 33k below its window.
+    writeFileSync(join(dir, ".claude/settings.local.json"), JSON.stringify({ autoCompactWindow: claudeWindow(at) }, null, 2));
   }
   // Snout's MCP hook matcher (mcp__.*) sees the issue in enforce; observe only records it. With frozen
   // issues in the prompt there is no server: an empty config, so --strict-mcp-config loads none.
@@ -474,7 +475,9 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
         if (row.hung.length >= 3) { row.infra = `3 issues hit the ${SESSION_LIMIT_MS / 60_000}-minute limit (last: issue ${i + 1})`; break; }
       }
       if (!session) { row.infra = `issue ${i + 1}: no session id (${row.steps.at(-1).error ?? "?"})`; break; }
-      const spent = spentBefore + row.steps.reduce((s, x) => s + x.cliUsd, 0);
+      // A resumed session's total_cost_usd is the whole session's so far, not this issue's: one
+      // session counts its latest, fresh sessions count each.
+      const spent = spentBefore + (fresh ? row.steps.reduce((s, x) => s + x.cliUsd, 0) : Math.max(0, ...row.steps.map((x) => x.cliUsd)));
       if (MAX_SPEND && spent >= MAX_SPEND) { row.capped = `stopped after issue ${i + 1}: run spend $${spent.toFixed(2)} reached --max-spend $${MAX_SPEND}`; break; }
     }
     // Tokens for every agent: Codex bills the ChatGPT plan, so for a chain with Codex in it, dollars cover only the Claude Code issues.

@@ -11003,8 +11003,13 @@ function renderReplay(rows) {
 import { existsSync as existsSync25, mkdirSync as mkdirSync16, readFileSync as readFileSync29 } from "node:fs";
 import { join as join34 } from "node:path";
 var DEFAULT_COMPACT_AT = 3e5;
-var MIN_COMPACT_AT = 1e5;
-var MAX_COMPACT_AT = 1e6;
+var CLAUDE_COMPACT_RESERVE = 33e3;
+var CLAUDE_MIN_WINDOW = 1e5;
+var CLAUDE_MAX_WINDOW = 1e6;
+var MIN_COMPACT_AT = CLAUDE_MIN_WINDOW - CLAUDE_COMPACT_RESERVE;
+var MAX_COMPACT_AT = CLAUDE_MAX_WINDOW - CLAUDE_COMPACT_RESERVE;
+var claudeWindow = (at) => at + CLAUDE_COMPACT_RESERVE;
+var claudePointOf = (window) => window - CLAUDE_COMPACT_RESERVE;
 var CODEX_KEY = "model_auto_compact_token_limit";
 var CODEX_MARK = "# set by snout compact";
 function parseCompactAt(text) {
@@ -11040,7 +11045,8 @@ function codexLine(lines) {
 function compactPoint(projectDir, mine, env = process.env) {
   const out = {};
   const settings2 = readJson2(claudeFile(projectDir));
-  if (settings2 && settings2.autoCompactWindow !== void 0) out.claude = { value: settings2.autoCompactWindow, mine: mine !== void 0 && settings2.autoCompactWindow === mine, file: claudeFile(projectDir) };
+  const w = settings2?.autoCompactWindow;
+  if (settings2 && w !== void 0) out.claude = { value: w, ...typeof w === "number" ? { point: claudePointOf(w) } : {}, mine: mine !== void 0 && w === claudeWindow(mine), file: claudeFile(projectDir) };
   try {
     const lines = readFileSync29(codexFile(projectDir), "utf8").split(/\r?\n/);
     const i = codexLine(lines);
@@ -11052,13 +11058,14 @@ function compactPoint(projectDir, mine, env = process.env) {
 }
 function setCompactPoint(projectDir, tokens2, mine) {
   const at = Math.min(MAX_COMPACT_AT, Math.max(MIN_COMPACT_AT, Math.round(tokens2)));
-  const change = { claude: "written", codex: "skipped" };
+  const window = claudeWindow(at);
+  const change = { at, claude: "written", codex: "skipped" };
   const file4 = claudeFile(projectDir);
   const settings2 = readJson2(file4);
   if (!settings2) change.claude = "unreadable";
-  else if (settings2.autoCompactWindow !== void 0 && settings2.autoCompactWindow !== mine && settings2.autoCompactWindow !== at) change.claude = "kept";
+  else if (settings2.autoCompactWindow !== void 0 && (mine === void 0 || settings2.autoCompactWindow !== claudeWindow(mine)) && settings2.autoCompactWindow !== window) change.claude = "kept";
   else {
-    settings2.autoCompactWindow = at;
+    settings2.autoCompactWindow = window;
     mkdirSync16(join34(projectDir, ".claude"), { recursive: true });
     writeAtomic(file4, JSON.stringify(settings2, null, 2) + "\n");
   }
@@ -11086,7 +11093,7 @@ function clearCompactPoint(projectDir, mine) {
   let removed = false;
   const file4 = claudeFile(projectDir);
   const settings2 = readJson2(file4);
-  if (settings2 && mine !== void 0 && settings2.autoCompactWindow === mine) {
+  if (settings2 && mine !== void 0 && settings2.autoCompactWindow === claudeWindow(mine)) {
     delete settings2.autoCompactWindow;
     writeAtomic(file4, JSON.stringify(settings2, null, 2) + "\n");
     removed = true;
@@ -14607,20 +14614,21 @@ function cmdCompact(paths, cfg, args) {
   if (at !== void 0) {
     if (at < MIN_COMPACT_AT) return say(`Claude Code compacts no earlier than ${fmtCompactAt(MIN_COMPACT_AT)} tokens. Pick ${fmtCompactAt(MIN_COMPACT_AT)} or more.`);
     const change = setCompactPoint(paths.projectDir, at, cfg.compactAt);
-    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", Math.min(1e6, at));
-    const point2 = compactPoint(paths.projectDir, Math.min(1e6, at));
+    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", change.at);
+    const point2 = compactPoint(paths.projectDir, change.at);
     const lines = [
-      change.claude === "written" ? `Claude Code compacts this project's sessions at ${fmtCompactAt(at)} tokens (autoCompactWindow in .claude/settings.local.json; takes effect in new sessions).` : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point2.claude?.value)}) in .claude/settings.local.json. Remove it there to let Snout set one.` : "Claude Code: .claude/settings.local.json isn't valid JSON, so Snout left it alone.",
-      ...change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`] : change.codex === "kept" ? [`Codex: kept your own model_auto_compact_token_limit (${point2.codex?.value}) in .codex/config.toml.`] : [],
+      change.claude === "written" ? `Claude Code compacts this project's sessions at about ${fmtCompactAt(change.at)} tokens (autoCompactWindow ${point2.claude?.value} in .claude/settings.local.json: Claude Code compacts about ${fmtCompactAt(CLAUDE_COMPACT_RESERVE)} below it; takes effect in new sessions).` : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point2.claude?.value)}${point2.claude?.point ? `, compacting at about ${fmtCompactAt(point2.claude.point)}` : ""}) in .claude/settings.local.json. Remove it there to let Snout set one.` : "Claude Code: .claude/settings.local.json isn't valid JSON, so Snout left it alone.",
+      ...change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(change.at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`] : change.codex === "kept" ? [`Codex: kept your own model_auto_compact_token_limit (${point2.codex?.value}) in .codex/config.toml.`] : [],
       ...point2.env ? [`Note: CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point2.env} is set in this environment and wins over the setting.`] : [],
       cfg.memoryCompact === false ? "The note after a compaction is off (snout compact note on)." : "After each compaction the agent gets this session's exact facts back. Undo with: snout compact off"
     ];
     return say(lines.join("\n"));
   }
   const point = compactPoint(paths.projectDir, cfg.compactAt);
-  const where = (p) => p ? `${typeof p.value === "number" ? fmtCompactAt(p.value) : String(p.value)} tokens${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default";
+  const where = (p) => p ? `${p.point !== void 0 ? `about ${fmtCompactAt(p.point)} tokens (autoCompactWindow ${fmtCompactAt(p.point + CLAUDE_COMPACT_RESERVE)})` : typeof p.value === "number" ? `${fmtCompactAt(p.value)} tokens` : String(p.value)}${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default";
+  const envWindow = Number(point.env);
   say([
-    `Claude Code compacts at: ${point.env ? `${point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
+    `Claude Code compacts at: ${point.env ? `${envWindow > CLAUDE_COMPACT_RESERVE ? `about ${fmtCompactAt(envWindow - CLAUDE_COMPACT_RESERVE)} tokens` : point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env}, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
     ...point.codex || cfg.compactAt ? [`Codex compacts at: ${where(point.codex)}`] : [],
     `Note after a compaction: ${cfg.memoryCompact !== false ? "on" : "off"}`,
     "Usage: snout compact on (300k) | <size> | off \xB7 snout compact note on|off"

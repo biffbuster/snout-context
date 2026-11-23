@@ -127,9 +127,11 @@ that a rebase or amend took off every branch leaves memory on the next import. D
 
 **Compacting earlier (`snout compact on`).** On their 1M-context models Claude Code compacts at
 about 967K tokens, and every request until then sends the whole conversation again. `snout compact
-on` sets this project's compaction point to 300k tokens (`snout compact 250k` for another size):
-`autoCompactWindow` in `.claude/settings.local.json`, and `model_auto_compact_token_limit` in
-`.codex/config.toml` where Snout's Codex hooks are installed (Codex reads it in a trusted project).
+on` sets this project's compaction point to 300k tokens (`snout compact 250k` for another size, 67k
+at the earliest). For Claude Code that is `autoCompactWindow` in `.claude/settings.local.json`, set
+33k above the point: the setting is the window Claude Code assumes, and it compacts about 33k below
+it (a 100k window compacted at 67–68k). For Codex it is `model_auto_compact_token_limit` in
+`.codex/config.toml`, where Snout's Codex hooks are installed (Codex reads it in a trusted project).
 Snout never replaces a value you set there, and `snout compact off` removes only its own.
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, when set, wins over the setting. `snout compact` shows where each
 agent compacts now. Off by default: its effect on cost and solved tasks is not measured yet.

@@ -5,7 +5,9 @@
  * sends the whole conversation again. Compacting earlier makes each later request smaller; Snout's note
  * after a compaction (memory/memory.ts afterCompaction) gives back the exact facts the summary
  * paraphrases. The point is the agents' own setting, written where it reaches only this project:
- *   Claude Code  `autoCompactWindow` in .claude/settings.local.json (personal, not committed)
+ *   Claude Code  `autoCompactWindow` in .claude/settings.local.json (personal, not committed): the
+ *                window Claude Code assumes, which it compacts about 33k tokens below, so Snout writes
+ *                the point plus that reserve
  *   Codex        `model_auto_compact_token_limit` in .codex/config.toml, when Snout's Codex hooks are
  *                there (Codex reads project config only in a trusted project, as it does those hooks)
  *
@@ -23,9 +25,20 @@ import { writeAtomic } from "../util/atomic.js";
  * compaction drops what the agent needed.
  */
 export const DEFAULT_COMPACT_AT = 300_000;
-/** Claude Code's minimum for `autoCompactWindow`. */
-export const MIN_COMPACT_AT = 100_000;
-const MAX_COMPACT_AT = 1_000_000;
+/**
+ * How far below its window Claude Code compacts: room for the reply plus a buffer. A 100k
+ * autoCompactWindow compacted at 67–68k (vuejs/core, Claude Code 2.1.306, 2026-11-23), as a 1M window
+ * does at about 967K.
+ */
+export const CLAUDE_COMPACT_RESERVE = 33_000;
+/** Claude Code's range for `autoCompactWindow`, and the compaction points it allows. */
+const CLAUDE_MIN_WINDOW = 100_000;
+const CLAUDE_MAX_WINDOW = 1_000_000;
+export const MIN_COMPACT_AT = CLAUDE_MIN_WINDOW - CLAUDE_COMPACT_RESERVE;
+const MAX_COMPACT_AT = CLAUDE_MAX_WINDOW - CLAUDE_COMPACT_RESERVE;
+/** The autoCompactWindow that makes Claude Code compact at `at` tokens, and the point a window gives. */
+export const claudeWindow = (at: number): number => at + CLAUDE_COMPACT_RESERVE;
+export const claudePointOf = (window: number): number => window - CLAUDE_COMPACT_RESERVE;
 const CODEX_KEY = "model_auto_compact_token_limit";
 const CODEX_MARK = "# set by snout compact";
 
@@ -39,8 +52,8 @@ export function parseCompactAt(text: string): number | undefined {
 }
 
 export interface CompactPoint {
-  /** Claude Code: the value in .claude/settings.local.json, and whether Snout wrote it. */
-  claude?: { value: unknown; mine: boolean; file: string };
+  /** Claude Code: the value in .claude/settings.local.json (a window), where that compacts, and whether Snout wrote it. */
+  claude?: { value: unknown; point?: number; mine: boolean; file: string };
   /** Codex: the value in .codex/config.toml, and whether Snout wrote it. */
   codex?: { value: number; mine: boolean; file: string };
   /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in this environment: it wins over every settings file. */
@@ -78,7 +91,8 @@ function codexLine(lines: string[]): number {
 export function compactPoint(projectDir: string, mine?: number, env: NodeJS.ProcessEnv = process.env): CompactPoint {
   const out: CompactPoint = {};
   const settings = readJson(claudeFile(projectDir));
-  if (settings && settings.autoCompactWindow !== undefined) out.claude = { value: settings.autoCompactWindow, mine: mine !== undefined && settings.autoCompactWindow === mine, file: claudeFile(projectDir) };
+  const w = settings?.autoCompactWindow;
+  if (settings && w !== undefined) out.claude = { value: w, ...(typeof w === "number" ? { point: claudePointOf(w) } : {}), mine: mine !== undefined && w === claudeWindow(mine), file: claudeFile(projectDir) };
   try {
     const lines = readFileSync(codexFile(projectDir), "utf8").split(/\r?\n/);
     const i = codexLine(lines);
@@ -91,24 +105,28 @@ export function compactPoint(projectDir: string, mine?: number, env: NodeJS.Proc
 }
 
 export interface CompactChange {
+  /** The point set, within what Claude Code allows. */
+  at: number;
   /** What happened in each agent's file: written, kept (the user's own value is there), skipped (not used here), or unreadable. */
   claude: "written" | "kept" | "unreadable";
   codex: "written" | "kept" | "skipped" | "unreadable";
 }
 
 /**
- * Sets the point in both agents' project settings. `mine` is the value Snout wrote before, so it can
+ * Sets the point in both agents' project settings: Claude Code's window, so it compacts at `tokens`,
+ * and Codex's limit, which is the point itself. `mine` is the point Snout set before, so it can
  * replace its own; any other value already there is the user's and stays.
  */
 export function setCompactPoint(projectDir: string, tokens: number, mine?: number): CompactChange {
   const at = Math.min(MAX_COMPACT_AT, Math.max(MIN_COMPACT_AT, Math.round(tokens)));
-  const change: CompactChange = { claude: "written", codex: "skipped" };
+  const window = claudeWindow(at);
+  const change: CompactChange = { at, claude: "written", codex: "skipped" };
   const file = claudeFile(projectDir);
   const settings = readJson(file);
   if (!settings) change.claude = "unreadable";
-  else if (settings.autoCompactWindow !== undefined && settings.autoCompactWindow !== mine && settings.autoCompactWindow !== at) change.claude = "kept";
+  else if (settings.autoCompactWindow !== undefined && (mine === undefined || settings.autoCompactWindow !== claudeWindow(mine)) && settings.autoCompactWindow !== window) change.claude = "kept";
   else {
-    settings.autoCompactWindow = at;
+    settings.autoCompactWindow = window;
     mkdirSync(join(projectDir, ".claude"), { recursive: true });
     writeAtomic(file, JSON.stringify(settings, null, 2) + "\n");
   }
@@ -134,12 +152,12 @@ export function setCompactPoint(projectDir: string, tokens: number, mine?: numbe
   return change;
 }
 
-/** Removes the point Snout set, from both files; a value the user set stays. Returns whether anything was removed. */
+/** Removes the point Snout set (`mine`), from both files; a value the user set stays. Returns whether anything was removed. */
 export function clearCompactPoint(projectDir: string, mine?: number): boolean {
   let removed = false;
   const file = claudeFile(projectDir);
   const settings = readJson(file);
-  if (settings && mine !== undefined && settings.autoCompactWindow === mine) {
+  if (settings && mine !== undefined && settings.autoCompactWindow === claudeWindow(mine)) {
     delete settings.autoCompactWindow;
     writeAtomic(file, JSON.stringify(settings, null, 2) + "\n");
     removed = true;

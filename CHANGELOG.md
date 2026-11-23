@@ -12,8 +12,9 @@ Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims
   held 46% of the facts the session had established with Claude Code's summary alone and 68% with
   the note added.
 - `snout compact on` (or `snout compact 250k`) sets where Claude Code and Codex compact in this
-  project: `autoCompactWindow` in `.claude/settings.local.json`, and `model_auto_compact_token_limit`
-  in `.codex/config.toml` where Snout's Codex hooks are. On their 1M-context models Claude Code
+  project: `autoCompactWindow` in `.claude/settings.local.json`, set 33k above the point because
+  Claude Code compacts about that far below its window, and `model_auto_compact_token_limit` in
+  `.codex/config.toml` where Snout's Codex hooks are. On their 1M-context models Claude Code
   compacts at about 967K tokens otherwise. Off by default; `snout compact off` removes only what
   Snout wrote, and a value you set is never replaced.
 - Fixed: commands Claude Code ran through its PowerShell tool (Windows) now count for the test

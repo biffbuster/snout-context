@@ -45,7 +45,7 @@ import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { codexSessionFacts, sessionFacts } from "./compact/memory.js";
 import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
-import { clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
+import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
@@ -2965,13 +2965,13 @@ function cmdCompact(paths: Paths, cfg: Config, args: string[]): void {
   if (at !== undefined) {
     if (at < MIN_COMPACT_AT) return say(`Claude Code compacts no earlier than ${fmtCompactAt(MIN_COMPACT_AT)} tokens. Pick ${fmtCompactAt(MIN_COMPACT_AT)} or more.`);
     const change = setCompactPoint(paths.projectDir, at, cfg.compactAt);
-    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", Math.min(1_000_000, at));
-    const point = compactPoint(paths.projectDir, Math.min(1_000_000, at));
+    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", change.at);
+    const point = compactPoint(paths.projectDir, change.at);
     const lines = [
-      change.claude === "written" ? `Claude Code compacts this project's sessions at ${fmtCompactAt(at)} tokens (autoCompactWindow in .claude/settings.local.json; takes effect in new sessions).`
-        : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point.claude?.value)}) in .claude/settings.local.json. Remove it there to let Snout set one.`
+      change.claude === "written" ? `Claude Code compacts this project's sessions at about ${fmtCompactAt(change.at)} tokens (autoCompactWindow ${point.claude?.value} in .claude/settings.local.json: Claude Code compacts about ${fmtCompactAt(CLAUDE_COMPACT_RESERVE)} below it; takes effect in new sessions).`
+        : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point.claude?.value)}${point.claude?.point ? `, compacting at about ${fmtCompactAt(point.claude.point)}` : ""}) in .claude/settings.local.json. Remove it there to let Snout set one.`
         : "Claude Code: .claude/settings.local.json isn't valid JSON, so Snout left it alone.",
-      ...(change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`]
+      ...(change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(change.at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`]
         : change.codex === "kept" ? [`Codex: kept your own model_auto_compact_token_limit (${point.codex?.value}) in .codex/config.toml.`] : []),
       ...(point.env ? [`Note: CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env} is set in this environment and wins over the setting.`] : []),
       cfg.memoryCompact === false ? "The note after a compaction is off (snout compact note on)." : "After each compaction the agent gets this session's exact facts back. Undo with: snout compact off",
@@ -2979,9 +2979,10 @@ function cmdCompact(paths: Paths, cfg: Config, args: string[]): void {
     return say(lines.join("\n"));
   }
   const point = compactPoint(paths.projectDir, cfg.compactAt);
-  const where = (p?: { value: unknown; mine: boolean }) => (p ? `${typeof p.value === "number" ? fmtCompactAt(p.value) : String(p.value)} tokens${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default");
+  const where = (p?: { value: unknown; point?: number; mine: boolean }) => (p ? `${p.point !== undefined ? `about ${fmtCompactAt(p.point)} tokens (autoCompactWindow ${fmtCompactAt(p.point + CLAUDE_COMPACT_RESERVE)})` : typeof p.value === "number" ? `${fmtCompactAt(p.value)} tokens` : String(p.value)}${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default");
+  const envWindow = Number(point.env);
   say([
-    `Claude Code compacts at: ${point.env ? `${point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
+    `Claude Code compacts at: ${point.env ? `${envWindow > CLAUDE_COMPACT_RESERVE ? `about ${fmtCompactAt(envWindow - CLAUDE_COMPACT_RESERVE)} tokens` : point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env}, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
     ...(point.codex || cfg.compactAt ? [`Codex compacts at: ${where(point.codex)}`] : []),
     `Note after a compaction: ${cfg.memoryCompact !== false ? "on" : "off"}`,
     "Usage: snout compact on (300k) | <size> | off · snout compact note on|off",

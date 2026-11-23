@@ -123,8 +123,8 @@ command and its last result, files changed, open to-dos, an unresolved error and
 500 tokens, once per compaction ([memory](memory.md#how-agents-get-it)).
 
 `compactAt` (unset by default; `snout compact on|off|<size>`): the compaction point Snout wrote into
-this project's agent settings, `autoCompactWindow` for Claude Code and `model_auto_compact_token_limit`
-for Codex. Snout keeps it here so it replaces and removes only its own value. Edit it with the
+this project's agent settings: for Claude Code `autoCompactWindow`, set 33k above it because Claude
+Code compacts about that far below its window, and for Codex `model_auto_compact_token_limit`. Snout keeps it here so it replaces and removes only its own value. Edit it with the
 command, not by hand: the agents read their own files, not this key.
 
 `memoryNotes` (default off; `snout memory notes on|off`, or `SNOUT_MEMORY_NOTES=0|1`): in enforce mode,
