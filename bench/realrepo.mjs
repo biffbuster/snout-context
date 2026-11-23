@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 /**
- * Real-repo A/B: issues from a popular outside Go repository, run by a real headless Claude Code
+ * Real-repo A/B: issues from a popular outside repository, run by a real headless Claude Code
  * with Snout observing (off) and enforcing, graded by the fix PR's own tests. Tasks are drawn by a
  * rule written down before any run (docs/benchmark-protocol.md, "Real-repo study"), and every
  * drawn task is reported.
  *
  * Each session gets the repository at the PR's base commit with no git history (the fix is not in
- * `git log`), and reads the issue through GitHub's MCP server, read-only and limited to the issues
- * tools, so it cannot open the fix PR or write anything upstream. After the session the PR's test
- * files replace the workspace's copies and the packages they touch run with `go test -json`: a
- * task is resolved when every fail-to-pass test passes and no pass-to-pass test fails.
+ * `git log`). It reads the issue from the tasks file's frozen copy (task.issueSnapshot) when every
+ * task has one, or else through GitHub's MCP server, read-only and limited to the issues tools, so
+ * it cannot open the fix PR or write anything upstream. After the session the PR's test files
+ * replace the workspace's copies and its tests run with the repository's test runner (Go, vitest
+ * or pytest: bench/runners.mjs): a task is resolved when every fail-to-pass test passes and no
+ * pass-to-pass test fails.
  *
  * Usage:
  *   SWE_FAKE_AGENT=1 node bench/realrepo.mjs --n 1 --tasks hugo-15452         # free dry run (gold patch)
@@ -30,12 +32,20 @@
  *     handoff between agents: issues alternate Claude Code and Codex, and only Snout's notes carry
  *     from one to the next. Codex runs in one fixed folder that --codex-setup builds once for the
  *     operator to trust (Codex runs project hooks only there); its tokens bill the ChatGPT plan.
+ *   REALREPO_TASKS=bench/memory-tasks-core.json node bench/realrepo.mjs --chain --n 2 --arms plain,plain@100k,snout@100k --skip core-15727 --model claude-sonnet-5-5 --api --budget 3.00 --max-spend 30
+ *     another repository and runner (vuejs/core, vitest): plain Claude Code at its own compaction
+ *     point, plain compacting at 100k, and Snout compacting at 100k (set by `snout compact`, with its
+ *     note after each compaction). "@<size>" puts autoCompactWindow in the arm's local project settings.
  *   env: REALREPO_TASKS (default bench/realrepo-hugo-tasks.json), GITHUB_MCP_TOKEN (default `gh auth token`), CODEX_CLI_JS (Windows)
+ *   --clone <path>: the repository's clone (default spec.clone, else ~/.snout-bench/clones/<name>)
+ *   --skip <ids>: leave these tasks out (a test the runner can't run here, such as a browser test)
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, appendFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { RUNNERS, runnerOf } from "./runners.mjs";
 import { armSettings, launchClaude, workBase, frozenBuild, REPO, SNOUT_BIN, FAKE, CLEAN_HOME, API_REFUSED } from "./swe.mjs";
 import { shippedClaudeHooks } from "./shipped-hooks.mjs";
 import { bootstrap } from "./long.mjs";
@@ -64,20 +74,38 @@ const SESSION_LIMIT_MS = 30 * 60_000;
 // GitHub's MCP server, read-only, issues tools only: the agent reads the issue and its comments,
 // and can neither open the fix PR nor change anything on GitHub.
 const MCP_URL = "https://api.githubcopilot.com/mcp/x/issues/readonly";
-const TEST_FILE = (f) => f.endsWith("_test.go") || f.includes("/testdata/");
+// --compact-at 100k: every arm's Claude Code compacts at this many tokens (autoCompactWindow in the
+// arm's local project settings, .claude/settings.local.json, where `snout compact` writes it); an arm
+// named with its own point (plain@100k) uses that one instead; without either, Claude Code's own point.
+const { parseCompactAt, setCompactPoint } = await import(pathToFileURL(join(REPO, "dist/lib.mjs")).href);
+const COMPACT_AT = typeof args["compact-at"] === "string" ? parseCompactAt(args["compact-at"]) : null;
+if (args["compact-at"] && !COMPACT_AT) throw new Error(`--compact-at: not a token count: ${args["compact-at"]}`);
 
 const sh = (cmd, a, opts = {}) => spawnSync(cmd, a, { encoding: "utf8", maxBuffer: 512 << 20, ...opts });
 
 /** The PR's diff split by file: the test part (graded with) and the source part (the gold fix). */
-export function splitPatch(full) {
+export function splitPatch(full, isTest = RUNNERS.go.isTest) {
   const blocks = full.split(/^(?=diff --git )/m).filter((b) => b.startsWith("diff --git "));
   const file = (b) => /^diff --git a\/\S+ b\/(\S+)$/m.exec(b)?.[1] ?? "";
   return {
-    test: blocks.filter((b) => TEST_FILE(file(b))).join(""),
-    source: blocks.filter((b) => !TEST_FILE(file(b))).join(""),
-    testFiles: blocks.map(file).filter(TEST_FILE),
+    test: blocks.filter((b) => isTest(file(b))).join(""),
+    source: blocks.filter((b) => !isTest(file(b))).join(""),
+    testFiles: blocks.map(file).filter(isTest),
   };
 }
+
+/** The run's tasks file and what follows from it: its runner, and where its issues are read. */
+const SPEC = typeof args.summarize === "string" ? null : JSON.parse(readFileSync(TASKS_FILE, "utf8"));
+const RUNNER = SPEC ? runnerOf(SPEC) : RUNNERS.go;
+// A frozen copy of every issue goes in the prompt; otherwise the agent reads it through GitHub's MCP server.
+const SNAPSHOTS = !!SPEC && SPEC.tasks.filter((t) => t.validated !== false).every((t) => t.issueSnapshot);
+const nameOf = (spec) => spec.name ?? spec.repo.split("/")[1];
+const testHint = (spec) => spec.testHint ?? RUNNER.hint;
+const issueText = (t) => readFileSync(resolve(REPO, t.issueSnapshot), "utf8").trim();
+/** A task's test files: those its record names, and those the runner recognises in its patch. */
+const taskPatches = (t) => splitPatch(readFileSync(resolve(REPO, t.patch), "utf8"), (f) => (t.testFiles ?? []).includes(f) || RUNNER.isTest(f));
+/** The tools every arm allows: reading, editing, the runner's commands, and read-only git. */
+const TOOLS = ["Read", "Edit", "Write", "Grep", "Glob", ...(SNAPSHOTS ? [] : ["mcp__github"]), ...RUNNER.tools, "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)"];
 
 function githubToken() {
   if (process.env.GITHUB_MCP_TOKEN) return process.env.GITHUB_MCP_TOKEN;
@@ -90,8 +118,9 @@ function githubToken() {
 function checkout(spec, task, dir) {
   mkdirSync(dir, { recursive: true });
   // The clone path is stored relative to this repo (or given with --clone) so the task file names no user folder.
-  const clone = resolve(REPO, typeof args.clone === "string" ? args.clone : spec.clone);
-  const tar = sh("git", ["-C", clone, "archive", "--format=tar", task.base], { encoding: "buffer" });
+  const clone = resolve(REPO, typeof args.clone === "string" ? args.clone : spec.clone ?? join(homedir(), ".snout-bench", "clones", nameOf(spec).toLowerCase()));
+  // The files as committed: a clone with core.autocrlf on would hand out CRLF, which the PR's patches don't match.
+  const tar = sh("git", ["-C", clone, "-c", "core.autocrlf=false", "archive", "--format=tar", task.base], { encoding: "buffer" });
   if (tar.status !== 0) throw new Error(`git archive ${task.base}: ${tar.stderr}`);
   // No path argument: the tar on a Windows PATH may be Git Bash's, which misreads C:\ paths.
   const x = sh("tar", ["-xf", "-"], { cwd: dir, input: tar.stdout, encoding: "buffer" });
@@ -99,13 +128,16 @@ function checkout(spec, task, dir) {
   const git = (...a) => sh("git", ["-c", "user.name=bench", "-c", "user.email=bench@localhost", ...a], { cwd: dir });
   git("init", "-q");
   for (const [k, v] of [["core.autocrlf", "false"], ["core.filemode", "false"]]) git("config", k, v);
-  appendFileSync(join(dir, ".git/info/exclude"), "\n/.claude/\n/.codex/\n/.snout/\n/.mcp.json\n/.gocache/\n");
+  // Installed dependencies and Python's caches stay out of the agent's diff, whatever the repository ignores.
+  appendFileSync(join(dir, ".git/info/exclude"), "\n/.claude/\n/.codex/\n/.snout/\n/.mcp.json\n/.gocache/\nnode_modules/\n/.venv/\n__pycache__/\n.pytest_cache/\n");
   git("add", "-A");
   const c = git("commit", "-q", "--no-verify", "-m", "baseline");
   if (c.status !== 0) throw new Error(`baseline commit: ${c.stderr}`);
   // The repository's own address, as any clone has: Snout keys a project's notes by it, so every
   // issue's checkout is one project, the way one repository is over time. Nothing fetches from it.
   git("remote", "add", "origin", `https://github.com/${spec.repo}.git`);
+  // After the baseline: what the runner installs (pnpm's dependencies) is not part of the repository.
+  RUNNER.prepare(dir, spec);
 }
 
 const { gateEntries, initAgent, squeezeEntries } = await import(pathToFileURL(join(REPO, "dist/lib.mjs")).href);
@@ -118,8 +150,17 @@ const { gateEntries, initAgent, squeezeEntries } = await import(pathToFileURL(jo
  *   snout   the product as a user installs it, plus the repo map (--map off leaves it out): the plugin's own hooks (notes written at the end of
  *           each session, brought into the next one, recall on prompts), enforce mode, memory on
  */
-const snoutOf = (arm) => arm.replace(/-fresh$/, "");
-const isFresh = (arm) => arm.endsWith("-fresh");
+const snoutOf = (arm) => arm.replace(/@.*$/, "").replace(/-fresh$/, "");
+const isFresh = (arm) => arm.replace(/@.*$/, "").endsWith("-fresh");
+/** An arm's compaction point: its own after "@" (plain@100k), else --compact-at, else none (Claude Code's own). */
+function compactOf(arm) {
+  const own = /@(.+)$/.exec(arm)?.[1];
+  if (!own) return COMPACT_AT;
+  const at = parseCompactAt(own);
+  if (!at) throw new Error(`arm ${arm}: not a token count after @`);
+  return at;
+}
+for (const a of ARMS) compactOf(a);
 
 /** Hooks and Snout config for the arm, and the GitHub MCP server every arm reads issues through. */
 function settings(dir, arm) {
@@ -133,48 +174,58 @@ function settings(dir, arm) {
     // The repo map on: with the issue read through MCP, Snout shows the files it ranks for the issue.
     writeFileSync(join(dir, ".snout/config.json"), JSON.stringify({ mode: "enforce", memory: true, memoryNotes: true, repoMap: REPO_MAP }) + "\n");
   } else armSettings(dir, snoutOf(arm));
-  // Snout's MCP hook matcher (mcp__.*) sees the issue in enforce; observe only records it.
-  writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { github: { type: "http", url: MCP_URL, headers: { Authorization: "Bearer ${GITHUB_MCP_TOKEN}" } } } }, null, 2));
+  // The arm's compaction point, in the local project settings Claude Code reads (--setting-sources
+  // project,local). The snout arm gets it from Snout's own `snout compact` code, as a user would.
+  const at = compactOf(arm);
+  if (at && snoutOf(arm) === "snout") {
+    if (setCompactPoint(dir, at).claude !== "written") throw new Error(`snout compact did not write ${at} into ${dir}`);
+    const cfgFile = join(dir, ".snout/config.json");
+    writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(readFileSync(cfgFile, "utf8")), compactAt: at }) + "\n");
+  } else if (at) {
+    mkdirSync(join(dir, ".claude"), { recursive: true });
+    writeFileSync(join(dir, ".claude/settings.local.json"), JSON.stringify({ autoCompactWindow: at }, null, 2));
+  }
+  // Snout's MCP hook matcher (mcp__.*) sees the issue in enforce; observe only records it. With frozen
+  // issues in the prompt there is no server: an empty config, so --strict-mcp-config loads none.
+  writeFileSync(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: SNAPSHOTS ? {} : { github: { type: "http", url: MCP_URL, headers: { Authorization: "Bearer ${GITHUB_MCP_TOKEN}" } } } }, null, 2));
 }
 
 function makeWorkspace(spec, task, arm) {
   const dir = mkdtempSync(join(workBase(), "snout-real-"));
   checkout(spec, task, dir);
+  RUNNER.prepareRun(dir, spec);
   settings(dir, arm);
   return dir;
 }
 
-const prompt = (spec, task) => `Fix GitHub issue #${task.issue} in ${spec.repo}. The repository in the current directory is ${spec.name} at the commit just before the fix.
+const prompt = (spec, task) => SNAPSHOTS
+  ? `The repository in the current directory is ${nameOf(spec)} (${spec.repo}) at the commit just before the fix for the GitHub issue below. Find the cause and fix it by editing the source code. ${testHint(spec)}. Do not modify the existing tests.
 
-Read the issue and its comments with the GitHub tools, find the cause, and fix it by editing the source code. Go is installed: run the relevant tests with \`go test\`. Do not modify the existing tests.`;
+${issueText(task)}`
+  : `Fix GitHub issue #${task.issue} in ${spec.repo}. The repository in the current directory is ${nameOf(spec)} at the commit just before the fix.
+
+Read the issue and its comments with the GitHub tools, find the cause, and fix it by editing the source code. ${testHint(spec)}. Do not modify the existing tests.`;
+
+/** The runner's environment for the agent (Go's toolchain, pnpm on PATH, the run's Python), and the GitHub token. */
+const agentEnv = (runDir, token) => ({ GITHUB_MCP_TOKEN: token, ...RUNNER.env(runDir, SPEC) });
 
 function runClaude(dir, text, goldPatch, token) {
   const argv = [
     "-p", text,
     "--output-format", "json",
     "--model", MODEL,
-    "--setting-sources", "project",
+    "--setting-sources", "project,local",
     "--strict-mcp-config",
     "--mcp-config", join(dir, ".mcp.json"),
     "--permission-mode", "acceptEdits",
-    "--allowedTools", "Read", "Edit", "Write", "Grep", "Glob", "mcp__github", "Bash(go:*)", "Bash(gofmt:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+    "--allowedTools", ...TOOLS,
     "--max-budget-usd", BUDGET,
   ];
-  return launchClaude(dir, argv, { goldPatch, limitMs: SESSION_LIMIT_MS, env: { GITHUB_MCP_TOKEN: token, GOTOOLCHAIN: "local" } });
+  return launchClaude(dir, argv, { goldPatch, limitMs: SESSION_LIMIT_MS, env: agentEnv(dir, token) });
 }
 
-/** go test -json over `pkgs`: each test's last action (pass, fail, skip), and whether it built. */
-function goTest(dir, pkgs) {
-  const r = sh("go", ["test", "-count=1", "-json", ...pkgs], { cwd: dir, timeout: 1_200_000, env: { ...process.env, GOTOOLCHAIN: "local" } });
-  const res = {};
-  for (const l of (r.stdout || "").split("\n")) {
-    try { const e = JSON.parse(l); if (e.Test && ["pass", "fail", "skip"].includes(e.Action)) res[`${e.Package}.${e.Test}`] = e.Action; } catch { /* not a test event */ }
-  }
-  return { res, built: !/\[build failed\]|\[setup failed\]/.test(r.stdout || "") };
-}
-
-/** The PR's test files over the agent's work (its own edits to them dropped), then the touched packages. */
-export function grade(dir, task, testPatch) {
+/** The PR's test files over the agent's work (its own edits to them dropped), then the task's tests. */
+export function grade(dir, task, testPatch, runDir = dir) {
   const git = (...a) => sh("git", a, { cwd: dir });
   for (const f of task.testFiles) {
     if (git("cat-file", "-e", `HEAD:${f}`).status === 0) git("checkout", "HEAD", "--", f);
@@ -184,7 +235,9 @@ export function grade(dir, task, testPatch) {
   const a = git("apply", ".grade.patch");
   rmSync(join(dir, ".grade.patch"), { force: true });
   if (a.status !== 0) return { resolved: false, gradeError: `test patch did not apply: ${a.stderr.slice(0, 200)}` };
-  const { res, built } = goTest(dir, task.pkgs);
+  const buildError = RUNNER.beforeGrade(dir, SPEC);
+  if (buildError) return { resolved: false, built: false, gradeError: buildError };
+  const { res, built } = RUNNER.test(dir, task, runDir, SPEC);
   const f2pFailed = task.f2p.filter((t) => res[t] !== "pass");
   const p2pFailed = task.p2p.filter((t) => res[t] === "fail");
   return { resolved: built && !f2pFailed.length && !p2pFailed.length, built, f2pFailed, p2pFailed };
@@ -194,7 +247,7 @@ async function runOne(spec, task, arm, rep, token) {
   const started = Date.now();
   let dir;
   try { dir = makeWorkspace(spec, task, arm); } catch (e) { return { task: task.id, arm, rep, infra: String(e.message).slice(0, 300) }; }
-  const patches = splitPatch(readFileSync(join(REPO, task.patch), "utf8"));
+  const patches = taskPatches(task);
   const gold = `${dir}.gold.patch`;
   if (FAKE) writeFileSync(gold, patches.source);
   const r = await runClaude(dir, prompt(spec, task), gold, token);
@@ -223,7 +276,7 @@ async function runOne(spec, task, arm, rep, token) {
     seconds: Math.round((Date.now() - started) / 1000),
   };
   if (r.timedOut) row.infra = `session hit the ${SESSION_LIMIT_MS / 60_000}-minute limit`;
-  else if (arm !== "plain" && !row.error && facts.rows === 0) { row.infra = "Snout recorded nothing: its hooks did not run"; row.snoutMissing = true; }
+  else if (snoutOf(arm) !== "plain" && !row.error && facts.rows === 0) { row.infra = "Snout recorded nothing: its hooks did not run"; row.snoutMissing = true; }
   if (!row.infra) Object.assign(row, patch.trim() ? grade(dir, task, patches.test) : { resolved: false });
   if (!args.keep) rmSync(dir, { recursive: true, force: true });
   else row.dir = dir;
@@ -238,22 +291,22 @@ async function runOne(spec, task, arm, rep, token) {
  * session does. Claude Code's own auto-compact point in every arm. Cost is priced per call from the
  * transcript (bench/swelong.mjs), so each issue's share is known; each folder is graded on its own.
  */
-const chainIntro = (spec, n) => `You'll work through ${n} GitHub issues in ${spec.repo} in this session, one at a time. Each issue has its own folder here (task1/, task2/, ...): ${spec.name} at the commit just before that issue's fix. The next issue comes after you finish the current one.
+const chainIntro = (spec, n) => `You'll work through ${n} GitHub issues in ${spec.repo} in this session, one at a time. Each issue has its own folder here (task1/, task2/, ...): ${nameOf(spec)} at the commit just before that issue's fix. The next issue comes after you finish the current one.
 
-Read each issue and its comments with the GitHub tools. Go is installed: run tests with \`go test\` from the issue's folder. Do not modify the existing tests.`;
+${SNAPSHOTS ? "Each issue's text comes with it." : "Read each issue and its comments with the GitHub tools."} ${testHint(spec)} from the issue's folder. Do not modify the existing tests.`;
 
-const chainPrompt = (spec, t, i, n) => `${i === 0 ? chainIntro(spec, n) + "\n\n" : ""}Issue ${i + 1} of ${n}: fix GitHub issue #${t.issue} in the folder \`task${i + 1}/\`, by editing its source code.`;
+const chainPrompt = (spec, t, i, n) => `${i === 0 ? chainIntro(spec, n) + "\n\n" : ""}Issue ${i + 1} of ${n}: fix GitHub issue #${t.issue} in the folder \`task${i + 1}/\`, by editing its source code.${SNAPSHOTS ? `\n\n${issueText(t)}` : ""}`;
 
 /**
  * A "-fresh" arm starts a new session for every issue, the way Snout suggests working: one task, one
  * session. Each session gets the same setup text, since it remembers nothing; what carries over is
  * only what Snout wrote down (in the "snout" arm). "Issue N of M" stays, so costs are tagged alike.
  */
-const freshPrompt = (spec, t, i, n) => `The repository in the current directory is ${spec.name} (${spec.repo}) at the commit just before the fix for the issue below.
+const freshPrompt = (spec, t, i, n) => `The repository in the current directory is ${nameOf(spec)} (${spec.repo}) at the commit just before the fix for the issue below.
 
-Read the issue and its comments with the GitHub tools, find the cause, and fix it by editing the source code. Go is installed: run the relevant tests with \`go test\`. Do not modify the existing tests.
+${SNAPSHOTS ? "Find" : "Read the issue and its comments with the GitHub tools, find"} the cause, and fix it by editing the source code. ${testHint(spec)}. Do not modify the existing tests.
 
-Issue ${i + 1} of ${n}: fix GitHub issue #${t.issue}.`;
+Issue ${i + 1} of ${n}: fix GitHub issue #${t.issue}.${SNAPSHOTS ? `\n\n${issueText(t)}` : ""}`;
 
 /** The memory block Snout put in front of each new session (.snout/recall.jsonl "inject" rows). */
 function injections(dir) {
@@ -269,11 +322,11 @@ function runChainStep(dir, text, resume, goldPatch, token, snoutConfig, cwd = di
     "-p", text,
     "--output-format", "json",
     "--model", MODEL,
-    "--setting-sources", "project",
+    "--setting-sources", "project,local",
     "--strict-mcp-config",
     "--mcp-config", join(dir, ".mcp.json"),
     "--permission-mode", "acceptEdits",
-    "--allowedTools", "Read", "Edit", "Write", "Grep", "Glob", "mcp__github", "Bash(cd:*)", "Bash(go:*)", "Bash(gofmt:*)", "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)", "Bash(git show:*)",
+    "--allowedTools", "Bash(cd:*)", ...TOOLS,
     "--max-budget-usd", BUDGET,
     ...(resume ? ["--resume", resume] : []),
   ];
@@ -284,7 +337,7 @@ function runChainStep(dir, text, resume, goldPatch, token, snoutConfig, cwd = di
   // the session as unattended, which gets shared notes only.
   // A fresh session works inside its issue's checkout; Snout's records for the run stay in one
   // folder (SNOUT_DIR), so its notes, session cards and repo map carry from issue to issue.
-  const env = { GITHUB_MCP_TOKEN: token, GOTOOLCHAIN: "local", CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "", SNOUT_CONFIG_DIR: snoutConfig, CI: "", SNOUT_TOKEN: "", ...(cwd !== dir ? { SNOUT_DIR: join(dir, ".snout") } : {}) };
+  const env = { ...agentEnv(dir, token), CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "", ...(FAKE ? { SWE_FAKE_COMPACT: "setting" } : {}), SNOUT_CONFIG_DIR: snoutConfig, CI: "", SNOUT_TOKEN: "", ...(cwd !== dir ? { SNOUT_DIR: join(dir, ".snout") } : {}) };
   return launchClaude(cwd, argv, { goldPatch, limitMs: SESSION_LIMIT_MS, env });
 }
 
@@ -309,13 +362,13 @@ const codexChainDir = () => join(workBase(), "codex-chain");
  */
 function runCodexStep(cwd, text, goldPatch, token, snoutConfig, chainDir) {
   const argv = ["exec", "--json", "-s", "workspace-write", "-C", cwd,
-    "-c", `mcp_servers={github={url="${MCP_URL}",bearer_token_env_var="GITHUB_MCP_TOKEN"}}`,
+    ...(SNAPSHOTS ? [] : ["-c", `mcp_servers={github={url="${MCP_URL}",bearer_token_env_var="GITHUB_MCP_TOKEN"}}`]),
     ...(CODEX_MODEL ? ["-m", CODEX_MODEL] : []), text];
   // npm's Windows `codex` shim is a .cmd wrapper spawn cannot run; CODEX_CLI_JS is the CLI's own entry point (as in bench/ab.mjs).
   const cli = process.env.CODEX_CLI_JS;
   if (!FAKE && process.platform === "win32" && !cli) throw new Error("set CODEX_CLI_JS to the Codex CLI's JavaScript entry point (npm's codex.cmd can't be spawned)");
   const [bin, a] = FAKE ? [process.execPath, [join(REPO, "bench/fake-codex.mjs"), ...argv]] : cli ? [process.execPath, [cli, ...argv]] : ["codex", argv];
-  const env = { ...process.env, GITHUB_MCP_TOKEN: token, GOTOOLCHAIN: "local", GOCACHE: join(cwd, ".gocache"), SNOUT_CONFIG_DIR: snoutConfig, SNOUT_DIR: join(chainDir, ".snout"), SNOUT_MODE: "", CI: "", SNOUT_TOKEN: "", ...(FAKE && goldPatch ? { SWE_FAKE_PATCH: goldPatch } : {}) };
+  const env = { ...process.env, ...agentEnv(chainDir, token), ...(RUNNER === RUNNERS.go ? { GOCACHE: join(cwd, ".gocache") } : {}), SNOUT_CONFIG_DIR: snoutConfig, SNOUT_DIR: join(chainDir, ".snout"), SNOUT_MODE: "", CI: "", SNOUT_TOKEN: "", ...(FAKE && goldPatch ? { SWE_FAKE_PATCH: goldPatch } : {}) };
   return new Promise((done) => {
     const child = spawn(bin, a, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
@@ -370,9 +423,10 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
   if (USES_CODEX) { rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true }); }
   const snoutConfig = mkdtempSync(join(workBase(), "snout-cfg-"));
   const fresh = isFresh(arm);
-  const row = { mode: "chain", arm, rep, fresh, issues: [], steps: [] };
+  const row = { mode: "chain", arm, rep, fresh, compactAt: compactOf(arm), issues: [], steps: [] };
   try {
     tasks.forEach((t, i) => checkout(spec, t, join(dir, `task${i + 1}`)));
+    RUNNER.prepareRun(dir, spec);
     settings(dir, arm);
     // Codex reads its hooks from each issue's folder: the same ones --codex-setup put there, for every arm with Snout.
     if (USES_CODEX && snoutOf(arm) !== "plain") tasks.forEach((_, i) => initAgent("codex", join(dir, `task${i + 1}`), `node "${SNOUT_BIN}"`));
@@ -389,7 +443,7 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
       // The stand-in works in the folder named in .current and applies the gold fix from outside it.
       writeFileSync(join(dir, ".current"), join(realpathSync(dir), `task${i + 1}`));
       const gold = FAKE ? `${dir}.gold.patch` : undefined;
-      if (gold) writeFileSync(gold, splitPatch(readFileSync(join(REPO, tasks[i].patch), "utf8")).source);
+      if (gold) writeFileSync(gold, taskPatches(tasks[i]).source);
       const injectedBefore = injections(dir).length;
       const text = fresh ? freshPrompt(spec, tasks[i], i, tasks.length) : chainPrompt(spec, tasks[i], i, tasks.length);
       const agent = AGENTS[i % AGENTS.length];
@@ -433,7 +487,11 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
     } else {
       row.session = session;
       Object.assign(row, session ? transcriptFacts(session) ?? {} : {});
+      // A session well past --compact-at that never compacted: Claude Code did not take the setting, and the arms measure nothing about compaction.
+      if (row.compactAt && !FAKE && (row.peak ?? 0) > row.compactAt * 1.15 && !row.compactions) row.compactNotHonored = `peak ${Math.round(row.peak / 1000)}k, no compaction at ${Math.round(row.compactAt / 1000)}k`;
     }
+    // Facts handed back after a compaction (.snout/recall.jsonl "after-compact" rows), for the snout arm.
+    try { row.afterCompactNotes = readFileSync(join(dir, ".snout/recall.jsonl"), "utf8").split("\n").filter((l) => l.includes('"kind":"after-compact"')).length; } catch { row.afterCompactNotes = 0; }
     const facts = ledgerFacts(join(dir, ".snout/ledger.jsonl"));
     Object.assign(row, { withheld: facts.withheld, byRule: facts.byRule, followUps: facts.followUps, followUpTokens: facts.followUpTokens, jevUsd: facts.jevUsd, ledgerRows: facts.rows });
     if (snoutOf(arm) !== "plain" && facts.rows === 0 && !row.infra) { row.infra = "Snout recorded nothing: its hooks did not run"; row.snoutMissing = true; }
@@ -446,7 +504,7 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
       const d = join(dir, `task${i + 1}`);
       sh("git", ["add", "-A"], { cwd: d });
       const patch = sh("git", ["diff", "--cached", "HEAD"], { cwd: d }).stdout;
-      const g = patch.trim() ? grade(d, tasks[i], splitPatch(readFileSync(join(REPO, tasks[i].patch), "utf8")).test) : { resolved: false };
+      const g = patch.trim() ? grade(d, tasks[i], taskPatches(tasks[i]).test, dir) : { resolved: false };
       row.issues.push({ task: tasks[i].id, position: i + 1, costUsd: row.perIssueUsd?.[i + 1] ?? 0, patch, ...g });
     }
   } catch (e) {
@@ -464,7 +522,7 @@ function summarizeChains(saved) {
   const sum = (rs, k) => rs.reduce((x, r) => x + (r[k] ?? 0), 0);
   const pct = (a, b) => (b > 0 ? `${a <= b ? "−" : "+"}${Math.abs((1 - a / b) * 100).toFixed(1)}%` : "n/a");
   const agents = saved.agents ?? ["claude"];
-  console.log(`\n${saved.repo}, ${agents.length > 1 ? `agents in turn ${agents.join(" → ")}, claude ${saved.model}${saved.codexModel ? `, codex ${saved.codexModel}` : ""}` : `claude ${saved.model}`}, ${rows.length} chain run(s) of ${saved.chainLength} issues (an arm ending in -fresh starts a new session per issue)\n`);
+  console.log(`\n${saved.repo}${saved.runner ? ` (${saved.runner})` : ""}, ${agents.length > 1 ? `agents in turn ${agents.join(" → ")}, claude ${saved.model}${saved.codexModel ? `, codex ${saved.codexModel}` : ""}` : `claude ${saved.model}`}, ${rows.length} chain run(s) of ${saved.chainLength} issues (an arm ending in -fresh starts a new session per issue)\n`);
   if (agents.includes("codex")) console.log("  Codex bills the ChatGPT plan: cost and $/solved count the Claude Code issues only; tokens count every issue.\n");
   console.log("  arm            rep   solved      cost   $/solved   peak   compactions   kept out   tokens in (cached)   out");
   for (const r of rows) console.log(`  ${r.arm.padEnd(14)} ${String(r.rep).padStart(3)}   ${`${r.solved}/${r.issues.length}`.padStart(6)}   $${(r.costUsd ?? 0).toFixed(3).padStart(6)}   ${r.solved ? `$${(r.costUsd / r.solved).toFixed(3)}` : "   n/a"}   ${String(Math.round((r.peak ?? 0) / 1000)).padStart(4)}k   ${String(r.compactions ?? 0).padStart(11)}   ${String(Math.round((r.withheld ?? 0) / 1000)).padStart(7)}k   ${r.tokens ? `${String(Math.round(r.tokens.input / 1000)).padStart(8)}k (${Math.round(r.tokens.cached / 1000)}k)   ${Math.round(r.tokens.output / 1000)}k` : "        n/a"}`);
@@ -472,6 +530,9 @@ function summarizeChains(saved) {
   if (notes.length) console.log(`\n  notes carried: ${notes.map((r) => `${r.arm} rep ${r.rep}: ${r.steps.slice(1).filter((s) => s.notesIn > 0).length}/${r.steps.length - 1} later sessions started with notes (~${Math.round(r.steps.reduce((a, s) => a + (s.notesTokens ?? 0), 0) / Math.max(1, r.steps.length - 1))} tokens each)`).join("; ")}`);
   const leaks = rows.filter((r) => r.leak);
   if (leaks.length) console.log(`  WARNING: ${leaks.map((r) => `${r.arm} rep ${r.rep}: ${r.leak}`).join("; ")}`);
+  if (rows.some((r) => r.compactAt ?? saved.compactAt)) console.log(`  compaction point, and facts handed back after a compaction: ${rows.map((r) => { const at = r.compactAt ?? saved.compactAt; return `${r.arm} rep ${r.rep} ${at ? `at ${Math.round(at / 1000)}k` : "default"} ${r.afterCompactNotes ?? 0}/${r.compactions ?? 0}`; }).join(", ")}`);
+  const unhonored = rows.filter((r) => r.compactNotHonored);
+  if (unhonored.length) console.log(`  WARNING: compaction point not taken: ${unhonored.map((r) => `${r.arm} rep ${r.rep} (${r.compactNotHonored})`).join("; ")}`);
   // Every pair of arms, each later arm against each earlier one (A, C-off, C-on: three comparisons).
   const arms = saved.arms ?? ARMS;
   for (let i = 0; i < arms.length; i++) for (let j = i + 1; j < arms.length; j++) compareChains(rows, arms[i], arms[j], sum, pct);
@@ -534,9 +595,12 @@ function summarize(saved) {
 
 async function main() {
   if (typeof args.summarize === "string") return summarize(JSON.parse(readFileSync(args.summarize, "utf8")));
-  const spec = JSON.parse(readFileSync(TASKS_FILE, "utf8"));
+  const spec = SPEC;
   const only = typeof args.tasks === "string" ? new Set(args.tasks.split(",")) : null;
-  const tasks = only ? spec.tasks.filter((t) => only.has(t.id)) : spec.tasks;
+  const skip = new Set(typeof args.skip === "string" ? args.skip.split(",") : []);
+  // A task the tasks file marks as not validated on this machine is never run.
+  const tasks = spec.tasks.filter((t) => t.validated !== false && !skip.has(t.id) && (!only || only.has(t.id)));
+  if (!tasks.length) throw new Error("no tasks left to run");
   if (args.chain) return mainChain(spec, tasks);
   const resumed = typeof args.resume === "string" ? JSON.parse(readFileSync(args.resume, "utf8")) : null;
   if (resumed && (resumed.model !== MODEL || resumed.n !== N)) throw new Error(`--resume: file is model ${resumed.model} n ${resumed.n}; pass the same --model and --n`);
@@ -604,16 +668,18 @@ async function mainChain(spec, picked) {
   const frozen = frozenBuild();
   if (resumed && resumed.frozen.snoutDistSha256 !== frozen.snoutDistSha256) throw new Error("--resume: dist/snout.mjs changed since this run started; the arms would not be the same Snout");
   if (resumed && (resumed.repoMap ?? true) !== REPO_MAP) throw new Error("--resume: pass the same --map as the run started with");
+  if (resumed && (resumed.compactAt ?? null) !== COMPACT_AT) throw new Error("--resume: pass the same --compact-at as the run started with");
+  if (resumed && resumed.order.join() !== tasks.map((t) => t.id).join()) throw new Error("--resume: pass the same --tasks and --skip as the run started with");
   const token = FAKE ? "" : githubToken();
-  const save = () => writeFileSync(outFile, JSON.stringify({ runId, mode: "chain", repo: spec.repo, model: MODEL, n: N, arms: ARMS, agents: AGENTS, ...(CODEX_MODEL ? { codexModel: CODEX_MODEL } : {}), repoMap: REPO_MAP, chainLength: tasks.length, order: tasks.map((t) => t.id), measuredAt: resumed?.measuredAt ?? new Date().toISOString(), ...stamp(), frozen, rows, ...(excluded.length ? { excluded } : {}) }, null, 2));
-  console.error(`${plan.length} chain run(s) of ${tasks.length} issues: ${ARMS.length} arm(s) × ${N}, model ${MODEL}, cap $${BUDGET} per issue → ${outFile}`);
+  const save = () => writeFileSync(outFile, JSON.stringify({ runId, mode: "chain", repo: spec.repo, runner: RUNNER.name, model: MODEL, n: N, arms: ARMS, agents: AGENTS, ...(CODEX_MODEL ? { codexModel: CODEX_MODEL } : {}), repoMap: REPO_MAP, compactAt: COMPACT_AT, chainLength: tasks.length, order: tasks.map((t) => t.id), measuredAt: resumed?.measuredAt ?? new Date().toISOString(), ...stamp(), frozen, rows, ...(excluded.length ? { excluded } : {}) }, null, 2));
+  console.error(`${plan.length} chain run(s) of ${tasks.length} ${spec.repo} issues (${RUNNER.name}): ${ARMS.length} arm(s) × ${N}, model ${MODEL}, cap $${BUDGET} per issue${COMPACT_AT ? `, compacting at ${Math.round(COMPACT_AT / 1000)}k` : ""} → ${outFile}`);
   for (const [a, rep] of plan) {
     const spent = rows.reduce((s, r) => s + (r.costUsd ?? 0), 0);
     if (MAX_SPEND && spent >= MAX_SPEND) { console.error(`spent $${spent.toFixed(2)}, at the --max-spend cap of $${MAX_SPEND}; raise it and --resume ${outFile}`); break; }
     const row = await runChain(spec, tasks, a, rep, token, spent);
     rows.push(row);
     save();
-    process.stderr.write(`${a} · rep ${rep}: ${row.infra ? `INFRA ${row.infra}` : `${row.solved}/${row.issues.length} solved · $${(row.costUsd ?? 0).toFixed(3)} · peak ${Math.round((row.peak ?? 0) / 1000)}k · ${row.compactions ?? 0} compaction(s)${row.withheld ? ` · ~${Math.round(row.withheld / 1000)}k kept out` : ""}${row.fresh ? ` · notes into ${row.steps.slice(1).filter((s) => s.notesIn > 0).length}/${Math.max(0, row.steps.length - 1)} later sessions` : ""}${row.noNotes ? ` · ${row.noNotes}` : ""}${row.leak ? ` · WARNING ${row.leak}` : ""}${row.capped ? ` · ${row.capped}` : ""}`}\n`);
+    process.stderr.write(`${a} · rep ${rep}: ${row.infra ? `INFRA ${row.infra}` : `${row.solved}/${row.issues.length} solved · $${(row.costUsd ?? 0).toFixed(3)} · peak ${Math.round((row.peak ?? 0) / 1000)}k · ${row.compactions ?? 0} compaction(s)${row.afterCompactNotes ? ` · ${row.afterCompactNotes} after-compaction note(s)` : ""}${row.compactNotHonored ? ` · WARNING ${row.compactNotHonored}` : ""}${row.withheld ? ` · ~${Math.round(row.withheld / 1000)}k kept out` : ""}${row.fresh ? ` · notes into ${row.steps.slice(1).filter((s) => s.notesIn > 0).length}/${Math.max(0, row.steps.length - 1)} later sessions` : ""}${row.noNotes ? ` · ${row.noNotes}` : ""}${row.leak ? ` · WARNING ${row.leak}` : ""}${row.capped ? ` · ${row.capped}` : ""}`}\n`);
     if (row.snoutMissing) { console.error(`Snout recorded nothing in ${a} · rep ${rep}; fix the install, then --resume ${outFile}`); process.exit(2); }
     if (row.capped) break;
   }

@@ -103,8 +103,12 @@ function tool(name, input, response) {
 
 fire("SessionStart", { source: resumed ? "resume" : "startup" });
 // Every second issue of a long session, a compaction as Claude Code runs one: PreCompact, then
-// SessionStart with source "compact", whose additionalContext is what Snout restores.
-if (resumed && issue % 2 === 0) {
+// SessionStart with source "compact", whose additionalContext is what Snout restores. With
+// SWE_FAKE_COMPACT=setting, only when a compaction point is set (the environment, or autoCompactWindow
+// in the project's settings): a short chain on a 1M-context model never reaches Claude Code's own.
+const localSettings = existsSync(".claude/settings.local.json") ? JSON.parse(readFileSync(".claude/settings.local.json", "utf8")) : {};
+const compactPoint = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW || localSettings.autoCompactWindow || settings.autoCompactWindow;
+if (resumed && issue % 2 === 0 && (process.env.SWE_FAKE_COMPACT !== "setting" || compactPoint)) {
   fire("PreCompact", { trigger: "auto", custom_instructions: "" });
   row({ type: "system", subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 20_000 + context } });
   row({ type: "user", isCompactSummary: true, message: { role: "user", content: "This session is being continued from a previous conversation (stand-in summary)." } });
@@ -131,6 +135,9 @@ const passing = fakeTestCommand.startsWith("node --test")
   : Array.from({ length: 300 }, (_, i) => `tests/test_mod.py::test_case_${i} PASSED`).join("\n") + "\n============ 300 passed in 4.21s ============\n";
 tool("Bash", { command: fakeTestCommand }, { stdout: passing, stderr: "", interrupted: false, isImage: false });
 
+// --max-turns below the stand-in's four turns: it is stopped after its edits, before it finishes, as a session cut short mid-task.
+const maxTurns = process.argv.includes("--max-turns") ? Number(process.argv[process.argv.indexOf("--max-turns") + 1]) : Infinity;
+const stopped = maxTurns < 4;
 if (process.env.SWE_FAKE_PATCH && existsSync(process.env.SWE_FAKE_PATCH)) {
   const r = spawnSync("git", ["apply", "--whitespace=nowarn", process.env.SWE_FAKE_PATCH], { cwd: work, encoding: "utf8" });
   log(r.status === 0 ? "gold patch applied" : `gold patch failed: ${r.stderr.trim().slice(0, 200)}`);
@@ -158,6 +165,6 @@ if (process.env.SWE_FAKE_AUTO_MEMORY_DIR && process.env.SWE_FAKE_SAY) {
 fire("Stop", {});
 
 process.stdout.write(JSON.stringify({
-  type: "result", subtype: "success", is_error: false, result: `fake agent: ${answers.join(", ")}`, session_id, num_turns: 4,
+  type: "result", subtype: stopped ? "error_max_turns" : "success", is_error: stopped, result: `fake agent: ${answers.join(", ")}`, session_id, num_turns: stopped ? maxTurns : 4,
   total_cost_usd: 0.001, usage: { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 50 },
 }));
