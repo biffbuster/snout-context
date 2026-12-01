@@ -569,11 +569,17 @@ export interface LeftOffOptions {
  */
 export function leftOff(cards: Card[], opts: LeftOffOptions = {}): string {
   const now = opts.now ?? Date.now();
-  const c = cards
-    .filter((k) => k.changed.length || k.open?.length || k.commits.length)
-    .sort((a, b) => b.updated.localeCompare(a.updated))[0];
-  if (!c || now - Date.parse(c.updated) > LEFT_OFF_DAYS * 86_400_000) return "";
   const slash = (p: string) => p.replace(/\\/g, "/");
+  const recent = cards
+    .filter((k) => (k.changed.length || k.open?.length || k.commits.length) && now - Date.parse(k.updated) <= LEFT_OFF_DAYS * 86_400_000)
+    .sort((a, b) => b.updated.localeCompare(a.updated));
+  // Prefer the newest working session on the checked-out branch so a quick session on another branch
+  // does not hide unfinished work here. If no card matches this branch, fall back to a recent card
+  // whose changed files are still uncommitted in the working tree.
+  const c = opts.branch
+    ? (recent.find((k) => !k.branch || k.branch === opts.branch) ?? recent.find((k) => k.changed.some((p) => opts.dirty?.has(slash(p)))))
+    : recent[0];
+  if (!c) return "";
   const uncommitted = c.changed.filter((p) => opts.dirty?.has(slash(p)));
   const sameBranch = !c.branch || !opts.branch || c.branch === opts.branch;
   const open = sameBranch ? (c.open ?? []) : [];

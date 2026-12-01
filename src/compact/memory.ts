@@ -354,9 +354,45 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
   return facts;
 }
 
+/** The initial session_meta/turn_context cwd line and first user request from a long Codex rollout. */
+function codexHead(file: string, headBytes = HEAD_BYTES): { metaLine?: string; first?: string } {
+  const fd = openSync(file, "r");
+  const buf = Buffer.alloc(Math.min(headBytes, statSync(file).size));
+  try { readSync(fd, buf, 0, buf.length, 0); } finally { closeSync(fd); }
+  const lines = buf.toString("utf8").split(/\n/);
+  let metaLine: string | undefined;
+  for (const line of lines) {
+    if (!line) continue;
+    let row: any;
+    try { row = JSON.parse(line); } catch { continue; }
+    if ((row.type === "session_meta" || row.type === "turn_context") && typeof row.payload?.cwd === "string") {
+      metaLine = line;
+      break;
+    }
+  }
+  let first: string | undefined;
+  for (const claudeLine of codexRows(lines)) {
+    let o: any;
+    try { o = JSON.parse(claudeLine); } catch { continue; }
+    const text = userText(o);
+    const request = text === undefined ? undefined : requestText(text.replace(/<issue>[\s\S]*?(<\/issue>|$)/g, " "));
+    if (request) { first = request; break; }
+  }
+  return { ...(metaLine ? { metaLine } : {}), ...(first ? { first } : {}) };
+}
+
 /** Codex facts, by the same rules: its session file read as Claude rows (compact/codex.ts). */
-export function codexSessionFacts(transcriptPath: string, projectDir: string): SessionFacts {
-  return factsFromClaudeRows(codexRows(tail(transcriptPath).split(/\n/)), projectDir);
+export function codexSessionFacts(transcriptPath: string, projectDir: string, tailBytes = TAIL_BYTES): SessionFacts {
+  const size = statSync(transcriptPath).size;
+  const head = size > tailBytes ? codexHead(transcriptPath, Math.min(HEAD_BYTES, tailBytes)) : {};
+  const start = Math.max(0, size - tailBytes);
+  const buf = Buffer.alloc(size - start);
+  const fd = openSync(transcriptPath, "r");
+  try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+  const raw = buf.toString("utf8");
+  const tailText = start ? raw.slice(raw.indexOf("\n") + 1) : raw;
+  const lines = head.metaLine ? [head.metaLine, ...tailText.split(/\n/)] : tailText.split(/\n/);
+  return factsFromClaudeRows(codexRows(lines), projectDir, head.first);
 }
 
 /** mini-swe-agent facts, by the same rules: its trajectory's messages read as Claude rows (compact/miniswe.ts). */

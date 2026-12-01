@@ -107,6 +107,10 @@ export function entryFor(rel: string, text: string, size: number, mtime: number)
   }
   for (const m of text.matchAll(CONSTANT)) defs.add(m[1]!);
   const words = new Set<string>();
+  for (const d of defs) {
+    if (words.size >= MAX_WORDS) break;
+    if (!STOP.has(d) && !STOP.has(d.toLowerCase())) words.add(d);
+  }
   for (const m of text.matchAll(WORD)) {
     if (words.size >= MAX_WORDS) break;
     if (!STOP.has(m[0]) && !STOP.has(m[0].toLowerCase())) words.add(m[0]);
@@ -176,8 +180,9 @@ export function codeNames(request: string): Set<string> {
  * that merely join into a declared name ("tax rate" → taxRate) don't count.
  */
 export function namedExactly(prompt: string, name: string): boolean {
-  if (!new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/[$]/g, "\\$")}($|[^A-Za-z0-9_])`).test(prompt)) return false;
-  return /[A-Z_0-9]/.test(name.slice(1)) || name.length >= 8 || (/^[A-Z]/.test(name) && name.length >= 6);
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!new RegExp(`(^|[^A-Za-z0-9_])${esc}($|[^A-Za-z0-9_?!])`).test(prompt)) return false;
+  return /[A-Z_0-9?!]/.test(name.slice(1)) || name.length >= 8 || (/^[A-Z]/.test(name) && name.length >= 6);
 }
 
 /**
@@ -368,9 +373,13 @@ export function locations(paths: string[], prompt: string): Map<string, number> 
   };
   const out = new Map<string, number>();
   const put = (p: string, w: number) => out.set(p, Math.max(out.get(p) ?? 0, w));
-  const frames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve(m[1]!)).filter((p): p is string => !!p);
+  const pyFrames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve(m[1]!)).filter((p): p is string => !!p);
+  const jsFrames = [...prompt.matchAll(/^\s+at\s+(?:[^\n(]*\()?(?:file:\/\/\/?)?([^\s():\n]+\.(?:m?js|cjs|jsx|ts|tsx|mts|cts|java|kt|cs)):\d+(?::\d+)?\)?/gm)].map((m) => resolve(m[1]!)).filter((p): p is string => !!p);
+  const goFrames = [...prompt.matchAll(/^\s*([^\s():\n]+\.go):\d+(?:\s+\+0x[0-9a-f]+)?\s*$/gm)].map((m) => resolve(m[1]!)).filter((p): p is string => !!p);
+  // Python prints outermost-first (reverse so innermost is #1); JS/Java/Go print innermost-first.
+  const ordered = [...pyFrames.reverse(), ...jsFrames, ...goFrames];
   const seen: string[] = [];
-  for (const p of frames.reverse()) if (!seen.includes(p)) seen.push(p);
+  for (const p of ordered) if (!seen.includes(p)) seen.push(p);
   seen.forEach((p, i) => put(p, 1 / (i + 1)));
   const files = new Set(paths);
   for (const m of prompt.replace(URL, " ").matchAll(/\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){1,8}\b/g)) {

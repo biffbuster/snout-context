@@ -73,6 +73,8 @@ import { forgetPref, judgeAndSave, prefCandidates, readPrefs } from "./memory/pr
 import { installModel, loadEmbedder, MODEL, modelDir, modelReady, removeModel } from "./memory/embed.js";
 import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
+import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
+import { listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
 const VERSION = "0.3.7";
@@ -375,6 +377,8 @@ function dispatch(command: string, input: HookInput): void {
     case "coach": return cmdCoach(paths, cfg, process.argv.slice(3));
     case "output": return cmdOutput(paths, cfg, process.argv.slice(3));
     case "map": return cmdMap(paths, cfg, process.argv.slice(3));
+    case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
+    case "handoff": return cmdHandoff(paths, process.argv.slice(3));
     case "memory": return cmdMemory(paths, cfg, process.argv.slice(3));
     case "recall": return cmdRecall(paths, process.argv.slice(3));
     case "import": return cmdImport(paths, cfg, process.argv.slice(3));
@@ -1940,6 +1944,83 @@ function cmdMap(paths: Paths, cfg: Config, args: string[]): void {
   say(line || "No file in the map is linked to names in that request.");
 }
 
+/** `snout symbols "<query>" [--limit N] [--json]`: exact syntax-aware symbol & code-block search. */
+function cmdSymbols(paths: Paths, cfg: Config, args: string[]): void {
+  const json = args.includes("--json");
+  const limIdx = args.indexOf("--limit");
+  const limit = limIdx >= 0 ? Math.max(1, Math.min(20, Number(args[limIdx + 1]) || 5)) : 5;
+  const query = args.filter((a, i) => a !== "--json" && a !== "--limit" && (limIdx < 0 || i !== limIdx + 1)).join(" ").trim();
+  if (!query) return say('Usage: snout symbols "<symbol or query>" [--limit 5] [--json]');
+  if (json) {
+    return say(JSON.stringify(searchSymbols(paths.projectDir, query, { limit, cfg }), null, 2));
+  }
+  say(renderCodeSearch(paths.projectDir, query, { limit, cfg }));
+}
+
+/** `snout handoff export|load|list`: portable v2 cross-model handoffs with live SHA-256 drift checks. */
+function cmdHandoff(paths: Paths, args: string[]): void {
+  const sub = args[0] ?? "load";
+  const rest = args.slice(1);
+  const json = rest.includes("--json");
+  const opt = (flag: string) => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] : undefined; };
+  const multi = (flag: string): string[] => {
+    const out: string[] = [];
+    for (let i = 0; i < rest.length - 1; i++) if (rest[i] === flag && rest[i + 1]) out.push(rest[i + 1]!);
+    return out;
+  };
+
+  if (sub === "list") {
+    const branch = opt("--branch");
+    const packets = listHandoffs(paths.snoutDir, { ...(branch ? { branch } : {}), limit: 20 });
+    if (json) return say(JSON.stringify(packets, null, 2));
+    if (!packets.length) return say("No v2 handoffs saved for this project yet. Write one with: snout handoff export --objective \"...\"");
+    const rows = packets.map((p) => `  ${p.id}  ${p.createdAt.slice(0, 16).replace("T", " ")}Z  ${(p.branch ?? "-").padEnd(16)} ${p.sourceHarness.padEnd(11)} ${safeText(p.objective, 70)}`);
+    return say([`${packets.length} handoff${packets.length === 1 ? "" : "s"} in ${toRel(join(paths.snoutDir, "handoffs"), paths.projectDir)}:`, ...rows].join("\n"));
+  }
+
+  if (sub === "load") {
+    const id = opt("--id");
+    const branch = opt("--branch");
+    try {
+      const loaded = loadLatestHandoff(paths.projectDir, paths.snoutDir, { ...(id ? { id } : {}), ...(branch ? { branch } : {}) });
+      if (!loaded) return say("No v2 handoff recorded for this project yet.");
+      if (json) return say(JSON.stringify(loaded, null, 2));
+      return say(renderHandoff(loaded.packet, loaded.drift));
+    } catch (err) {
+      say((err as Error).message);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if (sub === "export" || sub === "write") {
+    const objective = opt("--objective") ?? rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--")).join(" ").trim();
+    if (!objective) {
+      return say('Usage: snout handoff export --objective "..." [--harness antigravity] [--model neon] [--files a.ts,b.ts] [--constraint "..."] [--open "..."] [--decision "..."] [--failed "..."] [--pointer "..."] [--json]');
+    }
+    const files = (opt("--files") ?? "").split(",").map((f) => f.trim()).filter(Boolean);
+    const testCmd = opt("--test-cmd");
+    const packet = writeHandoff(paths.projectDir, paths.snoutDir, {
+      objective,
+      sourceHarness: opt("--harness") ?? "cli",
+      ...(opt("--model") ? { sourceModel: opt("--model") } : {}),
+      ...(opt("--branch") ? { branch: opt("--branch") } : {}),
+      hardConstraints: multi("--constraint"),
+      changedFiles: files,
+      ...(testCmd ? { testStatus: { command: testCmd, result: opt("--test-result") ?? "", passed: opt("--test-passed") !== "false" } } : {}),
+      unresolvedErrors: multi("--error"),
+      openTasks: multi("--open"),
+      decisions: multi("--decision"),
+      triedAndFailed: multi("--failed"),
+      nextPointers: multi("--pointer"),
+    });
+    if (json) return say(JSON.stringify(packet, null, 2));
+    return say(`Saved handoff ${packet.id}${packet.branch ? ` (branch ${packet.branch})` : ""} · ${packet.changedFiles.length} hashed file ref${packet.changedFiles.length === 1 ? "" : "s"}.`);
+  }
+
+  say('Usage: snout handoff load [--id <id>] [--branch <branch>] [--json] · snout handoff list [--branch <branch>] · snout handoff export --objective "..."');
+}
+
 /** Coaching needs this many turns between tips, so a user iterating on a task is not nagged. */
 const COACH_GAP_TURNS = 3;
 
@@ -3440,6 +3521,8 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout compact on|off       compact long sessions at 300k tokens (or e.g. 250k); facts come back after each
   snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
+  snout symbols "<q>"        exact SQLite symbol & block search
+  snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
 

@@ -60,3 +60,6 @@ export { approved, approveLesson, checkProposals, editLesson, lessonCite, lesson
 export { coveredBy, instructionText, INSTRUCTION_FILES, lastUses, likeness, nearDuplicate, PROPOSAL_DAYS, restoreObservation, retireUnused, UNUSED, UNUSED_DAYS, verification } from "./memory/quality.js";
 export { codexSkillFile, installMemorySkill, MEMORY_SKILL, MEMORY_SKILL_NAME, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 export { COVER_ALONE, COVER_WITH_MEANING, historyTerms, MEANING_ALONE as HISTORY_MEANING_ALONE, MEANING_WITH_WORDS, rankHistory, vectorText, WORDS_ALONE, type HistoryScore } from "./memory/history-search.js";
+export { closeSymbolIndex, extractFileSymbols, extractSymbolBlock, renderCodeSearch, searchSymbols, symbolIndexFile, type SymbolEntry, type SymbolHit } from "./map/symbols.js";
+export { inferTaskStage, queryContext, renderContextPacket, type ContextDrop, type ContextItem, type ContextPacket, type ContextQuery, type ContextSourceKind, type TaskStage } from "./context/engine.js";
+export { checkHandoffDrift, handoffsDir, listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff, type HandoffDecision, type HandoffDrift, type HandoffFileRef, type HandoffInput, type HandoffPacket, type HandoffTestStatus, type LoadedHandoff } from "./context/handoff.js";
