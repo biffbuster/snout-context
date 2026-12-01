@@ -23,6 +23,7 @@ export { PINNED_MODEL } from "./config.js";
 export type * from "./types.js";
 export { outline } from "./gate/outline.js";
 export { summarizeLedger, dailyAggregates, type DashboardSummary, type DayRow } from "./dashboard/summary.js";
+export { fileReport } from "./dashboard/file.js";
 export { claudeRequests, codexRequests, readSpend, claudeSlug } from "./spend/usage.js";
 export { costOf, priceOf, modelKey, PRICES, PRICES_AS_OF } from "./spend/prices.js";
 export { summarizeSpend } from "./spend/summary.js";
@@ -47,7 +48,7 @@ export { recallOutcomes, summarizeRecall, readRecallDecisions, type RecallDecisi
 export { applyDistilled, distillCard, generalTestCommand, installedFor, keepSuggestion, lasting, missingTool, oneOff, rejectSuggestion, replaceOlder, retireElsewhere, retireInstalled, retireOneOff, runsElsewhere, sameTestPlace, standing, suggestions, testPlace } from "./memory/distill.js";
 export { lessonQuestion, parseLessons } from "./memory/lessons.js";
 export { cite, factKey, fileHashes, fittingLessons, fittingNotes, heldBack, MAX_PROMPT_NOTES, NOTE_MEANING, rankedFit, staleClaims, verified, type FitOptions } from "./memory/facts.js";
-export { meaning, prepareMeaning } from "./memory/semantic.js";
+export { embedTexts, meaning, prepareMeaning } from "./memory/semantic.js";
 export { loadEmbedder, modelReady, QUERY_PREFIX } from "./memory/embed.js";
 export { adjacent, closestInMeaning, confidence, evidence, identsIn, indexForms, nameForms, namesTopic, MEANING_ALONE, MEANING_MARGIN, MEANING_WITH_WORD, namesFile, parseQuery, pathsIn } from "./memory/retrieve.js";
 export { candidates as indexCandidates, closeIndex, dropIndex, folderChanged, indexedRecords, indexEnabled, indexFileFor, indexStatus, openIndex, plain, rebuildIndex, SCHEMA } from "./memory/sqlite.js";

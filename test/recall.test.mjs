@@ -296,7 +296,11 @@ test("hybrid recall keeps a card only when words and meaning both rank it near t
 const fakeModel = (dir) => ({ SNOUT_EMBED_FAKE: "1", SNOUT_CONFIG_DIR: join(dir, "cfg"), SNOUT_PORT: String(40000 + Math.floor(Math.random() * 9000)) });
 const health = async (env) => fetch(`http://127.0.0.1:${env.SNOUT_PORT}/snout/v1/health`).then((r) => r.ok, () => false);
 const until = async (ok) => { for (let i = 0; i < 100 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 50)); };
-const shutdown = (env) => fetch(`http://127.0.0.1:${env.SNOUT_PORT}/snout/v1/shutdown`, { method: "POST" }).catch(() => {});
+const shutdown = (env) => {
+  let token = "";
+  try { token = readFileSync(join(env.SNOUT_CONFIG_DIR, `serve-${env.SNOUT_PORT}.token`), "utf8").trim(); } catch {}
+  return fetch(`http://127.0.0.1:${env.SNOUT_PORT}/snout/v1/shutdown`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-snout-token": token } : {}) } }).catch(() => {});
+};
 
 test("every completed turn leaves one turn row, reads or not, tagged with its agent", () => {
   const { dir } = repo();

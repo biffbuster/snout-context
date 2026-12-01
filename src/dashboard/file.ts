@@ -5,7 +5,7 @@
  *
  * Only files inside the project, and never the contents of a secret or a binary.
  */
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Config } from "../config.js";
 import { bandOf, searchHint } from "../gate/decide.js";
@@ -43,18 +43,39 @@ export interface FileReport {
   hint: string;
 }
 
+function readHeadUtf8(abs: string, maxBytes: number): string {
+  const fd = openSync(abs, "r");
+  try {
+    const size = Math.min(statSync(abs).size, maxBytes);
+    const buf = Buffer.allocUnsafe(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync(fd, buf, off, size - off, off);
+      if (n <= 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function fileReport(projectDir: string, path: string, cfg: Config): FileReport {
-  const abs = resolve(isAbsolute(path) ? path : join(projectDir, path));
-  const rel = relative(projectDir, abs).split("\\").join("/");
+  const root = realpathSync(projectDir);
+  const candidate = resolve(isAbsolute(path) ? path : join(root, path));
+  const rel0 = relative(root, candidate).split("\\").join("/");
+  if (!rel0 || rel0.startsWith("..") || isAbsolute(rel0)) throw new Error("outside the project");
+  const abs = realpathSync(candidate);
+  const rel = relative(root, abs).split("\\").join("/");
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error("outside the project");
   const st = statSync(abs);
   if (!st.isFile()) throw new Error("not a file");
-  const d = tier0({ absPath: abs, projectDir, cfg });
+  const d = tier0({ absPath: abs, projectDir: root, cfg });
   const label = d && d.value <= 1 ? d.rule : "source";
   const base = { path: rel, tokens: estimateTokens(st.size, rel), label, confidence: d?.confidence ?? 0, band: bandOf(d), reason: d?.reason ?? "" };
   if (label === "secret" || label === "binary" || label === "binary-content") return { ...base, lines: 0, head: null, outline: [], more: 0, hint: "" };
 
-  const text = readFileSync(abs, "utf8").slice(0, MAX_BYTES);
+  const text = readHeadUtf8(abs, MAX_BYTES);
   const lines = text.split("\n");
   const oneLine = st.size / Math.max(1, lines.length) > 1000;
   let head: FileReport["head"] = null;

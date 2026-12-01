@@ -96,12 +96,12 @@ export function codexRequests(text: string): { cwd: string | null; reqs: Req[] }
   let model = "unknown";
   const byId = new Map<string, Req>();
   let lastTotal = -1;
-  const add = (id: string, ts: string, u: any) => {
+  const add = (id: string, ts: string, u: any, reqModel = model) => {
     const cached = u.cached_input_tokens || 0;
     const write = u.cache_write_input_tokens || 0;
     byId.set(id, {
       day: String(ts || "").slice(0, 10),
-      model,
+      model: reqModel,
       input: Math.max(0, (u.input_tokens || 0) - cached - write),
       cacheWrite5m: write,
       cacheWrite1h: 0,
@@ -110,7 +110,7 @@ export function codexRequests(text: string): { cwd: string | null; reqs: Req[] }
     });
   };
   let sawRecords = false;
-  const fallback: [string, string, any][] = [];
+  const fallback: [string, string, string, any][] = [];
   parseLines(text, (o) => {
     const p = o?.payload ?? {};
     if (o.type === "session_meta" && typeof p.cwd === "string") cwd = p.cwd;
@@ -123,11 +123,11 @@ export function codexRequests(text: string): { cwd: string | null; reqs: Req[] }
       const total = p.info.total_token_usage?.total_tokens ?? -1;
       if (total !== lastTotal) {
         lastTotal = total;
-        fallback.push([`tc${fallback.length}`, o.timestamp, p.info.last_token_usage]);
+        fallback.push([`tc${fallback.length}`, o.timestamp, model, p.info.last_token_usage]);
       }
     }
   });
-  if (!sawRecords) for (const [id, ts, u] of fallback) add(id, ts, u);
+  if (!sawRecords) for (const [id, ts, reqModel, u] of fallback) add(id, ts, u, reqModel);
   return { cwd, reqs: [...byId.values()].filter((r) => r.day) };
 }
 

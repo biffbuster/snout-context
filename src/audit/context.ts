@@ -867,7 +867,7 @@ const archiveRoot = (projectDir: string) => join(resolve(projectDir), ".snout", 
 
 /** Moves project files to .snout/archive/<id>/, keeping their paths, with a manifest. Returns the manifest. */
 export function archiveFiles(projectDir: string, paths: string[], now = new Date()): ArchiveManifest {
-  const dir = resolve(projectDir);
+  const dir = realpathSync(resolve(projectDir));
   const id = now.toISOString().replace(/[:.]/g, "-");
   const base = join(archiveRoot(dir), id);
   const files: ArchiveManifest["files"] = [];
@@ -877,10 +877,13 @@ export function archiveFiles(projectDir: string, paths: string[], now = new Date
     const rel = relative(dir, abs);
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`${p} is outside the project`);
     if (rel.split(sep)[0] === ".snout" || rel.split(sep)[0] === ".git") throw new Error(`${p} can't be archived`);
-    if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`${p} is not a file`);
-    const buf = readFileSync(abs);
+    if (!existsSync(abs) || lstatSync(abs).isSymbolicLink() || !statSync(abs).isFile()) throw new Error(`${p} is not a file`);
+    const realAbs = realpathSync(abs);
+    const realRel = relative(dir, realAbs);
+    if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) throw new Error(`${p} is outside the project`);
+    const buf = readFileSync(realAbs);
     files.push({ path: rel.split(sep).join("/"), bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex") });
-    todo.push([abs, join(base, rel)]);
+    todo.push([realAbs, join(base, rel)]);
   }
   if (!todo.length) throw new Error("no files given");
   mkdirSync(base, { recursive: true });
@@ -905,7 +908,7 @@ export function listArchives(projectDir: string): ArchiveManifest[] {
 
 /** Puts an archive's files back. A file that exists again at its old path is left in the archive and reported. */
 export function restoreArchive(projectDir: string, id: string): { restored: string[]; skipped: string[] } {
-  const dir = resolve(projectDir);
+  const dir = realpathSync(resolve(projectDir));
   if (!/^[0-9TZ-]+$/.test(id)) throw new Error(`no archive ${id}`);
   const base = join(archiveRoot(dir), id);
   let manifest: ArchiveManifest;
@@ -913,10 +916,14 @@ export function restoreArchive(projectDir: string, id: string): { restored: stri
   const restored: string[] = [], skipped: string[] = [];
   for (const f of manifest.files) {
     const from = join(base, f.path), to = resolve(dir, f.path);
-    if (relative(dir, to).startsWith("..")) { skipped.push(f.path); continue; }
+    const relTo = relative(dir, to);
+    if (!relTo || relTo.startsWith("..") || isAbsolute(relTo)) { skipped.push(f.path); continue; }
     if (!existsSync(from)) { if (!existsSync(to)) skipped.push(f.path); continue; } // already back, or lost
     if (existsSync(to)) { skipped.push(f.path); continue; } // something else is at that path now
     mkdirSync(dirname(to), { recursive: true });
+    const realParent = realpathSync(dirname(to));
+    const relParent = relative(dir, realParent);
+    if (relParent.startsWith("..") || isAbsolute(relParent)) { skipped.push(f.path); continue; }
     renameSync(from, to);
     restored.push(f.path);
   }

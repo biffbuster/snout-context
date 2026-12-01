@@ -12,7 +12,7 @@
  * We deliberately emit no `additionalContext` in Phase 0.
  */
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -66,7 +66,7 @@ import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation
 import { lessonQuestion, parseLessons } from "./memory/lessons.js";
 import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "./memory/review.js";
 import { installMemorySkill, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
-import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims } from "./memory/facts.js";
+import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
@@ -197,7 +197,8 @@ function cmdStatus(paths: Paths, cfg: Config): void {
   let rate = 0;
   let spentToday = 0;
   try {
-    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat());
+    const cfgDir = configDir();
+    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", new Date(), cfgDir);
     rate = spend.inputRate;
     spentToday = spend.series.find((d) => d.day === s.today.day)?.costUsd ?? 0;
   } catch {
@@ -225,13 +226,14 @@ function cmdSpend(paths: Paths, args: string[]): void {
   const i = args.indexOf("--days");
   const days = i >= 0 ? Math.max(1, Number(args[i + 1]) || 30) : 30;
   const since = new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
-  const spend = readSpend(all ? null : paths.projectDir, all ? join(configDir(), "spend-cache.json") : join(paths.snoutDir, "spend-cache.json"), configDir());
-  const s = summarizeSpend([...spend.values()].flat(), since);
+  const cfgDir = configDir();
+  const spend = readSpend(all ? null : paths.projectDir, all ? join(cfgDir, "spend-cache.json") : join(paths.snoutDir, "spend-cache.json"), cfgDir);
+  const s = summarizeSpend([...spend.values()].flat(), since, new Date(), cfgDir);
   const daily = all ? [] : dailyAggregates(readDecisions(paths.ledger, 20_000), since);
   const held = daily.reduce((a, d) => a + d.heldBack, 0);
   // What the reads Snout saw would have put into context, each once (kept out or let in).
   const read = daily.reduce((a, d) => a + d.heldBack + d.inContext, 0);
-  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
+  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since, new Date(), cfgDir) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
   if (args.includes("--json")) {
     return say(JSON.stringify({ days, pricesAsOf: PRICES_AS_OF, ...s, heldBack: held, projects: all ? projects.map((p) => ({ dir: p.dir, costUsd: p.s.costUsd, requests: p.s.requests, tokens: p.s.tokens })) : undefined }, null, 2));
   }
@@ -576,6 +578,8 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   state.session = session;
   if (typeof input.model === "string" && input.model) state.model = input.model.slice(0, 64);
   saveState(paths.state, state);
+  // Clear prior read windows on compaction startup too (e.g. Codex, which has no PreCompact hook).
+  if ((input.source ?? input.session_start_reason) === "compact") forgetReads(paths.snoutDir, state.session);
   if (!client) markPluginStarted(paths, session);
   if (cfg.mode !== "observe") warmMap(paths, cfg);
 
@@ -609,7 +613,12 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   const brief = startBrief(input, paths, cfg, session);
   const restored = afterCompactNote(input, paths, cfg, session);
   const context = [brief, restored].filter(Boolean).join("\n\n");
-  const withBrief = (out: Record<string, unknown>) => (context ? { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } : out);
+  const withBrief = (out: Record<string, unknown>) => {
+    if (!context) return out;
+    const prev = (out.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext;
+    const merged = [prev, context].filter(Boolean).join("\n\n");
+    return { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: merged } };
+  };
   const s = summarizeLedger(readDecisions(paths.ledger, 5000));
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}\n${nudge}` : report })));
@@ -909,7 +918,8 @@ function firstRunReport(paths: Paths, cfg: Config, s: ReturnType<typeof summariz
   if (cfg.mode !== "observe" || existsSync(flag) || s.reads < FIRST_RUN_MIN_READS || s.couldHoldBack <= 0) return null;
   let usd = "";
   try {
-    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat()).inputRate;
+    const cfgDir = configDir();
+    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", new Date(), cfgDir).inputRate;
     if (rate) usd = ` (~$${((s.couldHoldBack * rate) / 1e6).toFixed(2)} at your model mix, counted once)`;
   } catch {
     // no agent logs: tokens only
@@ -1038,7 +1048,7 @@ function onSqueeze(input: HookInput, paths: Paths, cfg: Config): void {
   const command = stringField(input.tool_input, "command") ?? "";
   const resp = input.tool_response as Record<string, unknown> | undefined;
   const kind = kindOf(command);
-  if (cfg.mode === "observe" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
+  if (cfg.mode !== "enforce" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
     emit({});
     return;
   }
@@ -1120,7 +1130,7 @@ function recordRepeatOutput(input: HookInput, paths: Paths, state: SessionState,
 /** Large MCP results, trimmed with the same guarantees as Squeeze: full copy saved, never errors. */
 function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number): void {
   const tool = safeText(input.tool_name ?? "mcp", 80);
-  if (cfg.mode === "observe") return emit({});
+  if (cfg.mode !== "enforce") return emit({});
   if (cfg.repeatReads !== false) {
     const text = JSON.stringify(input.tool_response ?? null);
     const state = loadState(paths.state, input.session_id ?? "unknown");
@@ -1128,7 +1138,13 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
     if (prior) {
       const note = `snout: identical to this tool's result at turn ${prior.turn}, which is earlier in this conversation and still accurate. Use that copy.`;
       recordRepeatOutput(input, paths, state, tool, mcpPath(tool), text.length, note.length, started, cfg);
-      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: typeof input.tool_response === "string" ? note : [{ type: "text", text: note }] } });
+      const resp = input.tool_response;
+      const updatedToolOutput = typeof resp === "string"
+        ? note
+        : resp && typeof resp === "object" && !Array.isArray(resp) && Array.isArray((resp as Record<string, unknown>).content)
+          ? { ...(resp as Record<string, unknown>), content: [{ type: "text", text: note }] }
+          : [{ type: "text", text: note }];
+      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
     }
   }
   const hint = issueHint(input, paths, cfg);
@@ -1296,18 +1312,17 @@ async function cmdMemoryModel(v: string | undefined): Promise<void> {
   if (v === "install") {
     await installModel((line) => say(line));
     const paths = resolvePaths(process.cwd());
-    const cards = readCards(paths.snoutDir);
     const t0 = Date.now();
-    const embed = await loadEmbedder();
-    const got = await embed(cards.map(embedText));
-    if (cards.length) {
-      const cache = readVectors(paths.snoutDir, MODEL);
-      cards.forEach((c, i) => { cache.cards[c.id] = { k: embedKey(c), v: packVector(got[i]!) }; });
-      writeVectors(paths.snoutDir, cache);
-    }
+    const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
+    const user = userPrincipal(paths.projectDir);
+    const viewer = sessionViewer(paths.projectDir, stores.project);
+    const notes = recallable(stores, [viewer]).filter(verified).map((o) => o.text);
+    if (notes.length) await prepareMeaning(paths.snoutDir, "", notes, true);
+    const left = await prepareHistorySearch({ stores, viewer, user, snoutDir: paths.snoutDir, projectDir: paths.projectDir }, null, true);
     return say([
       `Memory model ready: ${MODEL} (q8), local, in ${modelDir()}.`,
-      cards.length ? `Embedded this repo's ${cards.length} card${cards.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No cards in this repo yet.",
+      notes.length ? `Embedded ${notes.length} note${notes.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No verified notes in this repo yet.",
+      left === 0 ? "History vectors are up to date." : `${left} history record${left === 1 ? "" : "s"} still pending embedding.`,
       "With memorySemantic on, a prompt no note fits by its words may get the one note closest in meaning. `snout serve` keeps the model loaded; without it a prompt falls back to words.",
     ].join("\n"));
   }
@@ -1783,8 +1798,22 @@ function cmdFast(paths: Paths, cfg: Config, v?: string): void {
 let SERVE_BUILD = VERSION;
 const SERVE_IDLE_MS = Number(process.env.SNOUT_SERVE_IDLE_MS) || 30 * 60_000; // the override is for tests
 const healthUrl = () => `http://127.0.0.1:${HOOK_PORT}/snout/v1/health`;
-/** The running `snout serve` writes its pid here, per user like its port. */
+/** The running `snout serve` writes its pid and shutdown token here, per user like its port. */
 const servePidFile = () => join(configDir(), `serve-${HOOK_PORT}.pid`);
+const serveTokenFile = () => join(configDir(), `serve-${HOOK_PORT}.token`);
+function readServeToken(): string {
+  try {
+    return readFileSync(serveTokenFile(), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+function sameToken(got: string, want: string): boolean {
+  if (!got || !want) return false;
+  const a = Buffer.from(got, "utf8");
+  const b = Buffer.from(want, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * Brings `snout serve` back when the fast gate needs it and it is gone (the idle exit, a crash, a
@@ -1861,6 +1890,7 @@ async function ensureServer(): Promise<void> {
  */
 function startServer(): void {
   SERVE_BUILD = buildId();
+  const serveToken = randomBytes(24).toString("hex");
   const hosts = new Set([`127.0.0.1:${HOOK_PORT}`, `localhost:${HOOK_PORT}`]);
   // Projects whose hooks reached this server, starting with the one that started it. After 30
   // idle minutes it exits only if none of them still sends gated calls here: an idle exit under
@@ -1881,6 +1911,9 @@ function startServer(): void {
       return void res.end(JSON.stringify({ version: VERSION, build: SERVE_BUILD }));
     }
     if (req.method === "POST" && url === "/snout/v1/shutdown") {
+      if (!String(req.headers["content-type"] ?? "").includes("application/json")) return void res.writeHead(404).end();
+      const gotToken = String(req.headers["x-snout-token"] ?? "");
+      if (!sameToken(gotToken, serveToken)) return void res.writeHead(403).end();
       res.writeHead(200).end();
       return void setImmediate(() => process.exit(0));
     }
@@ -1908,6 +1941,7 @@ function startServer(): void {
         captured = null;
         client = undefined;
         duplicateCall = false;
+        powerShellRead = false;
         dispatch(event, input);
         if (captured) body = JSON.stringify(captured);
       } catch (err) {
@@ -1924,7 +1958,11 @@ function startServer(): void {
     // Something answers on the port: an older Snout steps aside; anything else keeps it.
     const v = await serverVersion();
     if (v && !isCurrent(v)) {
-      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, { method: "POST" }).catch(() => {});
+      const tok = readServeToken();
+      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(tok ? { "x-snout-token": tok } : {}) },
+      }).catch(() => {});
       setTimeout(() => server.listen(HOOK_PORT, "127.0.0.1"), 200);
     } else process.exit(0);
   });
@@ -1932,6 +1970,7 @@ function startServer(): void {
     try {
       ensureDir(configDir());
       writeAtomic(servePidFile(), String(process.pid));
+      writeFileSync(serveTokenFile(), serveToken, { mode: 0o600 });
     } catch (err) {
       recordError("servePid", err);
     }
@@ -2090,7 +2129,7 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
   const state = loadState(paths.state, input.session_id ?? "unknown");
 
   // The same window of an unchanged file is already in this agent's context.
-  if (tool === "Read" && cfg.repeatReads !== false) {
+  if (tool === "Read" && cfg.mode === "enforce" && cfg.repeatReads !== false) {
     const rel = toRel(absPath, paths.projectDir);
     const window = requestedWindow(input.tool_input);
     // Claude Code answers an exact repeat itself; other agents (client set) get every case.
@@ -2183,6 +2222,7 @@ function readWindowBytes(input: HookInput, absPath: string): number | undefined 
   if (!Number.isFinite(limit) || limit <= 0) return undefined;
   const offset = Math.max(1, typeof t.offset === "number" ? t.offset : Number(t.offset) || 1);
   try {
+    if (sizeOf(absPath) > 16 * 1024 * 1024) return undefined;
     const lines = readFileSync(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
     return Buffer.byteLength(lines.join("\n"));
   } catch {
@@ -2899,8 +2939,9 @@ function cmdReport(paths: Paths, cfg: Config, args: string[]): void {
     out += `\n\n  ${earlier} more row(s) from earlier sessions: snout report --all`;
   }
   try {
+    const cfgDir = configDir();
     const since = new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10);
-    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat(), since);
+    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), since, new Date(), cfgDir);
     if (sp.requests) {
       const held = dailyAggregates(rows, since).reduce((a, d) => a + d.heldBack, 0);
       out += `\n\n  SPEND (last 30 days of this project, every session, API list prices, from the agents' own logs)\n    $${sp.costUsd.toFixed(2)} across ${sp.requests.toLocaleString()} requests · top model ${sp.byModel[0]?.key ?? "?"}`;

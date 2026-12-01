@@ -63,7 +63,7 @@ export function testCommand(command: string, projectDir: string): string | undef
     if (words[0] === "cd") { cd = s.text.slice(2).trim().replace(/^['"]|['"]$/g, ""); continue; }
     // Leading env assignments and `timeout N` wrap the runner; they don't make it a different one.
     while (words.length && (/^\w+=/.test(words[0]!) || words[0] === "timeout" || /^\d+[smh]?$/.test(words[0]!))) words.shift();
-    if (!words.length || NOT_RUNNER.has(words[0]!) || !TEST.test(s.bare)) continue;
+    if (!words.length || NOT_RUNNER.has(words[0]!.toLowerCase()) || !TEST.test(s.bare)) continue;
     let run = s.text.replace(/\s*2>&1\s*$/, "").split(`${projectDir}/`).join("");
     if (cd) {
       // Git Bash on Windows names the drive as a folder: /c/Users/... is C:/Users/...
