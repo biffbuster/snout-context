@@ -10,7 +10,9 @@
  * is only set for hooks that ship inside a plugin. A plugin update moves that path, so
  * session start re-points an installed gate at the current bundle (`refreshGate`).
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { writeAtomic } from "../util/atomic.js";
 import { configDir } from "../config.js";
@@ -29,7 +31,15 @@ type Hook = { type: string; command?: string; url?: string; timeout?: number; if
  * starting Node for every call (about 90 ms of process start each). The port is per user, so on a
  * shared machine one user's hooks never reach another user's server. SNOUT_PORT overrides it.
  */
-export const HOOK_PORT = Number(process.env.SNOUT_PORT) || 47613 + ((process.getuid?.() ?? 0) % 1000);
+function userPortOffset(): number {
+  if (typeof process.getuid === "function") return process.getuid() % 1000;
+  try {
+    const name = userInfo().username || process.env.USERNAME || process.env.USER || "";
+    if (name) return createHash("sha256").update(name.toLowerCase()).digest().readUInt16BE(0) % 1000;
+  } catch { /* fall through */ }
+  return 0;
+}
+export const HOOK_PORT = Number(process.env.SNOUT_PORT) || 47613 + userPortOffset();
 const URL_MARK = "/snout/v1/";
 /** True for an HTTP hook pointed at `snout serve`. */
 export const isSnoutUrl = (url: unknown): boolean => typeof url === "string" && url.includes(URL_MARK);

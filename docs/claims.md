@@ -27,6 +27,6 @@ These have no measurement yet:
 
 - The rest of memory: a record of each session, one line at session start saying earlier sessions exist, and search and fetch tools the agent calls when it needs them. Nothing here says memory saves tokens or money on everyday work, or that it improves on its own ([memory](memory.md)).
 - `snout import`: commits, PRs, failed CI runs and past sessions in memory search.
-- Since 0.3.2: Snout no longer restores facts after a compaction, and trimmed MCP results are saved as plain text at an absolute path.
+- Post-compaction fact restoration (`snout compact` / `afterCompaction`, added on the unreleased branch after 0.3.7) and trimmed MCP results saved as plain text at an absolute path have no live agent measurement yet.
 
 Each needs its own measurement on a clean bundle before it is claimed anywhere.

@@ -19,27 +19,49 @@ import { writeAtomic } from "../util/atomic.js";
 import { loadEmbedder, MODEL, modelReady, QUERY_PREFIX } from "./embed.js";
 
 const SERVE_TIMEOUT_MS = 3000;
+const EMBED_BATCH = 256;
+const MAX_CACHED_VECTORS = 512;
 const key = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const vectors = new Map<string, Float32Array>();
 const queryKey = (q: string) => `q:${key(q)}`;
+
+function rememberVector(k: string, v: Float32Array): void {
+  if (vectors.size >= MAX_CACHED_VECTORS && !vectors.has(k)) {
+    const oldest = vectors.keys().next().value;
+    if (oldest !== undefined) vectors.delete(oldest);
+  }
+  vectors.set(k, v);
+}
 
 export const semanticOn = (cfg: Config): boolean => cfg.memorySemantic === true && modelReady();
 
 const pack = (v: Float32Array) => Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64");
 const unpack = (s: string) => { const b = Buffer.from(s, "base64"); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
 
-/** Vectors from the warm model in `snout serve`, or, when allowed, from the model loaded here. Null on any failure. */
-export async function embedTexts(texts: string[], inProcess: boolean): Promise<Float32Array[] | null> {
-  if (!texts.length) return [];
+async function embedBatchViaServer(batch: string[]): Promise<Float32Array[] | null> {
   try {
     const r = await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/embed`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texts }), signal: AbortSignal.timeout(SERVE_TIMEOUT_MS),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texts: batch }), signal: AbortSignal.timeout(SERVE_TIMEOUT_MS),
     });
     if (r.ok) {
       const body = (await r.json()) as { vectors?: string[] };
-      if (Array.isArray(body.vectors) && body.vectors.length === texts.length) return body.vectors.map(unpack);
+      if (Array.isArray(body.vectors) && body.vectors.length === batch.length) return body.vectors.map(unpack);
     }
   } catch { /* not running, or too slow */ }
+  return null;
+}
+
+/** Vectors from the warm model in `snout serve`, or, when allowed, from the model loaded here. Null on any failure. */
+export async function embedTexts(texts: string[], inProcess: boolean): Promise<Float32Array[] | null> {
+  if (!texts.length) return [];
+  const viaServer: Float32Array[] = [];
+  let serverOk = true;
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const got = await embedBatchViaServer(texts.slice(i, i + EMBED_BATCH));
+    if (!got) { serverOk = false; break; }
+    viaServer.push(...got);
+  }
+  if (serverOk) return viaServer;
   if (!inProcess || !modelReady()) return null;
   try {
     return await (await loadEmbedder())(texts);
@@ -63,12 +85,16 @@ export async function prepareMeaning(snoutDir: string, question: string, records
       if (c.model === MODEL && c.vectors && typeof c.vectors === "object") cache = c;
     } catch { /* none yet */ }
     const texts = [...new Set(records)];
-    for (const t of texts) { const v = cache.vectors[key(t)]; if (v) vectors.set(key(t), unpack(v)); }
+    for (const t of texts) { const v = cache.vectors[key(t)]; if (v) rememberVector(key(t), unpack(v)); }
     const missing = texts.filter((t) => !vectors.has(key(t)));
-    const got = await embedTexts([`${QUERY_PREFIX}${question}`, ...missing], inProcess);
+    const ask = question ? [`${QUERY_PREFIX}${question}`] : [];
+    const batch = [...ask, ...missing];
+    if (!batch.length) return;
+    const got = await embedTexts(batch, inProcess);
     if (!got) return;
-    vectors.set(queryKey(question), got[0]!);
-    missing.forEach((t, i) => { vectors.set(key(t), got[i + 1]!); cache.vectors[key(t)] = pack(got[i + 1]!); });
+    if (question) rememberVector(queryKey(question), got[0]!);
+    const off = ask.length;
+    missing.forEach((t, i) => { rememberVector(key(t), got[i + off]!); cache.vectors[key(t)] = pack(got[i + off]!); });
     if (missing.length) writeAtomic(cacheFile(snoutDir), JSON.stringify(cache));
   } catch { /* words alone */ }
 }

@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { estimateTokens } from "../ledger/tokens.js";
+import { priceOf } from "../spend/prices.js";
 
 /** The hook handlers, run in-process; each returns the hook's JSON answer or null. */
 export interface HookRunner {
@@ -47,8 +48,10 @@ export interface SessionReplay {
   repeats: number;
   asked: number;
   trimmed: number;
-  /** Notes Snout added to the agent's context, in tokens. */
+  /** Notes Snout added to the agent's context, in tokens (at the call). */
   added: number;
+  /** Notes Snout added carried over the later requests up to the next compaction. */
+  addedCarried: number;
   regrets: number;
   /** Interventions that could regret (denials and trims). */
   interventions: number;
@@ -130,25 +133,27 @@ export function replaySession(file: string, run: HookRunner): SessionReplay {
     return r && !r.startsWith("..") && !isAbsolute(r) ? r.split(sep).join("/") : p;
   };
   const r: SessionReplay = {
-    session, file, projectDir, rebuilt: shadow?.files ?? 0, calls: 0, requests: 0, inputTokens: 0, keptOut: 0, carried: 0, denied: 0, narrowed: 0, repeats: 0, asked: 0, trimmed: 0, added: 0,
+    session, file, projectDir, rebuilt: shadow?.files ?? 0, calls: 0, requests: 0, inputTokens: 0, keptOut: 0, carried: 0, denied: 0, narrowed: 0, repeats: 0, asked: 0, trimmed: 0, added: 0, addedCarried: 0,
     regrets: 0, interventions: 0, compactions: 0,
     examples: { regret: [], kept: [] },
   };
 
-  // Requests in order, with the line index each one appears at (for carrying savings forward).
-  const seenReq = new Set<string>();
-  const reqAt: number[] = [];
+  // Requests in order, keeping the final streamed usage per request (highest output_tokens).
+  const byReq = new Map<string, { at: number; input: number; output: number }>();
   const boundaries: number[] = [];
   lines.forEach(({ o }, i) => {
     if (o.subtype === "compact_boundary") boundaries.push(i);
     const u = o.message?.usage;
     if (!u || o.type !== "assistant") return;
     const id = String(o.requestId ?? o.message?.id ?? i);
-    if (seenReq.has(id)) return;
-    seenReq.add(id);
-    reqAt.push(i);
-    r.inputTokens += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    const output = u.output_tokens || 0;
+    const input = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    const prev = byReq.get(id);
+    if (!prev) byReq.set(id, { at: i, input, output });
+    else if (output >= prev.output) byReq.set(id, { at: prev.at, input, output });
   });
+  const reqAt = [...byReq.values()].map((x) => x.at);
+  for (const x of byReq.values()) r.inputTokens += x.input;
   r.requests = reqAt.length;
   r.compactions = boundaries.length;
   /** Requests after line i and before the next compaction: how often a token kept out at i would have been re-read. */
@@ -161,6 +166,11 @@ export function replaySession(file: string, run: HookRunner): SessionReplay {
     r.keptOut += saved;
     r.carried += saved * laterRequests(i);
     if (r.examples.kept.length < 5) r.examples.kept.push(`${label} (~${saved} tokens)`);
+  };
+  const addNote = (i: number, noteTok: number) => {
+    if (noteTok <= 0) return;
+    r.added += noteTok;
+    r.addedCarried += noteTok * Math.max(1, laterRequests(i));
   };
 
   // Interventions waiting for evidence of regret: a held-back path, or a trimmed command.
@@ -232,7 +242,7 @@ export function replaySession(file: string, run: HookRunner): SessionReplay {
         heldPaths.set(path, `narrowed to ${upd.limit} lines`);
         continue;
       }
-      if (typeof pre?.additionalContext === "string") r.added += tokens(pre.additionalContext);
+      if (typeof pre?.additionalContext === "string") addNote(i, tokens(pre.additionalContext));
       if (pre?.permissionDecision === "ask") r.asked++;
       const response = o.toolUseResult ?? { stdout: resultText, stderr: "", interrupted: false, isImage: false };
       const postInput = { hook_event_name: "PostToolUse", session_id: session, cwd: onDisk(o.cwd ?? projectDir), tool_name: use.name, tool_input: onDisk(use.input), tool_use_id: b.tool_use_id, tool_response: onDisk(response), transcript_path: file };
@@ -247,7 +257,7 @@ export function replaySession(file: string, run: HookRunner): SessionReplay {
           keep(i, resultTokens - tokens(after), `trimmed \`${command.slice(0, 60)}\``);
           trimmedCommands.push({ key: withoutCd(command).slice(0, 40), at: use.at, label: withoutCd(command).slice(0, 60) });
         }
-        if (typeof sq?.additionalContext === "string") r.added += tokens(sq.additionalContext);
+        if (typeof sq?.additionalContext === "string") addNote(i, tokens(sq.additionalContext));
       }
       run.post(postInput);
     }
@@ -280,32 +290,49 @@ export const COMPACTION_COSTS: Record<"usual" | "harsh", CompactionCosts> = {
 };
 export interface WhatIf { cap: number; baseCost: number; capCost: number; change: number; compactions: number; peak: number }
 
-interface Req { written: number; cached: number; output: number }
+interface Req { model: string; input: number; cacheWrite5m: number; cacheWrite1h: number; cached: number; output: number }
 
 function requestsOf(lines: Line[]): Req[] {
-  const seen = new Set<string>();
-  const out: Req[] = [];
+  const byId = new Map<string, Req>();
   lines.forEach(({ o }, i) => {
     const u = o.message?.usage;
     if (!u || o.type !== "assistant") return;
     const id = String(o.requestId ?? o.message?.id ?? i);
-    if (seen.has(id)) return;
-    seen.add(id);
-    out.push({ written: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 });
+    const create = u.cache_creation_input_tokens || 0;
+    const oneHour = Math.min(u.cache_creation?.ephemeral_1h_input_tokens ?? 0, create);
+    const req: Req = {
+      model: typeof o.message?.model === "string" ? o.message.model : "",
+      input: u.input_tokens || 0,
+      cacheWrite5m: create - oneHour,
+      cacheWrite1h: oneHour,
+      cached: u.cache_read_input_tokens || 0,
+      output: u.output_tokens || 0,
+    };
+    const prev = byId.get(id);
+    if (!prev || req.output >= prev.output) byId.set(id, req);
   });
-  return out;
+  return [...byId.values()];
 }
 
-/** Relative prices (cache write 1.25×, cache read 0.1×, output 5× input): the shape every Claude model shares. */
-const W = 1.25, R = 0.1, O = 5;
+/** Relative weights normalized to uncached input = 1.0 (defaults to Sonnet/Opus 5.5 ratios when model is unknown). */
+function weightsOf(model: string): { w5: number; w1: number; r: number; o: number } {
+  const p = model ? priceOf(model) : null;
+  if (p && p.input > 0) {
+    return { w5: p.cacheWrite5m / p.input, w1: p.cacheWrite1h / p.input, r: p.cacheRead / p.input, o: p.output / p.input };
+  }
+  return { w5: 1.25, w1: 2, r: 0.05, o: 5 };
+}
 
 export function compactionWhatIf(file: string, cap: number, costs: CompactionCosts): WhatIf {
   const reqs = requestsOf(readLines(file).filter(({ o }) => !o.isSidechain));
-  const prefix = reqs.length ? reqs[0]!.written + reqs[0]!.cached : 0;
+  const first = reqs[0];
+  const prefix = first ? first.input + first.cacheWrite5m + first.cacheWrite1h + first.cached : 0;
   let base = 0, sim = 0, ctx = 0, prev = 0, compactions = 0, peak = 0, rewrite = false;
   for (const q of reqs) {
-    const size = q.written + q.cached;
-    base += q.written * W + q.cached * R + q.output * O;
+    const { w5, w1, r, o } = weightsOf(q.model);
+    const written = q.input + q.cacheWrite5m + q.cacheWrite1h;
+    const size = written + q.cached;
+    base += q.input + q.cacheWrite5m * w5 + q.cacheWrite1h * w1 + q.cached * r + q.output * o;
     // The session compacted on its own here (its context fell by a third or more): so does the what-if.
     if (prev && size < prev * 0.67) ctx = size;
     else ctx += size - prev;
@@ -313,15 +340,22 @@ export function compactionWhatIf(file: string, cap: number, costs: CompactionCos
     if (ctx > cap) {
       compactions++;
       const summary = costs.summary * cap, reread = costs.reread * cap;
-      sim += ctx * R + summary * O; // the summary call reads the context and writes the summary
+      sim += ctx * r + summary * o; // the summary call reads the context and writes the summary
       ctx = prefix + summary + reread;
-      sim += costs.rereadCalls * ctx * R + reread * W; // re-reading what the summary lost
+      sim += costs.rereadCalls * ctx * r + reread * w5; // re-reading what the summary lost
       rewrite = true;
     }
     peak = Math.max(peak, ctx);
     // Right after a compaction the whole new context is written to the cache once.
-    const written = rewrite ? ctx : Math.min(q.written, ctx);
-    sim += written * W + Math.max(0, ctx - written) * R + q.output * O;
+    if (rewrite) {
+      sim += ctx * w5 + q.output * o;
+    } else {
+      const simInput = Math.min(q.input, ctx);
+      const simW5 = Math.min(q.cacheWrite5m, Math.max(0, ctx - simInput));
+      const simW1 = Math.min(q.cacheWrite1h, Math.max(0, ctx - simInput - simW5));
+      const simCached = Math.max(0, ctx - simInput - simW5 - simW1);
+      sim += simInput + simW5 * w5 + simW1 * w1 + simCached * r + q.output * o;
+    }
     rewrite = false;
   }
   return { cap, baseCost: base, capCost: sim, change: base ? sim / base - 1 : 0, compactions, peak };
@@ -334,7 +368,8 @@ export interface ReplayTotals {
   keptOut: number;
   carried: number;
   added: number;
-  /** carried − added, as a share of the input the sessions used. */
+  addedCarried: number;
+  /** carried − addedCarried, as a share of the input the sessions used. */
   share: number;
   regretRate: number | null;
   compactions: number;
@@ -343,7 +378,8 @@ export interface ReplayTotals {
 export function totals(rows: SessionReplay[]): ReplayTotals {
   const sum = (f: (r: SessionReplay) => number) => rows.reduce((a, r) => a + f(r), 0);
   const input = sum((r) => r.inputTokens);
-  const net = sum((r) => r.carried) - sum((r) => r.added);
+  const addedCarried = sum((r) => r.addedCarried ?? r.added);
+  const net = sum((r) => r.carried) - addedCarried;
   const interventions = sum((r) => r.interventions);
   return {
     sessions: rows.length,
@@ -352,6 +388,7 @@ export function totals(rows: SessionReplay[]): ReplayTotals {
     keptOut: sum((r) => r.keptOut),
     carried: sum((r) => r.carried),
     added: sum((r) => r.added),
+    addedCarried,
     share: input ? net / input : 0,
     regretRate: interventions ? sum((r) => r.regrets) / interventions : null,
     compactions: sum((r) => r.compactions),
@@ -377,7 +414,7 @@ export function renderReplay(rows: SessionReplay[]): string {
   out.push(`  interventions                  ${count((r) => r.narrowed)} reads narrowed · ${count((r) => r.denied)} held back · ${count((r) => r.trimmed)} outputs trimmed · ${count((r) => r.repeats)} repeat reads`);
   out.push("", "  session       calls  input    saved   regret  compactions");
   for (const r of rows) {
-    const share = r.inputTokens ? (r.carried - r.added) / r.inputTokens : 0;
+    const share = r.inputTokens ? (r.carried - (r.addedCarried ?? r.added)) / r.inputTokens : 0;
     out.push(`  ${r.session.slice(0, 12).padEnd(12)}  ${String(r.calls).padStart(5)}  ${fmt(r.inputTokens).padStart(6)}  ${pct(share).padStart(6)}  ${`${r.regrets}/${r.interventions}`.padStart(6)}  ${String(r.compactions).padStart(4)}`);
   }
   const regrets = rows.flatMap((r) => r.examples.regret).slice(0, 5);

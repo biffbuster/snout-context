@@ -103,8 +103,9 @@ export function startDashboard(paths: Paths, opts: DashboardOptions): { close: (
   const readSpendNow = (): boolean => {
     try {
       const since = new Date(Date.now() - (SPEND_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
-      const rows = [...readSpend(paths.projectDir, join(paths.snoutDir, "spend-cache.json"), configDir()).values()].flat();
-      const next = summarizeSpend(rows, since);
+      const cfgDir = configDir();
+      const rows = [...readSpend(paths.projectDir, join(paths.snoutDir, "spend-cache.json"), cfgDir).values()].flat();
+      const next = summarizeSpend(rows, since, new Date(), cfgDir);
       const changed = !spend || next.requests !== spend.requests || next.costUsd !== spend.costUsd;
       spend = next;
       return changed;

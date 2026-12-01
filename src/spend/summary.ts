@@ -39,7 +39,7 @@ export interface SpendSummary {
 
 const tokensOf = (r: SpendRow) => r.input + r.cacheWrite + r.cacheRead + r.output;
 
-export function summarizeSpend(rows: SpendRow[], sinceDay = "", now = new Date()): SpendSummary {
+export function summarizeSpend(rows: SpendRow[], sinceDay = "", now = new Date(), configDir?: string): SpendSummary {
   const today = now.toISOString().slice(0, 10);
   const weekStart = new Date(now.getTime() - 6 * 86_400_000).toISOString().slice(0, 10);
   const clientCounts = new Map<SpendSlice, Map<string, number>>();
@@ -78,7 +78,7 @@ export function summarizeSpend(rows: SpendRow[], sinceDay = "", now = new Date()
     s.output += r.output;
     s.costUsd += r.costUsd ?? 0;
     if (r.costUsd === null) unpriced.add(r.model);
-    const p = priceOf(r.model);
+    const p = priceOf(r.model, configDir);
     const w = r.input + r.cacheWrite + r.cacheRead;
     if (p && w > 0) {
       rateSum += p.input * w;

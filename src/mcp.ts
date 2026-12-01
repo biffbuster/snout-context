@@ -10,7 +10,7 @@
  * It also serves Snout's memory (memory/tools.ts): the same observations and session records
  * Claude Code and Codex get through their hooks, for any MCP client, under the same access rule.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Config } from "./config.js";
 import { bandOf, searchHint, worthGating } from "./gate/decide.js";
@@ -274,12 +274,12 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
     const audit = auditContext(projectDir, { days });
     return cap(args.format === "map" ? renderMap(audit) : renderAudit(audit));
   }
-  const abs = inProject(String(args.path ?? ""), projectDir);
-  const rel = toRel(abs, projectDir);
+  const { abs, root } = inProject(String(args.path ?? ""), projectDir);
+  const rel = toRel(abs, root);
   if (!existsSync(abs) || !statSync(abs).isFile()) throw new Error(`No such file: ${rel}`);
   const bytes = statSync(abs).size;
   // The tool is opt-in, so it acts on the classification itself, whatever the project's mode.
-  const d = tier0({ absPath: abs, projectDir, cfg });
+  const d = tier0({ absPath: abs, projectDir: root, cfg });
   const band = bandOf(d);
   const tokens = estimateTokens(bytes, rel);
 
@@ -290,8 +290,10 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
   if (name !== "snout_read") throw new Error(`Unknown tool: ${name}`);
   if (d?.rule === "secret") throw new Error(`${rel} looks like a secret or credential. Ask the user before reading it.`);
   if (d?.rule === "binary" || d?.rule === "binary-content") throw new Error(`${rel} is binary; reading it yields nothing usable.`);
+  const READ_MAX_BYTES = 16 * 1024 * 1024;
+  if (bytes > READ_MAX_BYTES) throw new Error(`${rel} is ${(bytes / (1024 * 1024)).toFixed(1)} MB, above snout_read's ${READ_MAX_BYTES / (1024 * 1024)} MB safety cap.`);
 
-  const text = readFileSync(abs, "utf8");
+  const text = readBoundedUtf8(abs, READ_MAX_BYTES);
   const lines = text.split("\n");
   const offset = Number.isFinite(args.offset) && args.offset > 0 ? Math.floor(args.offset) : 0;
   const limit = Number.isFinite(args.limit) && args.limit > 0 ? Math.floor(args.limit) : 0;
@@ -319,12 +321,34 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
   return cap(text);
 }
 
-function inProject(p: string, projectDir: string): string {
+function readBoundedUtf8(abs: string, maxBytes: number): string {
+  const fd = openSync(abs, "r");
+  try {
+    const size = Math.min(statSync(abs).size, maxBytes);
+    const buf = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const n = readSync(fd, buf, offset, size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function inProject(p: string, projectDir: string): { abs: string; root: string } {
   if (!p) throw new Error("path is required");
-  const abs = resolve(isAbsolute(p) ? p : join(projectDir, p));
-  const r = relative(projectDir, abs);
+  const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
+  const candidate = resolve(isAbsolute(p) ? p : join(root, p));
+  const r0 = relative(root, candidate);
+  if (r0.startsWith("..") || isAbsolute(r0)) throw new Error("snout_read only reads files inside the project.");
+  if (!existsSync(candidate)) return { abs: candidate, root };
+  const abs = realpathSync(candidate);
+  const r = relative(root, abs);
   if (r.startsWith("..") || isAbsolute(r)) throw new Error("snout_read only reads files inside the project.");
-  return abs;
+  return { abs, root };
 }
 
 function cap(s: string): string {

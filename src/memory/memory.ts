@@ -189,7 +189,7 @@ export const isStopWord = (w: string): boolean => STOP.has(w);
  */
 export function terms(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b/g)) {
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b|\b\d[A-Za-z0-9_]{2,}\b/g)) {
     const w = m[0];
     const parts = w.split(/_|(?<=[a-z0-9])(?=[A-Z])/).filter((p) => p.length >= 3);
     for (const t of new Set([w, ...parts].map((x) => x.toLowerCase()))) if (!STOP.has(t)) out.push(t);
@@ -788,7 +788,7 @@ export function shareMemory(projectDir: string, snoutDir: string): ShareResult {
   const top = rel.split("/")[0]!;
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
-  const i = lines.findIndex((l) => new RegExp(`^/?${top.replace(/\./g, "\.")}/?\s*$`).test(l));
+  const i = lines.findIndex((l) => new RegExp(`^/?${top.replace(/\./g, "\\.")}/?\\s*$`).test(l));
   if (i < 0) {
     const why = git(projectDir, ["check-ignore", "-v", "--no-index", probe]);
     return { ok: false, reason: `${rel} is ignored by a rule Snout won't edit${why ? ` (${why.split("\t")[0]})` : ""}. Add \`!${rel}/\` after it to share memory.` };

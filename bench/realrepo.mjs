@@ -513,7 +513,10 @@ async function runChain(spec, tasks, arm, rep, token, spentBefore) {
   } catch (e) {
     row.infra = String(e.message).slice(0, 300);
   } finally {
-    if (!args.keep) { rmSync(dir, { recursive: true, force: true }); rmSync(snoutConfig, { recursive: true, force: true }); } else Object.assign(row, { dir, snoutConfig });
+    if (!args.keep) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore Windows EPERM after grading */ }
+      try { rmSync(snoutConfig, { recursive: true, force: true }); } catch { /* ignore Windows EPERM after grading */ }
+    } else Object.assign(row, { dir, snoutConfig });
   }
   row.solved = row.issues.filter((x) => x.resolved).length;
   row.seconds = Math.round((Date.now() - started) / 1000);

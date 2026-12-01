@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { copyFileSync, existsSync as existsSync30, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync2, readdirSync as readdirSync12, readFileSync as readFileSync33, readSync as readSync6, rmSync as rmSync7, statSync as statSync26, writeFileSync as writeFileSync8, writeSync } from "node:fs";
-import { createHash as createHash12 } from "node:crypto";
+import { copyFileSync, existsSync as existsSync30, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync2, readdirSync as readdirSync12, readFileSync as readFileSync32, readSync as readSync8, rmSync as rmSync7, statSync as statSync26, writeFileSync as writeFileSync8, writeSync } from "node:fs";
+import { createHash as createHash12, randomBytes as randomBytes3, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 import { spawn as spawn2, spawnSync as spawnSync9 } from "node:child_process";
 import { basename as basename9, dirname as dirname13, isAbsolute as isAbsolute15, join as join40, resolve as resolve19 } from "node:path";
 import { homedir as homedir6, tmpdir as tmpdir3 } from "node:os";
@@ -1919,7 +1919,7 @@ function renderReport(rows, turns, mode, opts = {}) {
   if (mode === "observe") {
     out.push("  Observe mode withholds nothing, so all of it reached the agent.");
   } else {
-    out.push(`  ~${tok(withheld)} tokens were withheld, estimated from file sizes (not a billed saving); the rest you allowed or overrode.`);
+    out.push(`  ${tok(withheld)} tokens were withheld, estimated from file sizes (not a billed saving); the rest you allowed or overrode.`);
   }
   out.push("");
   out.push("  COVERAGE");
@@ -2098,12 +2098,16 @@ function fmtK(n) {
 
 // src/ledger/statusline.ts
 function renderStatusline(rows, mode) {
-  if (rows.length === 0) return "snout \xB7 watching";
-  const t = totalsOf(rows);
-  const pct2 = t.tokensOfferedEst > 0 ? Math.round(t.tokensAvoidedEst / t.tokensOfferedEst * 100) : 0;
-  const tag = mode === "observe" ? "flagged" : "saved";
+  const h = harnessOf(rows);
+  if (h.reads.length === 0) return "snout \xB7 watching";
+  const t = totalsOf(h.reads);
+  const withheld = h.classes.reduce((a, s) => a + s.withheld, 0);
+  const enforced = mode === "enforce";
+  const shown = enforced ? withheld : t.tokensAvoidedEst;
+  const pct2 = t.tokensOfferedEst > 0 ? Math.round(shown / t.tokensOfferedEst * 100) : 0;
+  const tag = enforced ? "withheld" : "flagged";
   const cost = t.jevCostUsd > 0 ? ` \xB7 $${t.jevCostUsd.toFixed(4)}` : "";
-  return `snout ${pct2}% ${tag} \xB7 ~${fmtTokens(t.tokensAvoidedEst)} tok${cost}`;
+  return `snout ${pct2}% ${tag} \xB7 ~${fmtTokens(shown)} tok${cost}`;
 }
 
 // src/agents/adapt.ts
@@ -2450,7 +2454,7 @@ function writeText(file4, text) {
 }
 
 // src/mcp.ts
-import { existsSync as existsSync19, readFileSync as readFileSync20, statSync as statSync17 } from "node:fs";
+import { closeSync as closeSync5, existsSync as existsSync19, openSync as openSync5, readFileSync as readFileSync20, readSync as readSync5, realpathSync as realpathSync5, statSync as statSync17 } from "node:fs";
 import { isAbsolute as isAbsolute10, join as join25, relative as relative6, resolve as resolve11 } from "node:path";
 
 // src/audit/context.ts
@@ -3019,13 +3023,13 @@ function auditContext(projectDir, opts = {}) {
     }
   }
   const instr = files.filter((f) => f.kind !== "on-demand" && (f.role === "instructions" || f.role === "rules" || f.role === "memory") && (texts.get(f.abs) ?? "").length > 200);
-  const terms2 = new Map(instr.map((f) => [f.abs, topTerms(normalize(texts.get(f.abs)))]));
+  const terms3 = new Map(instr.map((f) => [f.abs, topTerms(normalize(texts.get(f.abs)))]));
   const conflictCandidates = [];
   for (let i = 0; i < instr.length; i++) {
     for (let j = i + 1; j < instr.length; j++) {
       const a = instr[i], b = instr[j];
       if (a.flags.some((x) => /duplicate/.test(x.code)) || b.flags.some((x) => /duplicate/.test(x.code))) continue;
-      const ta = terms2.get(a.abs), tb = terms2.get(b.abs);
+      const ta = terms3.get(a.abs), tb = terms3.get(b.abs);
       let inter = 0;
       for (const t of ta) if (tb.has(t)) inter++;
       const o = inter / Math.max(1, Math.min(ta.size, tb.size));
@@ -3130,7 +3134,7 @@ function toJson(a) {
 }
 var archiveRoot = (projectDir) => join8(resolve5(projectDir), ".snout", "archive");
 function archiveFiles(projectDir, paths, now = /* @__PURE__ */ new Date()) {
-  const dir = resolve5(projectDir);
+  const dir = realpathSync3(resolve5(projectDir));
   const id = now.toISOString().replace(/[:.]/g, "-");
   const base = join8(archiveRoot(dir), id);
   const files = [];
@@ -3140,10 +3144,13 @@ function archiveFiles(projectDir, paths, now = /* @__PURE__ */ new Date()) {
     const rel = relative3(dir, abs);
     if (!rel || rel.startsWith("..") || isAbsolute6(rel)) throw new Error(`${p} is outside the project`);
     if (rel.split(sep)[0] === ".snout" || rel.split(sep)[0] === ".git") throw new Error(`${p} can't be archived`);
-    if (!existsSync8(abs) || !statSync8(abs).isFile()) throw new Error(`${p} is not a file`);
-    const buf = readFileSync6(abs);
+    if (!existsSync8(abs) || lstatSync(abs).isSymbolicLink() || !statSync8(abs).isFile()) throw new Error(`${p} is not a file`);
+    const realAbs = realpathSync3(abs);
+    const realRel = relative3(dir, realAbs);
+    if (!realRel || realRel.startsWith("..") || isAbsolute6(realRel)) throw new Error(`${p} is outside the project`);
+    const buf = readFileSync6(realAbs);
     files.push({ path: rel.split(sep).join("/"), bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex") });
-    todo.push([abs, join8(base, rel)]);
+    todo.push([realAbs, join8(base, rel)]);
   }
   if (!todo.length) throw new Error("no files given");
   mkdirSync5(base, { recursive: true });
@@ -3168,7 +3175,7 @@ function listArchives(projectDir) {
   return out;
 }
 function restoreArchive(projectDir, id) {
-  const dir = resolve5(projectDir);
+  const dir = realpathSync3(resolve5(projectDir));
   if (!/^[0-9TZ-]+$/.test(id)) throw new Error(`no archive ${id}`);
   const base = join8(archiveRoot(dir), id);
   let manifest;
@@ -3180,7 +3187,8 @@ function restoreArchive(projectDir, id) {
   const restored = [], skipped = [];
   for (const f of manifest.files) {
     const from = join8(base, f.path), to = resolve5(dir, f.path);
-    if (relative3(dir, to).startsWith("..")) {
+    const relTo = relative3(dir, to);
+    if (!relTo || relTo.startsWith("..") || isAbsolute6(relTo)) {
       skipped.push(f.path);
       continue;
     }
@@ -3193,6 +3201,12 @@ function restoreArchive(projectDir, id) {
       continue;
     }
     mkdirSync5(dirname6(to), { recursive: true });
+    const realParent = realpathSync3(dirname6(to));
+    const relParent = relative3(dir, realParent);
+    if (relParent.startsWith("..") || isAbsolute6(relParent)) {
+      skipped.push(f.path);
+      continue;
+    }
     renameSync3(from, to);
     restored.push(f.path);
   }
@@ -3956,7 +3970,6 @@ import { dirname as dirname9 } from "node:path";
 import { existsSync as existsSync12, mkdirSync as mkdirSync9, readdirSync as readdirSync4, readFileSync as readFileSync10, statSync as statSync11, unlinkSync as unlinkSync2 } from "node:fs";
 import { isAbsolute as isAbsolute9, join as join13, relative as relative5, sep as sep3 } from "node:path";
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
 
 // src/compact/memory.ts
 import { closeSync as closeSync3, existsSync as existsSync11, openSync as openSync3, readSync as readSync3, statSync as statSync10 } from "node:fs";
@@ -4194,7 +4207,7 @@ function testCommand(command, projectDir) {
       continue;
     }
     while (words2.length && (/^\w+=/.test(words2[0]) || words2[0] === "timeout" || /^\d+[smh]?$/.test(words2[0]))) words2.shift();
-    if (!words2.length || NOT_RUNNER.has(words2[0]) || !TEST.test(s.bare)) continue;
+    if (!words2.length || NOT_RUNNER.has(words2[0].toLowerCase()) || !TEST.test(s.bare)) continue;
     let run = s.text.replace(/\s*2>&1\s*$/, "").split(`${projectDir}/`).join("");
     if (cd) {
       const dir = process.platform === "win32" ? cd.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : cd;
@@ -4534,7 +4547,7 @@ var STOP2 = new Set("the and for are but not you all any can had her was one our
 var isStopWord = (w) => STOP2.has(w);
 function terms(text) {
   const out = [];
-  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b/g)) {
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b|\b\d[A-Za-z0-9_]{2,}\b/g)) {
     const w = m[0];
     const parts2 = w.split(/_|(?<=[a-z0-9])(?=[A-Z])/).filter((p) => p.length >= 3);
     for (const t of new Set([w, ...parts2].map((x) => x.toLowerCase()))) if (!STOP2.has(t)) out.push(t);
@@ -4609,20 +4622,6 @@ function recall(cards, prompt, opts = {}) {
 }
 function embedText(c) {
   return [c.task, c.outcome, ...c.commits.map((k) => k.subject), ...cardFiles(c).slice(0, 20)].filter(Boolean).join(" ").replace(/\s+/g, " ").slice(0, 1e3);
-}
-var embedKey = (c) => createHash5("sha256").update(embedText(c)).digest("hex").slice(0, 16);
-var vectorFile = (snoutDir) => join13(snoutDir, "memory-vectors.json");
-function readVectors(snoutDir, model) {
-  try {
-    const c = JSON.parse(readFileSync10(vectorFile(snoutDir), "utf8"));
-    if (c.model === model && c.cards && typeof c.cards === "object") return c;
-  } catch {
-  }
-  return { model, cards: {} };
-}
-function writeVectors(snoutDir, cache2) {
-  mkdirSync9(snoutDir, { recursive: true });
-  writeAtomic(vectorFile(snoutDir), JSON.stringify(cache2));
 }
 var packVector = (v) => Buffer.from(Float32Array.from(v).buffer).toString("base64");
 var clip = (s, n) => safeText(s.replace(/\s+/g, " ").trim(), n);
@@ -4897,7 +4896,7 @@ function shareMemory(projectDir, snoutDir) {
   const top = rel.split("/")[0];
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
-  const i = lines.findIndex((l) => new RegExp(`^/?${top.replace(/\./g, ".")}/?s*$`).test(l));
+  const i = lines.findIndex((l) => new RegExp(`^/?${top.replace(/\./g, "\\.")}/?\\s*$`).test(l));
   if (i < 0) {
     const why = git(projectDir, ["check-ignore", "-v", "--no-index", probe]);
     return { ok: false, reason: `${rel} is ignored by a rule Snout won't edit${why ? ` (${why.split("	")[0]})` : ""}. Add \`!${rel}/\` after it to share memory.` };
@@ -4918,7 +4917,9 @@ import { readFileSync as readFileSync12 } from "node:fs";
 import { join as join16 } from "node:path";
 
 // src/gate/install.ts
+import { createHash as createHash5 } from "node:crypto";
 import { existsSync as existsSync13, mkdirSync as mkdirSync10, readFileSync as readFileSync11 } from "node:fs";
+import { userInfo as userInfo2 } from "node:os";
 import { join as join14 } from "node:path";
 
 // src/squeeze/squeeze.ts
@@ -5210,7 +5211,16 @@ var SQUEEZE_IFS = [
 var PRINTING_COMMANDS = ["cat", "head", "tail", "less", "more", "bat", "nl", "tac", "rev", "sed", "awk", "jq", "xxd", "od", "strings"];
 var MARK = "snout.mjs";
 var SETTINGS = ["settings.json", "settings.local.json"];
-var HOOK_PORT = Number(process.env.SNOUT_PORT) || 47613 + (process.getuid?.() ?? 0) % 1e3;
+function userPortOffset() {
+  if (typeof process.getuid === "function") return process.getuid() % 1e3;
+  try {
+    const name = userInfo2().username || process.env.USERNAME || process.env.USER || "";
+    if (name) return createHash5("sha256").update(name.toLowerCase()).digest().readUInt16BE(0) % 1e3;
+  } catch {
+  }
+  return 0;
+}
+var HOOK_PORT = Number(process.env.SNOUT_PORT) || 47613 + userPortOffset();
 var URL_MARK = "/snout/v1/";
 var isSnoutUrl = (url) => typeof url === "string" && url.includes(URL_MARK);
 var hookUrl = (event) => `http://127.0.0.1:${HOOK_PORT}${URL_MARK}${event}`;
@@ -5429,30 +5439,53 @@ function removeModel(dir = modelDir()) {
 
 // src/memory/semantic.ts
 var SERVE_TIMEOUT_MS = 3e3;
+var EMBED_BATCH = 256;
+var MAX_CACHED_VECTORS = 512;
 var key = (text) => createHash6("sha256").update(text).digest("hex").slice(0, 16);
 var vectors = /* @__PURE__ */ new Map();
 var queryKey = (q) => `q:${key(q)}`;
+function rememberVector(k, v) {
+  if (vectors.size >= MAX_CACHED_VECTORS && !vectors.has(k)) {
+    const oldest = vectors.keys().next().value;
+    if (oldest !== void 0) vectors.delete(oldest);
+  }
+  vectors.set(k, v);
+}
 var semanticOn = (cfg) => cfg.memorySemantic === true && modelReady();
 var pack = (v) => Buffer.from(v.buffer, v.byteOffset, v.byteLength).toString("base64");
 var unpack = (s) => {
   const b = Buffer.from(s, "base64");
   return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 };
-async function embedTexts(texts, inProcess) {
-  if (!texts.length) return [];
+async function embedBatchViaServer(batch) {
   try {
     const r = await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/embed`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ texts }),
+      body: JSON.stringify({ texts: batch }),
       signal: AbortSignal.timeout(SERVE_TIMEOUT_MS)
     });
     if (r.ok) {
       const body = await r.json();
-      if (Array.isArray(body.vectors) && body.vectors.length === texts.length) return body.vectors.map(unpack);
+      if (Array.isArray(body.vectors) && body.vectors.length === batch.length) return body.vectors.map(unpack);
     }
   } catch {
   }
+  return null;
+}
+async function embedTexts(texts, inProcess) {
+  if (!texts.length) return [];
+  const viaServer = [];
+  let serverOk = true;
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const got = await embedBatchViaServer(texts.slice(i, i + EMBED_BATCH));
+    if (!got) {
+      serverOk = false;
+      break;
+    }
+    viaServer.push(...got);
+  }
+  if (serverOk) return viaServer;
   if (!inProcess || !modelReady()) return null;
   try {
     return await (await loadEmbedder())(texts);
@@ -5472,15 +5505,19 @@ async function prepareMeaning(snoutDir, question, records, inProcess = false) {
     const texts = [...new Set(records)];
     for (const t of texts) {
       const v = cache2.vectors[key(t)];
-      if (v) vectors.set(key(t), unpack(v));
+      if (v) rememberVector(key(t), unpack(v));
     }
     const missing = texts.filter((t) => !vectors.has(key(t)));
-    const got = await embedTexts([`${QUERY_PREFIX}${question}`, ...missing], inProcess);
+    const ask = question ? [`${QUERY_PREFIX}${question}`] : [];
+    const batch = [...ask, ...missing];
+    if (!batch.length) return;
+    const got = await embedTexts(batch, inProcess);
     if (!got) return;
-    vectors.set(queryKey(question), got[0]);
+    if (question) rememberVector(queryKey(question), got[0]);
+    const off = ask.length;
     missing.forEach((t, i) => {
-      vectors.set(key(t), got[i + 1]);
-      cache2.vectors[key(t)] = pack(got[i + 1]);
+      rememberVector(key(t), got[i + off]);
+      cache2.vectors[key(t)] = pack(got[i + off]);
     });
     if (missing.length) writeAtomic(cacheFile(snoutDir), JSON.stringify(cache2));
   } catch {
@@ -6100,16 +6137,17 @@ import { dirname as dirname8, join as join22, resolve as resolve9, sep as sep4 }
 // src/spend/prices.ts
 import { readFileSync as readFileSync16 } from "node:fs";
 import { join as join21 } from "node:path";
-var claude = (input, cacheRead, output, fast) => ({
+var claude = (input, cacheRead, output, fast, tiers) => ({
   input,
   cacheWrite5m: input * 1.25,
   cacheWrite1h: input * 2,
   cacheRead,
   output,
-  ...fast ? { fast } : {}
+  ...fast ? { fast } : {},
+  ...tiers ? { tiers } : {}
 });
 var openai = (input, cacheRead, output, cacheWrite = 0) => ({ input, cacheWrite5m: cacheWrite, cacheWrite1h: cacheWrite, cacheRead, output });
-var PRICES_AS_OF = "2026-09-28";
+var PRICES_AS_OF = "2026-11-30";
 var PRICES = {
   "claude-fable-5-1": claude(10, 0.25, 50),
   "claude-mythos-5-1": claude(10, 0.25, 50),
@@ -6123,16 +6161,17 @@ var PRICES = {
   "claude-opus-4-5": claude(5, 0.5, 25),
   "claude-opus-4-1": claude(15, 1.5, 75),
   "claude-opus-4": claude(15, 1.5, 75),
-  "claude-sonnet-5-5": claude(2, 0.2, 10),
+  // Sonnet 5.5 cache reads are 0.05× input ($0.10/M), matching Opus 5.5's 0.05× ratio.
+  "claude-sonnet-5-5": claude(2, 0.1, 10),
   "claude-sonnet-5": claude(2, 0.2, 10),
   "claude-sonnet-4-6": claude(3, 0.3, 15),
   "claude-sonnet-4-5": claude(3, 0.3, 15),
   "claude-sonnet-4": claude(3, 0.3, 15),
-  // Released 2026-10-07 (anthropic.com/claude-haiku-5-5). Prompts over 100k tokens bill at 5× these
-  // rates; like the other models here, the long-context tier is not modelled.
-  "claude-haiku-5-5": claude(0.1, 0.01, 0.5),
+  // Released 2026-10-07 (anthropic.com/claude-haiku-5-5). Prompts over 100k tokens bill at 5× base rates.
+  "claude-haiku-5-5": claude(0.1, 0.01, 0.5, void 0, [{ aboveTokens: 1e5, multiplier: 5 }]),
   "claude-haiku-4-5": claude(1, 0.1, 5),
   "claude-3-5-haiku": claude(0.8, 0.08, 4),
+  "gpt-6.1-sol": openai(2, 0.1, 10, 2.5),
   "gpt-6-astra": openai(10, 1, 50, 12.5),
   "gpt-6-sol": openai(2, 0.2, 10, 2.5),
   "gpt-6-luna": openai(0.1, 0.01, 0.5, 0.125),
@@ -6148,15 +6187,18 @@ var PRICES = {
 function modelKey(model) {
   return model.toLowerCase().replace(/-\d{8}$/, "").replace(/\[.*\]$/, "");
 }
-var overrides = null;
+var overridesByDir = /* @__PURE__ */ new Map();
 function userPrices(configDir2) {
-  if (overrides) return overrides;
+  const hit = overridesByDir.get(configDir2);
+  if (hit) return hit;
+  let parsed = {};
   try {
-    overrides = JSON.parse(readFileSync16(join21(configDir2, "prices.json"), "utf8"));
+    parsed = JSON.parse(readFileSync16(join21(configDir2, "prices.json"), "utf8"));
   } catch {
-    overrides = {};
+    parsed = {};
   }
-  return overrides;
+  overridesByDir.set(configDir2, parsed);
+  return parsed;
 }
 function priceOf(model, configDir2) {
   const key2 = modelKey(model);
@@ -6166,8 +6208,15 @@ function priceOf(model, configDir2) {
 function costOf(model, u, configDir2) {
   const p = priceOf(model, configDir2);
   if (!p) return null;
-  const scale = u.fast && p.fast ? p.fast.input / p.input : 1;
-  const output = u.fast && p.fast ? p.fast.output : p.output;
+  const promptTokens = u.input + u.cacheWrite5m + u.cacheWrite1h + u.cacheRead;
+  let tierMult = 1;
+  if (p.tiers) {
+    for (const t of p.tiers) {
+      if (promptTokens > t.aboveTokens && t.multiplier > tierMult) tierMult = t.multiplier;
+    }
+  }
+  const scale = (u.fast && p.fast ? p.fast.input / p.input : 1) * tierMult;
+  const output = (u.fast && p.fast ? p.fast.output : p.output) * tierMult;
   return (u.input * p.input * scale + u.cacheWrite5m * p.cacheWrite5m * scale + u.cacheWrite1h * p.cacheWrite1h * scale + u.cacheRead * p.cacheRead * scale + u.output * output) / 1e6;
 }
 
@@ -6224,12 +6273,12 @@ function codexRequests(text) {
   let model = "unknown";
   const byId = /* @__PURE__ */ new Map();
   let lastTotal = -1;
-  const add = (id, ts, u) => {
+  const add = (id, ts, u, reqModel = model) => {
     const cached = u.cached_input_tokens || 0;
     const write3 = u.cache_write_input_tokens || 0;
     byId.set(id, {
       day: String(ts || "").slice(0, 10),
-      model,
+      model: reqModel,
       input: Math.max(0, (u.input_tokens || 0) - cached - write3),
       cacheWrite5m: write3,
       cacheWrite1h: 0,
@@ -6251,11 +6300,11 @@ function codexRequests(text) {
       const total = p.info.total_token_usage?.total_tokens ?? -1;
       if (total !== lastTotal) {
         lastTotal = total;
-        fallback.push([`tc${fallback.length}`, o.timestamp, p.info.last_token_usage]);
+        fallback.push([`tc${fallback.length}`, o.timestamp, model, p.info.last_token_usage]);
       }
     }
   });
-  if (!sawRecords) for (const [id, ts, u] of fallback) add(id, ts, u);
+  if (!sawRecords) for (const [id, ts, reqModel, u] of fallback) add(id, ts, u, reqModel);
   return { cwd, reqs: [...byId.values()].filter((r) => r.day) };
 }
 function rollup(reqs, client2, configDir2) {
@@ -6909,7 +6958,18 @@ var COVER_ALONE = 0.4;
 var WORDS_ALONE = 2;
 var MAX_LAZY_VECTORS = 256;
 var stem = (w) => w.replace(/ies$/, "y").replace(/(?<=\w{3})(?:es|s)$/, "").replace(/(?<=\w{3})(?:ed|ing)$/, "");
-var historyTerms = (text) => terms(text).map((t) => stem(t.toLowerCase()));
+var HIST_STOP = new Set("the and for are but not you all any can had her was one our out has his how its may new now old see two way who why did get let put say she too use this that with from have what when where which will your into than then them they there these those were been being does done just also only some such more most very about after again could should would here make made want need like look please thanks okay yes work works working didn doesn isn wasn aren weren don won couldn shouldn wouldn haven hasn hadn".split(" "));
+function historyTerms(text) {
+  const out = [];
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b|\b\d[A-Za-z0-9_]{2,}\b/g)) {
+    const w = m[0];
+    const parts2 = w.split(/_|(?<=[a-z0-9])(?=[A-Z])/).filter((p) => p.length >= 3);
+    for (const t of new Set([w, ...parts2].map((x) => x.toLowerCase()))) {
+      if (!HIST_STOP.has(t)) out.push(stem(t));
+    }
+  }
+  return out;
+}
 var pathTerms = (files) => files.flatMap((f) => f.toLowerCase().split(/[/._-]+/)).filter((p) => p.length >= 3).map(stem);
 var vectorText = (r) => `${r.title}
 ${r.body.slice(0, 600)}
@@ -7062,7 +7122,7 @@ function searchCards(ctx, query, q, claims, files = []) {
   const some = claims.some((k) => !plain(k.text)) ? null : candidates(cardIndex(ctx.snoutDir), cardsDir(ctx.snoutDir), CARD_KIND, {
     forms: [...q.words, ...claims.flatMap((k) => terms(k.text))].flatMap(variants),
     contains: q.idents,
-    paths: [...q.paths, ...files.map((f) => f.toLowerCase())],
+    paths: [...q.paths, ...files.map((f) => f.replace(/\\/g, "/").toLowerCase())],
     plainContains: claims.map((k) => plain(k.text))
   });
   return (some ?? readCards(ctx.snoutDir)).filter((c) => (!ctx.session || c.session !== ctx.session) && beforeAsOf(c.started, ctx.asOf)).map((c) => withoutStaleClaims(ctx.asOf ? { ...c, commits: c.commits.filter((k) => beforeAsOf(k.ts, ctx.asOf)) } : c, claims));
@@ -7107,7 +7167,7 @@ ${admitted.length} observation${admitted.length === 1 ? "" : "s"}${block.dropped
   return block.text ? fit(block.text + tail2) : `Nothing remembered for this project yet.${tail2}`;
 }
 var FILLER = new Set("the and for are but not you all any can how what when where which who why does did our its this that with from have into here there now was were been didn doesn isn wasn aren weren don won couldn shouldn wouldn haven hasn hadn".split(" "));
-var searchWords = (text) => [...new Set((text.toLowerCase().match(/[a-z][a-z0-9_]{2,}|\b[a-z]\d\b/g) ?? []).filter((w) => !FILLER.has(w)))];
+var searchWords = (text) => [...new Set((text.toLowerCase().match(/[a-z][a-z0-9_]{2,}|\b[a-z]\d\b|\b\d[a-z0-9_]{2,}\b/g) ?? []).filter((w) => !FILLER.has(w)))];
 function namesTool(query, tool) {
   const lower = query.toLowerCase();
   return variants(tool.toLowerCase()).some((v) => new RegExp(`(?:^|[^\\w.-])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^\\w-])`).test(lower)) || searchWords(query).some((w) => variants(w).includes(tool.toLowerCase()));
@@ -7584,11 +7644,11 @@ function callTool(name, args, projectDir, cfg) {
     const audit = auditContext(projectDir, { days });
     return cap2(args.format === "map" ? renderMap(audit) : renderAudit(audit));
   }
-  const abs = inProject(String(args.path ?? ""), projectDir);
-  const rel = toRel(abs, projectDir);
+  const { abs, root } = inProject(String(args.path ?? ""), projectDir);
+  const rel = toRel(abs, root);
   if (!existsSync19(abs) || !statSync17(abs).isFile()) throw new Error(`No such file: ${rel}`);
   const bytes = statSync17(abs).size;
-  const d = tier0({ absPath: abs, projectDir, cfg });
+  const d = tier0({ absPath: abs, projectDir: root, cfg });
   const band = bandOf(d);
   const tokens2 = estimateTokens(bytes, rel);
   if (name === "snout_classify") {
@@ -7599,7 +7659,9 @@ ${d.reason}`;
   if (name !== "snout_read") throw new Error(`Unknown tool: ${name}`);
   if (d?.rule === "secret") throw new Error(`${rel} looks like a secret or credential. Ask the user before reading it.`);
   if (d?.rule === "binary" || d?.rule === "binary-content") throw new Error(`${rel} is binary; reading it yields nothing usable.`);
-  const text = readFileSync20(abs, "utf8");
+  const READ_MAX_BYTES = 16 * 1024 * 1024;
+  if (bytes > READ_MAX_BYTES) throw new Error(`${rel} is ${(bytes / (1024 * 1024)).toFixed(1)} MB, above snout_read's ${READ_MAX_BYTES / (1024 * 1024)} MB safety cap.`);
+  const text = readBoundedUtf8(abs, READ_MAX_BYTES);
   const lines = text.split("\n");
   const offset = Number.isFinite(args.offset) && args.offset > 0 ? Math.floor(args.offset) : 0;
   const limit = Number.isFinite(args.limit) && args.limit > 0 ? Math.floor(args.limit) : 0;
@@ -7628,12 +7690,33 @@ ${lines.slice(0, n).join("\n")}`;
   }
   return cap2(text);
 }
+function readBoundedUtf8(abs, maxBytes) {
+  const fd = openSync5(abs, "r");
+  try {
+    const size = Math.min(statSync17(abs).size, maxBytes);
+    const buf = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const n = readSync5(fd, buf, offset, size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset).toString("utf8");
+  } finally {
+    closeSync5(fd);
+  }
+}
 function inProject(p, projectDir) {
   if (!p) throw new Error("path is required");
-  const abs = resolve11(isAbsolute10(p) ? p : join25(projectDir, p));
-  const r = relative6(projectDir, abs);
+  const root = existsSync19(projectDir) ? realpathSync5(projectDir) : resolve11(projectDir);
+  const candidate = resolve11(isAbsolute10(p) ? p : join25(root, p));
+  const r0 = relative6(root, candidate);
+  if (r0.startsWith("..") || isAbsolute10(r0)) throw new Error("snout_read only reads files inside the project.");
+  if (!existsSync19(candidate)) return { abs: candidate, root };
+  const abs = realpathSync5(candidate);
+  const r = relative6(root, abs);
   if (r.startsWith("..") || isAbsolute10(r)) throw new Error("snout_read only reads files inside the project.");
-  return abs;
+  return { abs, root };
 }
 function cap2(s) {
   return Buffer.byteLength(s) > MAX_BYTES ? s.slice(0, MAX_BYTES) + `
@@ -7644,7 +7727,7 @@ function cap2(s) {
 // src/dashboard/server.ts
 import { createRequire as createRequire3 } from "node:module";
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { readFileSync as readFileSync26, statSync as statSync23, unwatchFile, watchFile } from "node:fs";
+import { readFileSync as readFileSync25, statSync as statSync23, unwatchFile, watchFile } from "node:fs";
 import { basename as basename7, isAbsolute as isAbsolute12, join as join31 } from "node:path";
 
 // src/dashboard/summary.ts
@@ -7854,7 +7937,7 @@ var PAGE = page_default;
 
 // src/spend/summary.ts
 var tokensOf3 = (r) => r.input + r.cacheWrite + r.cacheRead + r.output;
-function summarizeSpend(rows, sinceDay = "", now = /* @__PURE__ */ new Date()) {
+function summarizeSpend(rows, sinceDay = "", now = /* @__PURE__ */ new Date(), configDir2) {
   const today = now.toISOString().slice(0, 10);
   const weekStart = new Date(now.getTime() - 6 * 864e5).toISOString().slice(0, 10);
   const clientCounts = /* @__PURE__ */ new Map();
@@ -7893,7 +7976,7 @@ function summarizeSpend(rows, sinceDay = "", now = /* @__PURE__ */ new Date()) {
     s.output += r.output;
     s.costUsd += r.costUsd ?? 0;
     if (r.costUsd === null) unpriced.add(r.model);
-    const p = priceOf(r.model);
+    const p = priceOf(r.model, configDir2);
     const w = r.input + r.cacheWrite + r.cacheRead;
     if (p && w > 0) {
       rateSum += p.input * w;
@@ -8446,22 +8529,42 @@ function linksOf(map, groupOf, keep) {
 }
 
 // src/dashboard/file.ts
-import { readFileSync as readFileSync23, statSync as statSync20 } from "node:fs";
+import { closeSync as closeSync6, openSync as openSync6, readSync as readSync6, realpathSync as realpathSync6, statSync as statSync20 } from "node:fs";
 import { isAbsolute as isAbsolute11, join as join28, relative as relative8, resolve as resolve13 } from "node:path";
 var HEAD_LINES2 = 60;
 var HEAD_BYTES4 = 6 * 1024;
 var MAX_BYTES2 = 4 * 1024 * 1024;
+function readHeadUtf8(abs, maxBytes) {
+  const fd = openSync6(abs, "r");
+  try {
+    const size = Math.min(statSync20(abs).size, maxBytes);
+    const buf = Buffer.allocUnsafe(size);
+    let off = 0;
+    while (off < size) {
+      const n = readSync6(fd, buf, off, size - off, off);
+      if (n <= 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString("utf8");
+  } finally {
+    closeSync6(fd);
+  }
+}
 function fileReport(projectDir, path, cfg) {
-  const abs = resolve13(isAbsolute11(path) ? path : join28(projectDir, path));
-  const rel = relative8(projectDir, abs).split("\\").join("/");
+  const root = realpathSync6(projectDir);
+  const candidate = resolve13(isAbsolute11(path) ? path : join28(root, path));
+  const rel0 = relative8(root, candidate).split("\\").join("/");
+  if (!rel0 || rel0.startsWith("..") || isAbsolute11(rel0)) throw new Error("outside the project");
+  const abs = realpathSync6(candidate);
+  const rel = relative8(root, abs).split("\\").join("/");
   if (!rel || rel.startsWith("..") || isAbsolute11(rel)) throw new Error("outside the project");
   const st = statSync20(abs);
   if (!st.isFile()) throw new Error("not a file");
-  const d = tier0({ absPath: abs, projectDir, cfg });
+  const d = tier0({ absPath: abs, projectDir: root, cfg });
   const label = d && d.value <= 1 ? d.rule : "source";
   const base = { path: rel, tokens: estimateTokens(st.size, rel), label, confidence: d?.confidence ?? 0, band: bandOf(d), reason: d?.reason ?? "" };
   if (label === "secret" || label === "binary" || label === "binary-content") return { ...base, lines: 0, head: null, outline: [], more: 0, hint: "" };
-  const text = readFileSync23(abs, "utf8").slice(0, MAX_BYTES2);
+  const text = readHeadUtf8(abs, MAX_BYTES2);
   const lines = text.split("\n");
   const oneLine2 = st.size / Math.max(1, lines.length) > 1e3;
   let head = null;
@@ -8501,12 +8604,12 @@ function parseOutline(sentence, text, lines) {
 
 // src/dashboard/pages.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync22, readdirSync as readdirSync10, readFileSync as readFileSync25, statSync as statSync22 } from "node:fs";
+import { existsSync as existsSync22, readdirSync as readdirSync10, readFileSync as readFileSync24, statSync as statSync22 } from "node:fs";
 import { homedir as homedir5, hostname, platform, release, tmpdir } from "node:os";
 import { basename as basename6, join as join30, resolve as resolve15 } from "node:path";
 
 // src/dashboard/sessions.ts
-import { closeSync as closeSync5, existsSync as existsSync21, openSync as openSync5, readdirSync as readdirSync9, readFileSync as readFileSync24, readSync as readSync5, statSync as statSync21 } from "node:fs";
+import { closeSync as closeSync7, existsSync as existsSync21, openSync as openSync7, readdirSync as readdirSync9, readFileSync as readFileSync23, readSync as readSync7, statSync as statSync21 } from "node:fs";
 import { basename as basename5, join as join29, resolve as resolve14, sep as sep6 } from "node:path";
 var PROMPT_CHARS = 400;
 var TARGET_CHARS = 240;
@@ -8756,12 +8859,12 @@ var SessionStore = class {
       this.files.set(file4, s);
     }
     if (st.size > s.offset) {
-      const fd = openSync5(file4, "r");
+      const fd = openSync7(file4, "r");
       try {
         while (s.offset < st.size) {
           const len = Math.min(SLICE, st.size - s.offset);
           const buf = Buffer.alloc(len);
-          const n = readSync5(fd, buf, 0, len, s.offset);
+          const n = readSync7(fd, buf, 0, len, s.offset);
           if (n <= 0) break;
           s.offset += n;
           const text = s.rest + buf.subarray(0, n).toString("utf8");
@@ -8776,7 +8879,7 @@ var SessionStore = class {
           }
         }
       } finally {
-        closeSync5(fd);
+        closeSync7(fd);
       }
     }
     s.size = st.size;
@@ -8840,10 +8943,10 @@ var SessionStore = class {
 var inside2 = (child, parent) => child === parent || child.startsWith(parent + sep6);
 function firstCwd(file4) {
   try {
-    const fd = openSync5(file4, "r");
+    const fd = openSync7(file4, "r");
     const buf = Buffer.alloc(16384);
-    const n = readSync5(fd, buf, 0, buf.length, 0);
-    closeSync5(fd);
+    const n = readSync7(fd, buf, 0, buf.length, 0);
+    closeSync7(fd);
     for (const l of buf.subarray(0, n).toString("utf8").split("\n")) {
       if (!l.includes("session_meta") && !l.includes("turn_context")) continue;
       try {
@@ -8865,7 +8968,7 @@ function codexId(file4) {
 }
 function subagentType(metaFile) {
   try {
-    const m = JSON.parse(readFileSync24(metaFile, "utf8"));
+    const m = JSON.parse(readFileSync23(metaFile, "utf8"));
     return String(m.agentType ?? m.subagent_type ?? m.type ?? "subagent");
   } catch {
     return "subagent";
@@ -8907,10 +9010,10 @@ function knownProjects() {
 }
 function claudeCwd(file4) {
   try {
-    const fd = openSync5(file4, "r");
+    const fd = openSync7(file4, "r");
     const buf = Buffer.alloc(65536);
-    const n = readSync5(fd, buf, 0, buf.length, 0);
-    closeSync5(fd);
+    const n = readSync7(fd, buf, 0, buf.length, 0);
+    closeSync7(fd);
     const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(buf.subarray(0, n).toString("utf8"));
     return m ? JSON.parse(`"${m[1]}"`) : null;
   } catch {
@@ -9913,7 +10016,7 @@ function pathsFor(dir) {
 }
 function remoteOf(dir) {
   try {
-    const cfg = readFileSync25(join30(dir, ".git", "config"), "utf8");
+    const cfg = readFileSync24(join30(dir, ".git", "config"), "utf8");
     const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(cfg);
     if (!m) return null;
     return m[1].replace(/^[a-z+]+:\/\/([^@/]+@)?/i, "").replace(/^[^@]+@([^:]+):/, "$1/").replace(/\.git$/, "");
@@ -9923,7 +10026,7 @@ function remoteOf(dir) {
 }
 function branchOf(dir) {
   try {
-    const head = readFileSync25(join30(dir, ".git", "HEAD"), "utf8").trim();
+    const head = readFileSync24(join30(dir, ".git", "HEAD"), "utf8").trim();
     return head.startsWith("ref: refs/heads/") ? head.slice(16) : head.slice(0, 7);
   } catch {
     return null;
@@ -9931,7 +10034,7 @@ function branchOf(dir) {
 }
 var read2 = (file4) => {
   try {
-    return readFileSync25(file4, "utf8");
+    return readFileSync24(file4, "utf8");
   } catch {
     return "";
   }
@@ -9962,7 +10065,7 @@ function pluginHookGap(d) {
 }
 function claudePlugin(dir) {
   try {
-    const j = JSON.parse(readFileSync25(join30(homedir5(), ".claude", "plugins", "installed_plugins.json"), "utf8"));
+    const j = JSON.parse(readFileSync24(join30(homedir5(), ".claude", "plugins", "installed_plugins.json"), "utf8"));
     for (const [name, list] of Object.entries(j.plugins ?? {})) {
       if (!name.startsWith("snout@")) continue;
       for (const p of list) if (p.scope === "user" || !p.projectPath || resolve15(p.projectPath) === resolve15(dir)) return { version: p.version ?? null, scope: p.scope ?? "user" };
@@ -10163,7 +10266,7 @@ function lineCount(file4) {
   try {
     const st = statSync22(file4);
     if (st.size > 64 << 20) return null;
-    const b = readFileSync25(file4);
+    const b = readFileSync24(file4);
     let n = 0;
     for (let i = 0; i < b.length; i++) if (b[i] === 10) n++;
     return n;
@@ -10324,8 +10427,9 @@ function startDashboard(paths, opts) {
   const readSpendNow = () => {
     try {
       const since = new Date(Date.now() - (SPEND_DAYS - 1) * 864e5).toISOString().slice(0, 10);
-      const rows = [...readSpend(paths.projectDir, join31(paths.snoutDir, "spend-cache.json"), configDir()).values()].flat();
-      const next = summarizeSpend(rows, since);
+      const cfgDir = configDir();
+      const rows = [...readSpend(paths.projectDir, join31(paths.snoutDir, "spend-cache.json"), cfgDir).values()].flat();
+      const next = summarizeSpend(rows, since, /* @__PURE__ */ new Date(), cfgDir);
       const changed = !spend || next.requests !== spend.requests || next.costUsd !== spend.costUsd;
       spend = next;
       return changed;
@@ -10377,7 +10481,7 @@ function startDashboard(paths, opts) {
           const v = `${st.size}:${st.mtimeMs}`;
           if (v !== mapStamp) {
             mapStamp = v;
-            repoMap = JSON.parse(readFileSync26(paths.map, "utf8"));
+            repoMap = JSON.parse(readFileSync25(paths.map, "utf8"));
           }
         } catch {
           repoMap = null;
@@ -10696,12 +10800,12 @@ data: ${JSON.stringify({ v, ts: (/* @__PURE__ */ new Date()).toISOString() })}
 }
 
 // src/dashboard/registry.ts
-import { existsSync as existsSync23, mkdirSync as mkdirSync14, readFileSync as readFileSync27 } from "node:fs";
+import { existsSync as existsSync23, mkdirSync as mkdirSync14, readFileSync as readFileSync26 } from "node:fs";
 import { dirname as dirname10, join as join32, resolve as resolve16 } from "node:path";
 var file2 = (configDir2) => join32(configDir2, "dashboards.json");
 function read3(configDir2) {
   try {
-    return JSON.parse(readFileSync27(file2(configDir2), "utf8"));
+    return JSON.parse(readFileSync26(file2(configDir2), "utf8"));
   } catch {
     return {};
   }
@@ -10734,7 +10838,7 @@ function registerDashboard(configDir2, projectDir, entry2) {
 import { createRequire as createRequire4 } from "node:module";
 
 // src/replay/replay.ts
-import { existsSync as existsSync24, mkdirSync as mkdirSync15, mkdtempSync, readFileSync as readFileSync28, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync24, mkdirSync as mkdirSync15, mkdtempSync, readFileSync as readFileSync27, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname11, isAbsolute as isAbsolute13, join as join33, relative as relative9, sep as sep7 } from "node:path";
 var tokens = (text) => estimateTokens(Buffer.byteLength(text), "output.txt");
@@ -10742,7 +10846,7 @@ var textOf = (content) => typeof content === "string" ? content : Array.isArray(
 var withoutCd = (c) => c.replace(/^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*/, "");
 function readLines(file4) {
   const out = [];
-  for (const raw of readFileSync28(file4, "utf8").split("\n")) {
+  for (const raw of readFileSync27(file4, "utf8").split("\n")) {
     if (!raw) continue;
     try {
       out.push({ o: JSON.parse(raw), raw });
@@ -10812,24 +10916,27 @@ function replaySession(file4, run) {
     asked: 0,
     trimmed: 0,
     added: 0,
+    addedCarried: 0,
     regrets: 0,
     interventions: 0,
     compactions: 0,
     examples: { regret: [], kept: [] }
   };
-  const seenReq = /* @__PURE__ */ new Set();
-  const reqAt = [];
+  const byReq = /* @__PURE__ */ new Map();
   const boundaries = [];
   lines.forEach(({ o }, i) => {
     if (o.subtype === "compact_boundary") boundaries.push(i);
     const u = o.message?.usage;
     if (!u || o.type !== "assistant") return;
     const id = String(o.requestId ?? o.message?.id ?? i);
-    if (seenReq.has(id)) return;
-    seenReq.add(id);
-    reqAt.push(i);
-    r.inputTokens += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    const output = u.output_tokens || 0;
+    const input = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    const prev = byReq.get(id);
+    if (!prev) byReq.set(id, { at: i, input, output });
+    else if (output >= prev.output) byReq.set(id, { at: prev.at, input, output });
   });
+  const reqAt = [...byReq.values()].map((x) => x.at);
+  for (const x of byReq.values()) r.inputTokens += x.input;
   r.requests = reqAt.length;
   r.compactions = boundaries.length;
   const laterRequests = (i) => {
@@ -10841,6 +10948,11 @@ function replaySession(file4, run) {
     r.keptOut += saved;
     r.carried += saved * laterRequests(i);
     if (r.examples.kept.length < 5) r.examples.kept.push(`${label} (~${saved} tokens)`);
+  };
+  const addNote = (i, noteTok) => {
+    if (noteTok <= 0) return;
+    r.added += noteTok;
+    r.addedCarried += noteTok * Math.max(1, laterRequests(i));
   };
   const heldPaths = /* @__PURE__ */ new Map();
   const trimmedCommands = [];
@@ -10906,7 +11018,7 @@ function replaySession(file4, run) {
         heldPaths.set(path, `narrowed to ${upd.limit} lines`);
         continue;
       }
-      if (typeof pre?.additionalContext === "string") r.added += tokens(pre.additionalContext);
+      if (typeof pre?.additionalContext === "string") addNote(i, tokens(pre.additionalContext));
       if (pre?.permissionDecision === "ask") r.asked++;
       const response = o.toolUseResult ?? { stdout: resultText2, stderr: "", interrupted: false, isImage: false };
       const postInput = { hook_event_name: "PostToolUse", session_id: session, cwd: onDisk(o.cwd ?? projectDir), tool_name: use.name, tool_input: onDisk(use.input), tool_use_id: b.tool_use_id, tool_response: onDisk(response), transcript_path: file4 };
@@ -10921,7 +11033,7 @@ function replaySession(file4, run) {
           keep(i, resultTokens - tokens(after), `trimmed \`${command.slice(0, 60)}\``);
           trimmedCommands.push({ key: withoutCd(command).slice(0, 40), at: use.at, label: withoutCd(command).slice(0, 60) });
         }
-        if (typeof sq?.additionalContext === "string") r.added += tokens(sq.additionalContext);
+        if (typeof sq?.additionalContext === "string") addNote(i, tokens(sq.additionalContext));
       }
       run.post(postInput);
     }
@@ -10936,42 +11048,64 @@ var COMPACTION_COSTS = {
   harsh: { summary: 0.25, reread: 0.3, rereadCalls: 8 }
 };
 function requestsOf(lines) {
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
+  const byId = /* @__PURE__ */ new Map();
   lines.forEach(({ o }, i) => {
     const u = o.message?.usage;
     if (!u || o.type !== "assistant") return;
     const id = String(o.requestId ?? o.message?.id ?? i);
-    if (seen.has(id)) return;
-    seen.add(id);
-    out.push({ written: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 });
+    const create2 = u.cache_creation_input_tokens || 0;
+    const oneHour = Math.min(u.cache_creation?.ephemeral_1h_input_tokens ?? 0, create2);
+    const req = {
+      model: typeof o.message?.model === "string" ? o.message.model : "",
+      input: u.input_tokens || 0,
+      cacheWrite5m: create2 - oneHour,
+      cacheWrite1h: oneHour,
+      cached: u.cache_read_input_tokens || 0,
+      output: u.output_tokens || 0
+    };
+    const prev = byId.get(id);
+    if (!prev || req.output >= prev.output) byId.set(id, req);
   });
-  return out;
+  return [...byId.values()];
 }
-var W = 1.25;
-var R = 0.1;
-var O = 5;
+function weightsOf(model) {
+  const p = model ? priceOf(model) : null;
+  if (p && p.input > 0) {
+    return { w5: p.cacheWrite5m / p.input, w1: p.cacheWrite1h / p.input, r: p.cacheRead / p.input, o: p.output / p.input };
+  }
+  return { w5: 1.25, w1: 2, r: 0.05, o: 5 };
+}
 function compactionWhatIf(file4, cap3, costs) {
   const reqs = requestsOf(readLines(file4).filter(({ o }) => !o.isSidechain));
-  const prefix = reqs.length ? reqs[0].written + reqs[0].cached : 0;
+  const first2 = reqs[0];
+  const prefix = first2 ? first2.input + first2.cacheWrite5m + first2.cacheWrite1h + first2.cached : 0;
   let base = 0, sim = 0, ctx = 0, prev = 0, compactions = 0, peak = 0, rewrite = false;
   for (const q of reqs) {
-    const size = q.written + q.cached;
-    base += q.written * W + q.cached * R + q.output * O;
+    const { w5, w1, r, o } = weightsOf(q.model);
+    const written = q.input + q.cacheWrite5m + q.cacheWrite1h;
+    const size = written + q.cached;
+    base += q.input + q.cacheWrite5m * w5 + q.cacheWrite1h * w1 + q.cached * r + q.output * o;
     if (prev && size < prev * 0.67) ctx = size;
     else ctx += size - prev;
     prev = size;
     if (ctx > cap3) {
       compactions++;
       const summary = costs.summary * cap3, reread = costs.reread * cap3;
-      sim += ctx * R + summary * O;
+      sim += ctx * r + summary * o;
       ctx = prefix + summary + reread;
-      sim += costs.rereadCalls * ctx * R + reread * W;
+      sim += costs.rereadCalls * ctx * r + reread * w5;
       rewrite = true;
     }
     peak = Math.max(peak, ctx);
-    const written = rewrite ? ctx : Math.min(q.written, ctx);
-    sim += written * W + Math.max(0, ctx - written) * R + q.output * O;
+    if (rewrite) {
+      sim += ctx * w5 + q.output * o;
+    } else {
+      const simInput = Math.min(q.input, ctx);
+      const simW5 = Math.min(q.cacheWrite5m, Math.max(0, ctx - simInput));
+      const simW1 = Math.min(q.cacheWrite1h, Math.max(0, ctx - simInput - simW5));
+      const simCached = Math.max(0, ctx - simInput - simW5 - simW1);
+      sim += simInput + simW5 * w5 + simW1 * w1 + simCached * r + q.output * o;
+    }
     rewrite = false;
   }
   return { cap: cap3, baseCost: base, capCost: sim, change: base ? sim / base - 1 : 0, compactions, peak };
@@ -10979,7 +11113,8 @@ function compactionWhatIf(file4, cap3, costs) {
 function totals2(rows) {
   const sum = (f) => rows.reduce((a, r) => a + f(r), 0);
   const input = sum((r) => r.inputTokens);
-  const net = sum((r) => r.carried) - sum((r) => r.added);
+  const addedCarried = sum((r) => r.addedCarried ?? r.added);
+  const net = sum((r) => r.carried) - addedCarried;
   const interventions = sum((r) => r.interventions);
   return {
     sessions: rows.length,
@@ -10988,6 +11123,7 @@ function totals2(rows) {
     keptOut: sum((r) => r.keptOut),
     carried: sum((r) => r.carried),
     added: sum((r) => r.added),
+    addedCarried,
     share: input ? net / input : 0,
     regretRate: interventions ? sum((r) => r.regrets) / interventions : null,
     compactions: sum((r) => r.compactions)
@@ -11011,7 +11147,7 @@ function renderReplay(rows) {
   out.push(`  interventions                  ${count((r) => r.narrowed)} reads narrowed \xB7 ${count((r) => r.denied)} held back \xB7 ${count((r) => r.trimmed)} outputs trimmed \xB7 ${count((r) => r.repeats)} repeat reads`);
   out.push("", "  session       calls  input    saved   regret  compactions");
   for (const r of rows) {
-    const share = r.inputTokens ? (r.carried - r.added) / r.inputTokens : 0;
+    const share = r.inputTokens ? (r.carried - (r.addedCarried ?? r.added)) / r.inputTokens : 0;
     out.push(`  ${r.session.slice(0, 12).padEnd(12)}  ${String(r.calls).padStart(5)}  ${fmt2(r.inputTokens).padStart(6)}  ${pct(share).padStart(6)}  ${`${r.regrets}/${r.interventions}`.padStart(6)}  ${String(r.compactions).padStart(4)}`);
   }
   const regrets = rows.flatMap((r) => r.examples.regret).slice(0, 5);
@@ -11023,7 +11159,7 @@ function renderReplay(rows) {
 }
 
 // src/gate/compact.ts
-import { existsSync as existsSync25, mkdirSync as mkdirSync16, readFileSync as readFileSync29 } from "node:fs";
+import { existsSync as existsSync25, mkdirSync as mkdirSync16, readFileSync as readFileSync28 } from "node:fs";
 import { join as join34 } from "node:path";
 var DEFAULT_COMPACT_AT = 3e5;
 var CLAUDE_COMPACT_RESERVE = 33e3;
@@ -11046,14 +11182,14 @@ var claudeFile = (projectDir) => join34(projectDir, ".claude", "settings.local.j
 var codexFile = (projectDir) => join34(projectDir, ".codex", "config.toml");
 var usesCodex = (projectDir) => {
   try {
-    return /snout/i.test(readFileSync29(join34(projectDir, ".codex", "hooks.json"), "utf8"));
+    return /snout/i.test(readFileSync28(join34(projectDir, ".codex", "hooks.json"), "utf8"));
   } catch {
     return false;
   }
 };
 function readJson2(file4) {
   try {
-    return JSON.parse(readFileSync29(file4, "utf8"));
+    return JSON.parse(readFileSync28(file4, "utf8"));
   } catch {
     return existsSync25(file4) ? null : {};
   }
@@ -11071,7 +11207,7 @@ function compactPoint(projectDir, mine, env = process.env) {
   const w = settings2?.autoCompactWindow;
   if (settings2 && w !== void 0) out.claude = { value: w, ...typeof w === "number" ? { point: claudePointOf(w) } : {}, mine: mine !== void 0 && w === claudeWindow(mine), file: claudeFile(projectDir) };
   try {
-    const lines = readFileSync29(codexFile(projectDir), "utf8").split(/\r?\n/);
+    const lines = readFileSync28(codexFile(projectDir), "utf8").split(/\r?\n/);
     const i = codexLine(lines);
     if (i >= 0) out.codex = { value: Number(lines[i].split("=")[1].replace(/#.*/, "").trim()), mine: lines[i].includes(CODEX_MARK), file: codexFile(projectDir) };
   } catch {
@@ -11096,7 +11232,7 @@ function setCompactPoint(projectDir, tokens2, mine) {
     const cfile = codexFile(projectDir);
     let text = "";
     try {
-      text = readFileSync29(cfile, "utf8");
+      text = readFileSync28(cfile, "utf8");
     } catch {
     }
     const lines = text ? text.split(/\r?\n/) : [];
@@ -11123,7 +11259,7 @@ function clearCompactPoint(projectDir, mine) {
   }
   try {
     const cfile = codexFile(projectDir);
-    const lines = readFileSync29(cfile, "utf8").split(/\r?\n/);
+    const lines = readFileSync28(cfile, "utf8").split(/\r?\n/);
     const i = codexLine(lines);
     if (i >= 0 && lines[i].includes(CODEX_MARK)) {
       lines.splice(i, 1);
@@ -11340,7 +11476,7 @@ function trimMcp(response, savedTo) {
 }
 
 // src/audit/ci.ts
-import { existsSync as existsSync26, readdirSync as readdirSync11, readFileSync as readFileSync30 } from "node:fs";
+import { existsSync as existsSync26, readdirSync as readdirSync11, readFileSync as readFileSync29 } from "node:fs";
 import { join as join35, resolve as resolve17 } from "node:path";
 
 // src/audit/yaml.ts
@@ -11602,7 +11738,7 @@ function auditCi(projectDir, opts = {}) {
   for (const file4 of files) {
     let doc;
     try {
-      doc = asMap(parseYaml(readFileSync30(join35(wfDir, file4), "utf8")));
+      doc = asMap(parseYaml(readFileSync29(join35(wfDir, file4), "utf8")));
     } catch (e) {
       unreadable.push({ file: file4, error: String(e.message ?? e) });
       continue;
@@ -11895,7 +12031,7 @@ function parseLessons(reply) {
 
 // src/memory/skill.ts
 import { createHash as createHash10 } from "node:crypto";
-import { existsSync as existsSync28, mkdirSync as mkdirSync17, readFileSync as readFileSync31, rmSync as rmSync6 } from "node:fs";
+import { existsSync as existsSync28, mkdirSync as mkdirSync17, readFileSync as readFileSync30, rmSync as rmSync6 } from "node:fs";
 import { basename as basename8, dirname as dirname12, join as join37 } from "node:path";
 var MEMORY_SKILL_NAME = "snout-memory";
 var MEMORY_SKILL = `---
@@ -11944,14 +12080,14 @@ var codexSkillFile = (projectDir, name = MEMORY_SKILL_NAME) => join37(projectDir
 var claudeSkillFile = (projectDir, name) => join37(projectDir, ".claude", "skills", name, "SKILL.md");
 function installMemorySkill(projectDir) {
   const file4 = codexSkillFile(projectDir);
-  if (existsSync28(file4) && readFileSync31(file4, "utf8") === MEMORY_SKILL) return null;
+  if (existsSync28(file4) && readFileSync30(file4, "utf8") === MEMORY_SKILL) return null;
   mkdirSync17(dirname12(file4), { recursive: true });
   writeAtomic(file4, MEMORY_SKILL);
   return file4;
 }
 function removeMemorySkill(projectDir) {
   const file4 = codexSkillFile(projectDir);
-  if (!existsSync28(file4) || readFileSync31(file4, "utf8") !== MEMORY_SKILL) return null;
+  if (!existsSync28(file4) || readFileSync30(file4, "utf8") !== MEMORY_SKILL) return null;
   rmSync6(dirname12(file4), { recursive: true, force: true });
   return file4;
 }
@@ -11982,7 +12118,7 @@ function promotionPreview(projectDir, stores, ids, name, now = /* @__PURE__ */ n
   From: ${lessonCite(o)} (${o.id}).`),
     ""
   ].join("\n");
-  const files = [claudeSkillFile(projectDir, name), codexSkillFile(projectDir, name)].map((path) => ({ path, content, existing: existsSync28(path) ? readFileSync31(path, "utf8") : null }));
+  const files = [claudeSkillFile(projectDir, name), codexSkillFile(projectDir, name)].map((path) => ({ path, content, existing: existsSync28(path) ? readFileSync30(path, "utf8") : null }));
   const code = createHash10("sha256").update(JSON.stringify(files.map((f) => [f.path, f.content, f.existing]))).digest("hex").slice(0, 8);
   return { name, lessons: lessons2, files, code };
 }
@@ -12037,7 +12173,7 @@ function summarizeRecall(outcomes) {
 }
 
 // src/gate/repeat.ts
-import { existsSync as existsSync29, readFileSync as readFileSync32, statSync as statSync25 } from "node:fs";
+import { existsSync as existsSync29, readFileSync as readFileSync31, statSync as statSync25 } from "node:fs";
 import { join as join39 } from "node:path";
 import { createHash as createHash11 } from "node:crypto";
 var MAX_ENTRIES = 2e3;
@@ -12045,7 +12181,7 @@ var MAX_WINDOWS = 20;
 var storePath = (snoutDir) => join39(snoutDir, "reads.json");
 function load2(snoutDir, session) {
   try {
-    const s = JSON.parse(readFileSync32(storePath(snoutDir), "utf8"));
+    const s = JSON.parse(readFileSync31(storePath(snoutDir), "utf8"));
     if (s.session === session && s.reads && typeof s.reads === "object") return s;
   } catch {
   }
@@ -12232,7 +12368,8 @@ function cmdStatus(paths, cfg) {
   let rate = 0;
   let spentToday = 0;
   try {
-    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat());
+    const cfgDir = configDir();
+    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", /* @__PURE__ */ new Date(), cfgDir);
     rate = spend.inputRate;
     spentToday = spend.series.find((d) => d.day === s.today.day)?.costUsd ?? 0;
   } catch {
@@ -12254,12 +12391,13 @@ function cmdSpend(paths, args) {
   const i = args.indexOf("--days");
   const days = i >= 0 ? Math.max(1, Number(args[i + 1]) || 30) : 30;
   const since = new Date(Date.now() - (days - 1) * 864e5).toISOString().slice(0, 10);
-  const spend = readSpend(all ? null : paths.projectDir, all ? join40(configDir(), "spend-cache.json") : join40(paths.snoutDir, "spend-cache.json"), configDir());
-  const s = summarizeSpend([...spend.values()].flat(), since);
+  const cfgDir = configDir();
+  const spend = readSpend(all ? null : paths.projectDir, all ? join40(cfgDir, "spend-cache.json") : join40(paths.snoutDir, "spend-cache.json"), cfgDir);
+  const s = summarizeSpend([...spend.values()].flat(), since, /* @__PURE__ */ new Date(), cfgDir);
   const daily = all ? [] : dailyAggregates(readDecisions(paths.ledger, 2e4), since);
   const held = daily.reduce((a, d) => a + d.heldBack, 0);
   const read4 = daily.reduce((a, d) => a + d.heldBack + d.inContext, 0);
-  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
+  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since, /* @__PURE__ */ new Date(), cfgDir) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
   if (args.includes("--json")) {
     return say(JSON.stringify({ days, pricesAsOf: PRICES_AS_OF, ...s, heldBack: held, projects: all ? projects.map((p) => ({ dir: p.dir, costUsd: p.s.costUsd, requests: p.s.requests, tokens: p.s.tokens })) : void 0 }, null, 2));
   }
@@ -12573,6 +12711,7 @@ function onSessionStart(input, paths, cfg) {
   state.session = session;
   if (typeof input.model === "string" && input.model) state.model = input.model.slice(0, 64);
   saveState(paths.state, state);
+  if ((input.source ?? input.session_start_reason) === "compact") forgetReads(paths.snoutDir, state.session);
   if (!client) markPluginStarted(paths, session);
   if (cfg.mode !== "observe") warmMap(paths, cfg);
   if (!client) {
@@ -12601,7 +12740,12 @@ function onSessionStart(input, paths, cfg) {
   const brief = startBrief(input, paths, cfg, session);
   const restored = afterCompactNote(input, paths, cfg, session);
   const context = [brief, restored].filter(Boolean).join("\n\n");
-  const withBrief = (out) => context ? { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } } : out;
+  const withBrief = (out) => {
+    if (!context) return out;
+    const prev = out.hookSpecificOutput?.additionalContext;
+    const merged = [prev, context].filter(Boolean).join("\n\n");
+    return { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: merged } };
+  };
   const s = summarizeLedger(readDecisions(paths.ledger, 5e3));
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}
@@ -12665,7 +12809,7 @@ ${recent}` : hint;
 var noteCite = (o) => o.lesson ? `a lesson the user approved, for when ${safeText(o.lesson.applies.replace(/^when\s+/i, ""), 120)}; ${lessonCite(o)}` : cite(o);
 function scriptsText(projectDir) {
   try {
-    const scripts = JSON.parse(readFileSync33(join40(projectDir, "package.json"), "utf8")).scripts ?? {};
+    const scripts = JSON.parse(readFileSync32(join40(projectDir, "package.json"), "utf8")).scripts ?? {};
     return Object.entries(scripts).filter(([k, v]) => typeof v === "string" && /^(?:test(?::.*)?|check|verify|ci)$/.test(k)).map(([, v]) => v).join("\n");
   } catch {
     return "";
@@ -12846,7 +12990,8 @@ function firstRunReport(paths, cfg, s) {
   if (cfg.mode !== "observe" || existsSync30(flag) || s.reads < FIRST_RUN_MIN_READS || s.couldHoldBack <= 0) return null;
   let usd = "";
   try {
-    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat()).inputRate;
+    const cfgDir = configDir();
+    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", /* @__PURE__ */ new Date(), cfgDir).inputRate;
     if (rate) usd = ` (~$${(s.couldHoldBack * rate / 1e6).toFixed(2)} at your model mix, counted once)`;
   } catch {
   }
@@ -12931,7 +13076,7 @@ function onFileHistory(input, paths, cfg) {
     const stateFile2 = fileHistoryStateFile(paths.snoutDir, input.session_id);
     let state = { files: [], tokens: 0 };
     try {
-      state = JSON.parse(readFileSync33(stateFile2, "utf8"));
+      state = JSON.parse(readFileSync32(stateFile2, "utf8"));
     } catch {
     }
     const r = fileHistoryNotes(paths.projectDir, files, state);
@@ -12952,7 +13097,7 @@ function onSqueeze(input, paths, cfg) {
   const command = stringField(input.tool_input, "command") ?? "";
   const resp = input.tool_response;
   const kind = kindOf(command);
-  if (cfg.mode === "observe" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
+  if (cfg.mode !== "enforce" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
     emit({});
     return;
   }
@@ -13057,7 +13202,7 @@ function recordRepeatOutput(input, paths, state, tool, path, beforeChars, afterC
 }
 function onMcpTrim(input, paths, cfg, started) {
   const tool = safeText(input.tool_name ?? "mcp", 80);
-  if (cfg.mode === "observe") return emit({});
+  if (cfg.mode !== "enforce") return emit({});
   if (cfg.repeatReads !== false) {
     const text = JSON.stringify(input.tool_response ?? null);
     const state2 = loadState(paths.state, input.session_id ?? "unknown");
@@ -13065,7 +13210,9 @@ function onMcpTrim(input, paths, cfg, started) {
     if (prior) {
       const note = `snout: identical to this tool's result at turn ${prior.turn}, which is earlier in this conversation and still accurate. Use that copy.`;
       recordRepeatOutput(input, paths, state2, tool, mcpPath(tool), text.length, note.length, started, cfg);
-      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: typeof input.tool_response === "string" ? note : [{ type: "text", text: note }] } });
+      const resp = input.tool_response;
+      const updatedToolOutput = typeof resp === "string" ? note : resp && typeof resp === "object" && !Array.isArray(resp) && Array.isArray(resp.content) ? { ...resp, content: [{ type: "text", text: note }] } : [{ type: "text", text: note }];
+      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
     }
   }
   const hint = issueHint(input, paths, cfg);
@@ -13224,20 +13371,17 @@ async function cmdMemoryModel(v) {
   if (v === "install") {
     await installModel((line) => say(line));
     const paths = resolvePaths(process.cwd());
-    const cards = readCards(paths.snoutDir);
     const t0 = Date.now();
-    const embed = await loadEmbedder();
-    const got = await embed(cards.map(embedText));
-    if (cards.length) {
-      const cache2 = readVectors(paths.snoutDir, MODEL);
-      cards.forEach((c, i) => {
-        cache2.cards[c.id] = { k: embedKey(c), v: packVector(got[i]) };
-      });
-      writeVectors(paths.snoutDir, cache2);
-    }
+    const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
+    const user = userPrincipal(paths.projectDir);
+    const viewer = sessionViewer(paths.projectDir, stores.project);
+    const notes = recallable(stores, [viewer]).filter(verified).map((o) => o.text);
+    if (notes.length) await prepareMeaning(paths.snoutDir, "", notes, true);
+    const left = await prepareHistorySearch({ stores, viewer, user, snoutDir: paths.snoutDir, projectDir: paths.projectDir }, null, true);
     return say([
       `Memory model ready: ${MODEL} (q8), local, in ${modelDir()}.`,
-      cards.length ? `Embedded this repo's ${cards.length} card${cards.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No cards in this repo yet.",
+      notes.length ? `Embedded ${notes.length} note${notes.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No verified notes in this repo yet.",
+      left === 0 ? "History vectors are up to date." : `${left} history record${left === 1 ? "" : "s"} still pending embedding.`,
       "With memorySemantic on, a prompt no note fits by its words may get the one note closest in meaning. `snout serve` keeps the model loaded; without it a prompt falls back to words."
     ].join("\n"));
   }
@@ -13632,7 +13776,7 @@ var MAP_CANDIDATES = 4;
 function refreshMap(paths, cfg) {
   let prev = null;
   try {
-    prev = JSON.parse(readFileSync33(paths.map, "utf8"));
+    prev = JSON.parse(readFileSync32(paths.map, "utf8"));
   } catch {
   }
   const lowValue = (rel) => {
@@ -13678,10 +13822,24 @@ var SERVE_BUILD = VERSION2;
 var SERVE_IDLE_MS = Number(process.env.SNOUT_SERVE_IDLE_MS) || 30 * 6e4;
 var healthUrl = () => `http://127.0.0.1:${HOOK_PORT}/snout/v1/health`;
 var servePidFile = () => join40(configDir(), `serve-${HOOK_PORT}.pid`);
+var serveTokenFile = () => join40(configDir(), `serve-${HOOK_PORT}.token`);
+function readServeToken() {
+  try {
+    return readFileSync32(serveTokenFile(), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+function sameToken(got, want) {
+  if (!got || !want) return false;
+  const a = Buffer.from(got, "utf8");
+  const b = Buffer.from(want, "utf8");
+  return a.length === b.length && timingSafeEqual2(a, b);
+}
 function reviveServer(paths, cfg) {
   if (client || capturing || cfg.mode === "observe" || !fastGateInstalled(paths)) return;
   try {
-    const pid = Number(readFileSync33(servePidFile(), "utf8"));
+    const pid = Number(readFileSync32(servePidFile(), "utf8"));
     if (pid > 0) {
       process.kill(pid, 0);
       return;
@@ -13728,6 +13886,7 @@ async function ensureServer() {
 }
 function startServer() {
   SERVE_BUILD = buildId();
+  const serveToken = randomBytes3(24).toString("hex");
   const hosts = /* @__PURE__ */ new Set([`127.0.0.1:${HOOK_PORT}`, `localhost:${HOOK_PORT}`]);
   const served = /* @__PURE__ */ new Set([resolvePaths(process.cwd()).projectDir]);
   const onIdle = () => [...served].some(fastGateIn) ? idle = setTimeout(onIdle, SERVE_IDLE_MS) : process.exit(0);
@@ -13743,6 +13902,9 @@ function startServer() {
       return void res.end(JSON.stringify({ version: VERSION2, build: SERVE_BUILD }));
     }
     if (req.method === "POST" && url === "/snout/v1/shutdown") {
+      if (!String(req.headers["content-type"] ?? "").includes("application/json")) return void res.writeHead(404).end();
+      const gotToken = String(req.headers["x-snout-token"] ?? "");
+      if (!sameToken(gotToken, serveToken)) return void res.writeHead(403).end();
       res.writeHead(200).end();
       return void setImmediate(() => process.exit(0));
     }
@@ -13770,6 +13932,7 @@ function startServer() {
         captured = null;
         client = void 0;
         duplicateCall = false;
+        powerShellRead = false;
         dispatch(event, input);
         if (captured) body = JSON.stringify(captured);
       } catch (err) {
@@ -13785,7 +13948,11 @@ function startServer() {
     if (err.code !== "EADDRINUSE") return process.exit(0);
     const v = await serverVersion();
     if (v && !isCurrent(v)) {
-      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, { method: "POST" }).catch(() => {
+      const tok2 = readServeToken();
+      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...tok2 ? { "x-snout-token": tok2 } : {} }
+      }).catch(() => {
       });
       setTimeout(() => server.listen(HOOK_PORT, "127.0.0.1"), 200);
     } else process.exit(0);
@@ -13794,6 +13961,7 @@ function startServer() {
     try {
       ensureDir(configDir());
       writeAtomic(servePidFile(), String(process.pid));
+      writeFileSync8(serveTokenFile(), serveToken, { mode: 384 });
     } catch (err) {
       recordError("servePid", err);
     }
@@ -13931,7 +14099,7 @@ function onPreTool(input, paths, cfg) {
   }
   const absPath = isAbsolute15(filePath) ? filePath : join40(paths.projectDir, filePath);
   const state = loadState(paths.state, input.session_id ?? "unknown");
-  if (tool === "Read" && cfg.repeatReads !== false) {
+  if (tool === "Read" && cfg.mode === "enforce" && cfg.repeatReads !== false) {
     const rel = toRel(absPath, paths.projectDir);
     const window = requestedWindow(input.tool_input);
     const image = READ_IMAGE.test(absPath);
@@ -13993,7 +14161,8 @@ function readWindowBytes(input, absPath) {
   if (!Number.isFinite(limit) || limit <= 0) return void 0;
   const offset = Math.max(1, typeof t.offset === "number" ? t.offset : Number(t.offset) || 1);
   try {
-    const lines = readFileSync33(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
+    if (sizeOf(absPath) > 16 * 1024 * 1024) return void 0;
+    const lines = readFileSync32(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
     return Buffer.byteLength(lines.join("\n"));
   } catch {
     return void 0;
@@ -14003,7 +14172,7 @@ function contentsOf(absPath, rel, rule) {
   try {
     const size = sizeOf(absPath);
     if (size > 4 * 1024 * 1024) return { outline: "", oneLine: false };
-    const text = readFileSync33(absPath, "utf8");
+    const text = readFileSync32(absPath, "utf8");
     const lines = text.split("\n").length;
     return { outline: outline(rel, rule, text), oneLine: size / lines > 1e3 };
   } catch {
@@ -14015,7 +14184,7 @@ var TRIM_BYTES = 6 * 1024;
 function headWindow(absPath) {
   try {
     if (sizeOf(absPath) > 16 * 1024 * 1024) return null;
-    const all = readFileSync33(absPath, "utf8").split("\n");
+    const all = readFileSync32(absPath, "utf8").split("\n");
     let bytes = 0, lines = 0;
     for (const line of all.slice(0, TRIM_LINES)) {
       const b = Buffer.byteLength(line) + 1;
@@ -14082,7 +14251,7 @@ function longDocOf(absPath, rel) {
   try {
     const size = sizeOf(absPath);
     if (size > 16 * 1024 * 1024) return null;
-    return docWindow(rel, size >= 32 * 1024 ? readFileSync33(absPath, "utf8") : "", size);
+    return docWindow(rel, size >= 32 * 1024 ? readFileSync32(absPath, "utf8") : "", size);
   } catch {
     return null;
   }
@@ -14160,7 +14329,7 @@ function repeatDumpResponse(input, paths, state, files) {
 function windowBytes(absPath, window) {
   const [start, count] = window.split(":").map(Number);
   try {
-    return Buffer.byteLength(readFileSync33(absPath, "utf8").split("\n").slice(start - 1, start - 1 + count).join("\n"));
+    return Buffer.byteLength(readFileSync32(absPath, "utf8").split("\n").slice(start - 1, start - 1 + count).join("\n"));
   } catch {
     return sizeOf(absPath);
   }
@@ -14569,8 +14738,9 @@ function cmdReport(paths, cfg, args) {
   ${earlier} more row(s) from earlier sessions: snout report --all`;
   }
   try {
+    const cfgDir = configDir();
     const since = new Date(Date.now() - 29 * 864e5).toISOString().slice(0, 10);
-    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat(), since);
+    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), since, /* @__PURE__ */ new Date(), cfgDir);
     if (sp.requests) {
       const held = dailyAggregates(rows, since).reduce((a, d) => a + d.heldBack, 0);
       out += `
@@ -14600,7 +14770,7 @@ function cmdReport(paths, cfg, args) {
 }
 function currentSession(paths) {
   try {
-    const s = JSON.parse(readFileSync33(paths.state, "utf8"));
+    const s = JSON.parse(readFileSync32(paths.state, "utf8"));
     return typeof s.session === "string" ? s.session : null;
   } catch {
     return null;
@@ -14674,7 +14844,7 @@ var appliedPath = (paths) => join40(paths.snoutDir, "applied.jsonl");
 function currentTips(paths, cfg) {
   let claudeMd = "";
   try {
-    claudeMd = readFileSync33(join40(paths.projectDir, "CLAUDE.md"), "utf8");
+    claudeMd = readFileSync32(join40(paths.projectDir, "CLAUDE.md"), "utf8");
   } catch {
   }
   return tipsOf(readDecisions(paths.ledger, 5e3), {
@@ -14723,7 +14893,7 @@ function cmdApply(paths, cfg, args) {
   if (tip.kind === "claude-md") {
     const line = claudeMdLine(tip.target, tip.rule ?? "");
     const existed = existsSync30(file4);
-    const prev = existed ? readFileSync33(file4, "utf8") : "";
+    const prev = existed ? readFileSync32(file4, "utf8") : "";
     writeAtomic(file4, prev + (prev === "" || prev.endsWith("\n") ? "" : "\n") + line + "\n");
     Object.assign(row, { line, created: !existed });
   } else {
@@ -14744,7 +14914,7 @@ function undoApply(paths) {
   const last = [...rows].reverse().find((r) => !r.undone && !undone.has(r.ts));
   if (!last) return say("Nothing to undo.");
   if (last.kind === "claude-md" && last.line) {
-    const text = existsSync30(last.file) ? readFileSync33(last.file, "utf8") : "";
+    const text = existsSync30(last.file) ? readFileSync32(last.file, "utf8") : "";
     const i = text.lastIndexOf(last.line + "\n");
     if (i < 0) return say(`The line snout added to ${safeText(last.file, 120)} is no longer there; nothing changed.`);
     const next = text.slice(0, i) + text.slice(i + last.line.length + 1);
@@ -14980,7 +15150,7 @@ function memoryIndexLine(paths) {
 function cmdDoctor(paths, cfg) {
   const rows = readDecisions(paths.ledger, 5e3);
   const t = totalsOf(rows.filter((r) => r.rule !== "reversal"));
-  const errors = existsSync30(paths.errors) ? readFileSync33(paths.errors, "utf8").trim().split("\n").filter(Boolean) : [];
+  const errors = existsSync30(paths.errors) ? readFileSync32(paths.errors, "utf8").trim().split("\n").filter(Boolean) : [];
   const lines = [
     `snout ${VERSION2}`,
     `  node            ${process.version}`,
@@ -15059,7 +15229,7 @@ function cmdDoctor(paths, cfg) {
   if (errors.length > 0) lines.push("", "  Most recent error:", `  ${errors[errors.length - 1]}`);
   const tp = process.env.SNOUT_TRANSCRIPT;
   if (tp && existsSync30(tp)) {
-    const u = readTranscriptUsage(readFileSync33(tp, "utf8"));
+    const u = readTranscriptUsage(readFileSync32(tp, "utf8"));
     lines.push(
       "",
       "  MEASURED FROM TRANSCRIPT",
@@ -15096,7 +15266,7 @@ function readStdin(timeoutMs = 1e3) {
   while (Date.now() < deadline) {
     let n;
     try {
-      n = readSync6(0, buf, 0, buf.length, null);
+      n = readSync8(0, buf, 0, buf.length, null);
     } catch (err) {
       const code = err.code;
       if (code === "EAGAIN") {
@@ -15133,7 +15303,7 @@ function recordRow(path, row) {
   let model = r.model;
   if (!model) {
     try {
-      const st = JSON.parse(readFileSync33(join40(dirname13(path), "state.json"), "utf8"));
+      const st = JSON.parse(readFileSync32(join40(dirname13(path), "state.json"), "utf8"));
       if (st.model && st.session === r.session) model = st.model;
     } catch {
     }
@@ -15260,7 +15430,7 @@ function fastGateInstalled(paths) {
 function fastGateIn(projectDir) {
   for (const f of ["settings.json", "settings.local.json"]) {
     try {
-      const pre = JSON.parse(readFileSync33(join40(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
+      const pre = JSON.parse(readFileSync32(join40(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
       if (pre.some((e) => (e.hooks ?? []).some((h) => isSnoutUrl(h.url)))) return true;
     } catch {
     }
@@ -15284,7 +15454,7 @@ function gateMatcher(paths) {
     const p = join40(paths.projectDir, ".claude", f);
     if (!existsSync30(p)) continue;
     try {
-      const settings2 = JSON.parse(readFileSync33(p, "utf8"));
+      const settings2 = JSON.parse(readFileSync32(p, "utf8"));
       const entries = settings2.hooks?.PreToolUse ?? [];
       for (const entry2 of entries) {
         if (!(entry2.hooks ?? []).some((h) => typeof h.command === "string" && h.command.includes("snout.mjs") || isSnoutUrl(h.url))) continue;
