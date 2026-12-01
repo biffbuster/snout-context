@@ -36,7 +36,7 @@ import { debug, recordError } from "./util/log.js";
 import { safePath, safeText } from "./util/safe.js";
 import { writeAtomic } from "./util/atomic.js";
 import { AGENTS, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
-import { initAgent, removeAgent } from "./agents/init.js";
+import { codexHooksBesidePlugin, initAgent, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
 import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { startDashboard, type DashboardActions } from "./dashboard/server.js";
@@ -165,6 +165,9 @@ async function prepareMeaningFor(input: HookInput): Promise<void> {
  */
 function onAgentHook(agent: string | undefined, event: string, raw: Record<string, unknown>): void {
   if (!isAgent(agent)) return say(`snout hook: unknown agent "${safeText(agent ?? "", 20)}". Supported: ${AGENTS.join(", ")}.`);
+  // Codex runs a plugin's hooks and a project's side by side: where `snout init codex` set Snout
+  // up, the plugin's copy does nothing, so Snout sees each event once.
+  if (agent === "codex" && process.argv.includes(PLUGIN_FLAG) && codexHooksBesidePlugin(typeof raw.cwd === "string" ? raw.cwd : process.cwd())) return;
   const mapped = Object.keys(raw).length ? toInternal(agent, event, raw) : null;
   let out: Record<string, unknown> | null = null;
   if (mapped) {
@@ -324,7 +327,7 @@ function cmdInit(agent: string | undefined, cwd?: string): void {
     if (agent === "codex") {
       const skill = installMemorySkill(paths.projectDir);
       if (skill) say(`Skill: wrote ${toRel(skill, paths.projectDir)}, which tells Codex when to search memory and when to skip it.`);
-      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks.");
+      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks. If Snout's Codex plugin is installed too, its hooks stand down in this project, so Snout runs once.");
     }
     const mode = loadConfig(paths).mode;
     say(mode === "observe" ? "Mode: observe (records reads and trims nothing; memory still shows). `snout mode enforce` makes it trim; `snout report` shows what it saw." : `Mode: ${mode}. \`snout report\` shows what it saw.`);

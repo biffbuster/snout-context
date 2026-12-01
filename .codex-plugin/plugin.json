@@ -1,0 +1,37 @@
+{
+  "name": "snout",
+  "version": "0.3.7",
+  "description": "Better context for coding agents, carried across sessions: a local record of each session that the next one picks up, in Claude Code or Codex, the exact facts put back after a compaction, and what each session spent.",
+  "author": {
+    "name": "Snout contributors",
+    "url": "https://github.com/biffbuster/snout-context"
+  },
+  "homepage": "https://github.com/biffbuster/snout-context",
+  "repository": "https://github.com/biffbuster/snout-context",
+  "license": "MIT",
+  "keywords": [
+    "context",
+    "memory",
+    "tokens",
+    "snout"
+  ],
+  "skills": "./skills/memory/",
+  "commands": [],
+  "mcpServers": "./codex/mcp.json",
+  "hooks": "./codex/hooks.json",
+  "interface": {
+    "displayName": "Snout",
+    "shortDescription": "Context and memory for Codex",
+    "longDescription": "Keeps the work going where Codex runs out of context: a new session picks up where the last one left off, in Codex or Claude Code, and after a compaction Codex gets the exact facts back (the task, your instructions, the test command, files changed). Shows what each session spent. Everything stays on this machine.",
+    "developerName": "Snout contributors",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Pick up the last session",
+      "Facts back after compaction",
+      "Search this project memory"
+    ],
+    "websiteURL": "https://github.com/biffbuster/snout-context",
+    "composerIcon": "./.claude-plugin/icon.png",
+    "logo": "./.claude-plugin/icon.png"
+  }
+}

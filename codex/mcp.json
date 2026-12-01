@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "snout": {
+      "command": "npx",
+      "args": ["-y", "usesnout@0.3.7", "mcp", "--tools", "snout_memory_search,snout_memory_fetch,snout_memory_propose"]
+    }
+  }
+}

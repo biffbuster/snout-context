@@ -4,7 +4,7 @@
 import { copyFileSync, existsSync as existsSync30, mkdirSync as mkdirSync18, mkdtempSync as mkdtempSync2, readdirSync as readdirSync12, readFileSync as readFileSync33, readSync as readSync6, rmSync as rmSync7, statSync as statSync26, writeFileSync as writeFileSync8, writeSync } from "node:fs";
 import { createHash as createHash12 } from "node:crypto";
 import { spawn as spawn2, spawnSync as spawnSync9 } from "node:child_process";
-import { basename as basename9, dirname as dirname13, isAbsolute as isAbsolute15, join as join40, resolve as resolve18 } from "node:path";
+import { basename as basename9, dirname as dirname13, isAbsolute as isAbsolute15, join as join40, resolve as resolve19 } from "node:path";
 import { homedir as homedir6, tmpdir as tmpdir3 } from "node:os";
 
 // src/config.ts
@@ -1542,8 +1542,8 @@ function splitGrepOutput(text, cwd, searchPath) {
     isFileCache.set(p, ok);
     return ok;
   };
-  const resolve19 = (p) => isAbsolute5(p) ? p : join4(cwd, p);
-  const single = searchPath && isFile(resolve19(searchPath)) ? resolve19(searchPath) : null;
+  const resolve20 = (p) => isAbsolute5(p) ? p : join4(cwd, p);
+  const single = searchPath && isFile(resolve20(searchPath)) ? resolve20(searchPath) : null;
   const lines = text.split("\n");
   lines.forEach((line, i) => {
     const bytes = Buffer.byteLength(line) + 1;
@@ -1551,17 +1551,17 @@ function splitGrepOutput(text, cwd, searchPath) {
       rest += bytes;
       return;
     }
-    const owner = ownerOf(line, resolve19, isFile) ?? single;
+    const owner = ownerOf(line, resolve20, isFile) ?? single;
     if (owner) files.set(owner, (files.get(owner) ?? 0) + bytes);
     else rest += bytes;
   });
   return { files, rest };
 }
-function ownerOf(line, resolve19, isFile) {
+function ownerOf(line, resolve20, isFile) {
   for (let i = 1; i < line.length && i < 1024; i++) {
     const c = line[i];
     if (c !== ":" && c !== "-") continue;
-    const abs = resolve19(line.slice(0, i));
+    const abs = resolve20(line.slice(0, i));
     if (isFile(abs)) return abs;
   }
   return null;
@@ -2248,7 +2248,7 @@ function str(v) {
 
 // src/agents/init.ts
 import { existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync4, realpathSync } from "node:fs";
-import { dirname as dirname4, join as join6 } from "node:path";
+import { dirname as dirname4, join as join6, resolve as resolve4 } from "node:path";
 function selfCommand() {
   let script = process.argv[1] ?? "snout";
   try {
@@ -2258,6 +2258,29 @@ function selfCommand() {
   return `node "${script}"`;
 }
 var OURS = /snout[\s\S]*\bhook (gemini|cursor|codex)\b/;
+var CODEX_HOOKS = [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", void 0], ["UserPromptSubmit", void 0], ["Stop", void 0]];
+var PLUGIN_FLAG = "--plugin";
+function codexHooksBesidePlugin(dir) {
+  const files = [];
+  for (let d = resolve4(dir); ; d = dirname4(d)) {
+    files.push(join6(d, ".codex", "hooks.json"));
+    if (dirname4(d) === d) break;
+  }
+  if (process.env.CODEX_HOME) files.push(join6(process.env.CODEX_HOME, "hooks.json"));
+  for (const file4 of files) {
+    let cfg;
+    try {
+      const text = readFileSync4(file4, "utf8");
+      if (!/snout/i.test(text)) continue;
+      cfg = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    const commands = Object.values(cfg?.hooks ?? {}).flatMap((groups) => Array.isArray(groups) ? groups : []).flatMap((g) => Array.isArray(g?.hooks) ? g.hooks : []).map((h) => String(h?.command ?? ""));
+    if (commands.some((c) => /\bhook codex\b/.test(c) && OURS.test(c) && !c.includes(PLUGIN_FLAG))) return file4;
+  }
+  return null;
+}
 function initAgent(agent, projectDir, cmd = selfCommand()) {
   const hook = (event) => `${cmd} hook ${agent} ${event}`;
   if (agent === "cursor") {
@@ -2276,7 +2299,7 @@ function initAgent(agent, projectDir, cmd = selfCommand()) {
   const file4 = agent === "gemini" ? join6(projectDir, ".gemini", "settings.json") : join6(projectDir, ".codex", "hooks.json");
   const cfg = load(file4);
   cfg.hooks ??= {};
-  const groups = agent === "gemini" ? [["BeforeTool", "read_file|run_shell_command"], ["AfterTool", ".*"], ["SessionStart", void 0]] : [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", void 0], ["UserPromptSubmit", void 0], ["Stop", void 0]];
+  const groups = agent === "gemini" ? [["BeforeTool", "read_file|run_shell_command"], ["AfterTool", ".*"], ["SessionStart", void 0]] : CODEX_HOOKS;
   for (const [e, matcher] of groups) {
     const kept = withoutSnoutHooks(cfg.hooks[e]);
     const entry2 = { type: "command", command: hook(e) };
@@ -2428,14 +2451,14 @@ function writeText(file4, text) {
 
 // src/mcp.ts
 import { existsSync as existsSync19, readFileSync as readFileSync20, statSync as statSync17 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join25, relative as relative6, resolve as resolve10 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join25, relative as relative6, resolve as resolve11 } from "node:path";
 
 // src/audit/context.ts
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync as existsSync8, lstatSync, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync6, realpathSync as realpathSync3, renameSync as renameSync3, rmdirSync, statSync as statSync8, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename2, dirname as dirname6, extname, isAbsolute as isAbsolute6, join as join8, relative as relative3, resolve as resolve4, sep } from "node:path";
+import { basename as basename2, dirname as dirname6, extname, isAbsolute as isAbsolute6, join as join8, relative as relative3, resolve as resolve5, sep } from "node:path";
 var ACTION = { "one-off": "review", duplicate: "review", "near-duplicate": "merge", contained: "merge", stale: "fix", oversized: "trim", unused: "review" };
 var OVERSIZED_TOKENS = 2e3;
 var DAY = 864e5;
@@ -2544,7 +2567,7 @@ function claudeImports(text, fileAbs, home) {
   const out = /* @__PURE__ */ new Set();
   for (const m of prose.matchAll(/(?:^|\s)@((?:~\/)?[^\s`'"()<>[\]]+)/g)) {
     const p = m[1].replace(/[.,;:!?]+$/, "");
-    const abs = p.startsWith("~/") ? join8(home, p.slice(2)) : isAbsolute6(p) ? p : resolve4(dirname6(fileAbs), p);
+    const abs = p.startsWith("~/") ? join8(home, p.slice(2)) : isAbsolute6(p) ? p : resolve5(dirname6(fileAbs), p);
     try {
       if (statSync8(abs).isFile()) out.add(abs);
     } catch {
@@ -2553,9 +2576,9 @@ function claudeImports(text, fileAbs, home) {
   return [...out];
 }
 function addImports(found, projectDir, home) {
-  const byAbs = new Map(found.map((f) => [resolve4(f.abs), f]));
+  const byAbs = new Map(found.map((f) => [resolve5(f.abs), f]));
   const name = (abs) => (abs.startsWith(projectDir + sep) ? relative3(projectDir, abs) : "~/" + relative3(home, abs)).split(sep).join("/");
-  let level = found.filter((f) => f.kind === "always" && f.role === "instructions" && f.agents.includes("claude")).map((f) => resolve4(f.abs));
+  let level = found.filter((f) => f.kind === "always" && f.role === "instructions" && f.agents.includes("claude")).map((f) => resolve5(f.abs));
   const seen = new Set(level);
   for (let hop = 0; hop < 5 && level.length; hop++) {
     const next = [];
@@ -2593,7 +2616,7 @@ function userFiles(projectDir, home) {
     if (existsSync8(abs)) out.push({ abs, scope: "user", ...f });
   };
   add(join8(claudeDir, "CLAUDE.md"), { kind: "always", role: "instructions", agents: ["claude"] });
-  add(join8(claudeDir, "projects", resolve4(projectDir).replace(/[^A-Za-z0-9]/g, "-"), "memory", "MEMORY.md"), { kind: "always", role: "memory", agents: ["claude"] });
+  add(join8(claudeDir, "projects", resolve5(projectDir).replace(/[^A-Za-z0-9]/g, "-"), "memory", "MEMORY.md"), { kind: "always", role: "memory", agents: ["claude"] });
   add(join8(process.env.CODEX_HOME || join8(home, ".codex"), "AGENTS.md"), { kind: "always", role: "instructions", agents: ["codex"] });
   add(join8(home, ".gemini", "GEMINI.md"), { kind: "always", role: "instructions", agents: ["gemini"] });
   const list = (dir, re, role, kind = "described") => {
@@ -2621,12 +2644,12 @@ function pluginFiles(projectDir, claudeDir) {
   for (const p of [join8(claudeDir, "settings.json"), join8(projectDir, ".claude", "settings.json"), join8(projectDir, ".claude", "settings.local.json")])
     Object.assign(enabled, json(p)?.enabledPlugins ?? {});
   const installed = json(join8(claudeDir, "plugins", "installed_plugins.json"))?.plugins ?? {};
-  const here = resolve4(projectDir).toLowerCase();
+  const here = resolve5(projectDir).toLowerCase();
   const out = [];
   for (const [id, on] of Object.entries(enabled)) {
     if (on !== true || !Array.isArray(installed[id])) continue;
     const entries = installed[id];
-    const entry2 = entries.find((e) => e.projectPath && resolve4(e.projectPath).toLowerCase() === here) ?? entries.find((e) => e.scope === "user") ?? entries[0];
+    const entry2 = entries.find((e) => e.projectPath && resolve5(e.projectPath).toLowerCase() === here) ?? entries.find((e) => e.scope === "user") ?? entries[0];
     const root = entry2?.installPath;
     if (!root || !existsSync8(root)) continue;
     const plugin = id.split("@")[0];
@@ -2666,9 +2689,9 @@ function readClaudeTranscript(text, u, since, fallbackTs) {
       if (c?.type !== "tool_use" || typeof c.name !== "string") continue;
       const input = c.input ?? {};
       const file4 = typeof input.file_path === "string" ? input.file_path : typeof input.notebook_path === "string" ? input.notebook_path : null;
-      if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(c.name) && file4) u.writes.add(resolve4(file4));
+      if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(c.name) && file4) u.writes.add(resolve5(file4));
       if (ts < since) continue;
-      if (c.name === "Read" && file4) bump(u.reads, resolve4(file4), ts);
+      if (c.name === "Read" && file4) bump(u.reads, resolve5(file4), ts);
       else if (c.name === "Skill" && typeof input.skill === "string") bump(u.skills, input.skill.toLowerCase().split(":").pop(), ts);
       else if ((c.name === "Agent" || c.name === "Task") && typeof input.subagent_type === "string") bump(u.agents, input.subagent_type.toLowerCase().split(":").pop(), ts);
       else if (c.name === "SlashCommand" && typeof input.command === "string") bump(u.commands, input.command.replace(/^\//, "").split(/\s/)[0].toLowerCase(), ts);
@@ -2678,7 +2701,7 @@ function readClaudeTranscript(text, u, since, fallbackTs) {
 function collectUsage(projectDir, days, home, ledger) {
   const u = { reads: /* @__PURE__ */ new Map(), skills: /* @__PURE__ */ new Map(), commands: /* @__PURE__ */ new Map(), agents: /* @__PURE__ */ new Map(), writes: /* @__PURE__ */ new Set(), codex: [], sources: [] };
   const since = new Date(Date.now() - days * DAY).toISOString();
-  const dir = resolve4(projectDir);
+  const dir = resolve5(projectDir);
   const root = join8(process.env.CLAUDE_CONFIG_DIR || join8(home, ".claude"), "projects", dir.replace(/[^A-Za-z0-9]/g, "-"));
   if (existsSync8(root)) {
     let n = 0;
@@ -2710,7 +2733,7 @@ function collectUsage(projectDir, days, home, ledger) {
         const ts = st.mtime.toISOString();
         const patch = /\*\*\* (?:Add|Update) File: ([^\\\n"]+)/g;
         let m;
-        while (m = patch.exec(text)) u.writes.add(resolve4(dir, m[1].trim()));
+        while (m = patch.exec(text)) u.writes.add(resolve5(dir, m[1].trim()));
         u.codex.push([text, ts]);
       } catch {
       }
@@ -2720,7 +2743,7 @@ function collectUsage(projectDir, days, home, ledger) {
   if (ledger?.length) {
     let n = 0;
     for (const r of ledger) if (r.ts >= since && r.path) {
-      bump(u.reads, resolve4(dir, r.path), r.ts);
+      bump(u.reads, resolve5(dir, r.path), r.ts);
       n++;
     }
     if (n) u.sources.push("Snout ledger");
@@ -2794,7 +2817,7 @@ function staleRefs(text, fileAbs, projectDir, everExisted, workspaceScripts) {
     c = c.replace(/:\d+(-\d+)?$/, "").replace(/^\.\//, "");
     if (!(c.includes("/") || /\.[a-z0-9]{1,6}$/i.test(c)) || isAbsolute6(c) || /^\.+$/.test(c) || c.endsWith("/")) continue;
     if (/^\d+(\.\d+)+$/.test(c)) continue;
-    const fromFile = resolve4(dirname6(fileAbs), c), fromRoot = resolve4(projectDir, c);
+    const fromFile = resolve5(dirname6(fileAbs), c), fromRoot = resolve5(projectDir, c);
     if (!fromFile.startsWith(projectDir) && !fromRoot.startsWith(projectDir)) continue;
     if (existsSync8(fromFile) || existsSync8(fromRoot)) continue;
     if (everExisted) {
@@ -2828,7 +2851,7 @@ function staleRefs(text, fileAbs, projectDir, everExisted, workspaceScripts) {
   return [...missing];
 }
 function auditContext(projectDir, opts = {}) {
-  const dir = resolve4(projectDir);
+  const dir = resolve5(projectDir);
   const home = opts.home ?? homedir2();
   const days = opts.days ?? 30;
   const maxTok = opts.oversizedTokens ?? OVERSIZED_TOKENS;
@@ -3105,15 +3128,15 @@ function renderMap(a) {
 function toJson(a) {
   return { ...a, totals: totals(a), files: a.files.map(({ abs: _abs, ...f }) => f) };
 }
-var archiveRoot = (projectDir) => join8(resolve4(projectDir), ".snout", "archive");
+var archiveRoot = (projectDir) => join8(resolve5(projectDir), ".snout", "archive");
 function archiveFiles(projectDir, paths, now = /* @__PURE__ */ new Date()) {
-  const dir = resolve4(projectDir);
+  const dir = resolve5(projectDir);
   const id = now.toISOString().replace(/[:.]/g, "-");
   const base = join8(archiveRoot(dir), id);
   const files = [];
   const todo = [];
   for (const p of paths) {
-    const abs = resolve4(dir, p);
+    const abs = resolve5(dir, p);
     const rel = relative3(dir, abs);
     if (!rel || rel.startsWith("..") || isAbsolute6(rel)) throw new Error(`${p} is outside the project`);
     if (rel.split(sep)[0] === ".snout" || rel.split(sep)[0] === ".git") throw new Error(`${p} can't be archived`);
@@ -3145,7 +3168,7 @@ function listArchives(projectDir) {
   return out;
 }
 function restoreArchive(projectDir, id) {
-  const dir = resolve4(projectDir);
+  const dir = resolve5(projectDir);
   if (!/^[0-9TZ-]+$/.test(id)) throw new Error(`no archive ${id}`);
   const base = join8(archiveRoot(dir), id);
   let manifest;
@@ -3156,7 +3179,7 @@ function restoreArchive(projectDir, id) {
   }
   const restored = [], skipped = [];
   for (const f of manifest.files) {
-    const from = join8(base, f.path), to = resolve4(dir, f.path);
+    const from = join8(base, f.path), to = resolve5(dir, f.path);
     if (relative3(dir, to).startsWith("..")) {
       skipped.push(f.path);
       continue;
@@ -3286,12 +3309,12 @@ function forgetPref(snoutDir, n) {
 import { createHash as createHash3 } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync as mkdirSync7, readdirSync as readdirSync2, readFileSync as readFileSync8, rmSync, statSync as statSync9 } from "node:fs";
-import { dirname as dirname7, join as join10, resolve as resolve5 } from "node:path";
+import { dirname as dirname7, join as join10, resolve as resolve6 } from "node:path";
 var SCHEMA = 5;
 var SETTLE_MS = 2e3;
 var MISSING = -1;
 var BATCH = 200;
-var indexFileFor = (configDir2, snoutDir) => join10(configDir2, "index", `${createHash3("sha256").update(resolve5(snoutDir).toLowerCase()).digest("hex").slice(0, 24)}.sqlite`);
+var indexFileFor = (configDir2, snoutDir) => join10(configDir2, "index", `${createHash3("sha256").update(resolve6(snoutDir).toLowerCase()).digest("hex").slice(0, 24)}.sqlite`);
 var sqlite;
 function loadSqlite() {
   if (sqlite !== void 0) return sqlite;
@@ -3937,10 +3960,10 @@ import { createHash as createHash5 } from "node:crypto";
 
 // src/compact/memory.ts
 import { closeSync as closeSync3, existsSync as existsSync11, openSync as openSync3, readSync as readSync3, statSync as statSync10 } from "node:fs";
-import { isAbsolute as isAbsolute8, join as join12, relative as relative4, resolve as resolve7, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute8, join as join12, relative as relative4, resolve as resolve8, sep as sep2 } from "node:path";
 
 // src/compact/codex.ts
-import { isAbsolute as isAbsolute7, resolve as resolve6 } from "node:path";
+import { isAbsolute as isAbsolute7, resolve as resolve7 } from "node:path";
 var SHELL_TOOLS = /* @__PURE__ */ new Set(["shell_command", "shell", "exec_command", "local_shell", "container.exec"]);
 var SHELLS = /^(?:.*[\\/])?(?:bash|sh|zsh|pwsh|powershell)(?:\.exe)?$/i;
 var STR = String.raw`("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60)`;
@@ -3953,7 +3976,7 @@ function codexRows(lines) {
   const result = (id, content) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
   let cwd;
   let synthetic = 0;
-  const abs = (f) => cwd && !isAbsolute7(f) ? resolve6(cwd, f) : f;
+  const abs = (f) => cwd && !isAbsolute7(f) ? resolve7(cwd, f) : f;
   const edits = (patch) => patchFiles(patch).map((f) => use(`codex-edit-${synthetic++}`, "Edit", { file_path: abs(f) }));
   for (const line of lines) {
     if (!line) continue;
@@ -4175,7 +4198,7 @@ function testCommand(command, projectDir) {
     let run = s.text.replace(/\s*2>&1\s*$/, "").split(`${projectDir}/`).join("");
     if (cd) {
       const dir = process.platform === "win32" ? cd.replace(/^\/([A-Za-z])(?=\/|$)/, "$1:") : cd;
-      const abs = isAbsolute8(dir) ? dir : resolve7(projectDir, dir);
+      const abs = isAbsolute8(dir) ? dir : resolve8(projectDir, dir);
       const r = relative4(projectDir, abs).split(sep2).join("/");
       if (r) run = `cd ${r.startsWith("..") ? cd : r} && ${run}`;
     }
@@ -6067,12 +6090,12 @@ function staleClaims(stores, projectDir) {
 // src/memory/history.ts
 import { closeSync as closeSync4, existsSync as existsSync18, mkdirSync as mkdirSync13, openSync as openSync4, readdirSync as readdirSync6, readFileSync as readFileSync18, readSync as readSync4, realpathSync as realpathSync4, rmSync as rmSync4, statSync as statSync15, writeFileSync as writeFileSync6 } from "node:fs";
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { basename as basename3, join as join23, resolve as resolve9 } from "node:path";
+import { basename as basename3, join as join23, resolve as resolve10 } from "node:path";
 
 // src/spend/usage.ts
 import { existsSync as existsSync17, readdirSync as readdirSync5, readFileSync as readFileSync17, statSync as statSync14, writeFileSync as writeFileSync5, mkdirSync as mkdirSync12 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { dirname as dirname8, join as join22, resolve as resolve8, sep as sep4 } from "node:path";
+import { dirname as dirname8, join as join22, resolve as resolve9, sep as sep4 } from "node:path";
 
 // src/spend/prices.ts
 import { readFileSync as readFileSync16 } from "node:fs";
@@ -6151,7 +6174,7 @@ function costOf(model, u, configDir2) {
 // src/spend/usage.ts
 var claudeRoot = () => join22(process.env.CLAUDE_CONFIG_DIR || join22(homedir3(), ".claude"), "projects");
 var codexRoot = () => join22(process.env.CODEX_HOME || join22(homedir3(), ".codex"), "sessions");
-var claudeSlug = (projectDir) => resolve8(projectDir).replace(/[^A-Za-z0-9]/g, "-");
+var claudeSlug = (projectDir) => resolve9(projectDir).replace(/[^A-Za-z0-9]/g, "-");
 function jsonlFiles(dir, depth = 4) {
   if (depth < 0 || !existsSync17(dir)) return [];
   const out = [];
@@ -6285,7 +6308,7 @@ function readSpend(projectDir, cachePath, configDir2) {
   const cache2 = cachePath ? loadCache(cachePath) : {};
   const out = /* @__PURE__ */ new Map();
   const push = (cwd, rows) => out.set(cwd, [...out.get(cwd) ?? [], ...rows]);
-  const root = projectDir ? resolve8(projectDir) : null;
+  const root = projectDir ? resolve9(projectDir) : null;
   const claudeDirs = root ? [join22(claudeRoot(), claudeSlug(root))] : existsSync17(claudeRoot()) ? readdirSync5(claudeRoot()).map((d) => join22(claudeRoot(), d)) : [];
   for (const dir of claudeDirs) {
     for (const f of jsonlFiles(dir)) {
@@ -6565,12 +6588,12 @@ function realDir(dir) {
   try {
     return realpathSync4.native(dir).toLowerCase();
   } catch {
-    return resolve9(dir).toLowerCase();
+    return resolve10(dir).toLowerCase();
   }
 }
 function transcripts(projectDir, env) {
   const out = [];
-  const here = resolve9(projectDir).toLowerCase();
+  const here = resolve10(projectDir).toLowerCase();
   const real = realDir(projectDir);
   const name = basename3(here);
   const root = env.CLAUDE_CONFIG_DIR ? join23(env.CLAUDE_CONFIG_DIR, "projects") : claudeRoot();
@@ -6599,7 +6622,7 @@ function transcripts(projectDir, env) {
     if (!basename3(f).startsWith("rollout-")) continue;
     const cwd = headCwd(f, "codex");
     if (!cwd) continue;
-    const there = resolve9(cwd).toLowerCase();
+    const there = resolve10(cwd).toLowerCase();
     if (there === here || basename3(there) === name && realDir(cwd) === real) out.push({ file: f, agent: "codex", key: "" });
   }
   for (const t of out) {
@@ -7607,7 +7630,7 @@ ${lines.slice(0, n).join("\n")}`;
 }
 function inProject(p, projectDir) {
   if (!p) throw new Error("path is required");
-  const abs = resolve10(isAbsolute10(p) ? p : join25(projectDir, p));
+  const abs = resolve11(isAbsolute10(p) ? p : join25(projectDir, p));
   const r = relative6(projectDir, abs);
   if (r.startsWith("..") || isAbsolute10(r)) throw new Error("snout_read only reads files inside the project.");
   return abs;
@@ -8129,7 +8152,7 @@ function locations(paths, prompt) {
       bySuffix.set(s, bySuffix.has(s) && bySuffix.get(s) !== p ? null : p);
     }
   }
-  const resolve19 = (raw) => {
+  const resolve20 = (raw) => {
     const segs = raw.split(/[\\/]+/).filter(Boolean);
     for (let i = 0; i + 1 < segs.length; i++) {
       const hit = bySuffix.get(segs.slice(i).join("/"));
@@ -8140,7 +8163,7 @@ function locations(paths, prompt) {
   };
   const out = /* @__PURE__ */ new Map();
   const put = (p, w) => out.set(p, Math.max(out.get(p) ?? 0, w));
-  const frames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve19(m[1])).filter((p) => !!p);
+  const frames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve20(m[1])).filter((p) => !!p);
   const seen = [];
   for (const p of frames.reverse()) if (!seen.includes(p)) seen.push(p);
   seen.forEach((p, i) => put(p, 1 / (i + 1)));
@@ -8166,7 +8189,7 @@ function renderCandidates(cs) {
 // src/audit/mcp-servers.ts
 import { existsSync as existsSync20, readdirSync as readdirSync8, readFileSync as readFileSync22, statSync as statSync19 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { join as join27, resolve as resolve11 } from "node:path";
+import { join as join27, resolve as resolve12 } from "node:path";
 import { spawn } from "node:child_process";
 function claudeToolSearch(env = process.env) {
   const v = env.ENABLE_TOOL_SEARCH?.trim().toLowerCase();
@@ -8207,7 +8230,7 @@ function codexServers(path) {
   return out;
 }
 function configuredServers(projectDir, home = homedir4()) {
-  const dir = resolve11(projectDir);
+  const dir = resolve12(projectDir);
   const servers = [];
   servers.push(...fromMap(readJson(join27(dir, ".mcp.json"))?.mcpServers, "project .mcp.json", "claude"));
   const claude2 = readJson(join27(process.env.CLAUDE_CONFIG_DIR ? join27(process.env.CLAUDE_CONFIG_DIR, "..") : home, ".claude.json"));
@@ -8225,7 +8248,7 @@ function configuredServers(projectDir, home = homedir4()) {
   return servers;
 }
 function mcpUsage(projectDir, days = 30, home = homedir4()) {
-  const root = join27(process.env.CLAUDE_CONFIG_DIR || join27(home, ".claude"), "projects", resolve11(projectDir).replace(/[^A-Za-z0-9]/g, "-"));
+  const root = join27(process.env.CLAUDE_CONFIG_DIR || join27(home, ".claude"), "projects", resolve12(projectDir).replace(/[^A-Za-z0-9]/g, "-"));
   const counts = /* @__PURE__ */ new Map();
   if (!existsSync20(root)) return counts;
   const since = Date.now() - days * 864e5;
@@ -8424,12 +8447,12 @@ function linksOf(map, groupOf, keep) {
 
 // src/dashboard/file.ts
 import { readFileSync as readFileSync23, statSync as statSync20 } from "node:fs";
-import { isAbsolute as isAbsolute11, join as join28, relative as relative8, resolve as resolve12 } from "node:path";
+import { isAbsolute as isAbsolute11, join as join28, relative as relative8, resolve as resolve13 } from "node:path";
 var HEAD_LINES2 = 60;
 var HEAD_BYTES4 = 6 * 1024;
 var MAX_BYTES2 = 4 * 1024 * 1024;
 function fileReport(projectDir, path, cfg) {
-  const abs = resolve12(isAbsolute11(path) ? path : join28(projectDir, path));
+  const abs = resolve13(isAbsolute11(path) ? path : join28(projectDir, path));
   const rel = relative8(projectDir, abs).split("\\").join("/");
   if (!rel || rel.startsWith("..") || isAbsolute11(rel)) throw new Error("outside the project");
   const st = statSync20(abs);
@@ -8480,11 +8503,11 @@ function parseOutline(sentence, text, lines) {
 import { createHash as createHash9 } from "node:crypto";
 import { existsSync as existsSync22, readdirSync as readdirSync10, readFileSync as readFileSync25, statSync as statSync22 } from "node:fs";
 import { homedir as homedir5, hostname, platform, release, tmpdir } from "node:os";
-import { basename as basename6, join as join30, resolve as resolve14 } from "node:path";
+import { basename as basename6, join as join30, resolve as resolve15 } from "node:path";
 
 // src/dashboard/sessions.ts
 import { closeSync as closeSync5, existsSync as existsSync21, openSync as openSync5, readdirSync as readdirSync9, readFileSync as readFileSync24, readSync as readSync5, statSync as statSync21 } from "node:fs";
-import { basename as basename5, join as join29, resolve as resolve13, sep as sep6 } from "node:path";
+import { basename as basename5, join as join29, resolve as resolve14, sep as sep6 } from "node:path";
 var PROMPT_CHARS = 400;
 var TARGET_CHARS = 240;
 var SLICE = 8 << 20;
@@ -8773,13 +8796,13 @@ var SessionStore = class {
         hit = { stamp, cwd: firstCwd(f) };
         this.codexCwd.set(f, hit);
       }
-      if (hit.cwd && inside2(resolve13(hit.cwd), root)) out.push(f);
+      if (hit.cwd && inside2(resolve14(hit.cwd), root)) out.push(f);
     }
     return out;
   }
   /** Every Claude Code and Codex session recorded for this project, newest activity first. */
   sessions(projectDir) {
-    const root = resolve13(projectDir);
+    const root = resolve14(projectDir);
     const out = [];
     const dir = join29(claudeRoot(), claudeSlug(root));
     if (existsSync21(dir)) {
@@ -8852,7 +8875,7 @@ function knownProjects() {
   const seen = /* @__PURE__ */ new Map();
   const note = (dir, client2, mtime) => {
     if (!dir) return;
-    const key2 = resolve13(dir);
+    const key2 = resolve14(dir);
     const last = new Date(mtime).toISOString();
     const prev = seen.get(key2);
     if (!prev || prev.last < last) seen.set(key2, { dir: key2, client: client2, last });
@@ -9765,7 +9788,7 @@ var stampOf = (file4) => {
     return "none";
   }
 };
-var projectId = (dir) => createHash9("sha256").update(resolve14(dir).toLowerCase()).digest("hex").slice(0, 12);
+var projectId = (dir) => createHash9("sha256").update(resolve15(dir).toLowerCase()).digest("hex").slice(0, 12);
 var ProjectData = class {
   constructor(paths, store) {
     this.paths = paths;
@@ -9840,19 +9863,19 @@ var Projects = class {
       this.listedAt = Date.now();
       const seen = /* @__PURE__ */ new Map();
       const add = (dir, last) => {
-        const isCurrent2 = resolve14(dir) === resolve14(this.current.projectDir);
-        if (!isCurrent2 && (/[\\/]\.snout[\\/]/.test(dir) || resolve14(dir).toLowerCase().startsWith(resolve14(tmpdir()).toLowerCase()))) return;
+        const isCurrent2 = resolve15(dir) === resolve15(this.current.projectDir);
+        if (!isCurrent2 && (/[\\/]\.snout[\\/]/.test(dir) || resolve15(dir).toLowerCase().startsWith(resolve15(tmpdir()).toLowerCase()))) return;
         const id = projectId(dir);
         const prev = seen.get(id);
         if (prev) {
           if (last > prev.last) prev.last = last;
           return;
         }
-        seen.set(id, { id, name: basename6(dir) || dir, dir, snout: existsSync22(join30(dir, ".snout", "ledger.jsonl")), current: resolve14(dir) === resolve14(this.current.projectDir), last, remote: remoteOf(dir) });
+        seen.set(id, { id, name: basename6(dir) || dir, dir, snout: existsSync22(join30(dir, ".snout", "ledger.jsonl")), current: resolve15(dir) === resolve15(this.current.projectDir), last, remote: remoteOf(dir) });
       };
       add(this.current.projectDir, new Date(statMs(this.current.ledger)).toISOString());
       try {
-        for (const p of knownProjects()) if (existsSync22(p.dir) && resolve14(p.dir) !== resolve14(homedir5())) add(p.dir, p.last);
+        for (const p of knownProjects()) if (existsSync22(p.dir) && resolve15(p.dir) !== resolve15(homedir5())) add(p.dir, p.last);
       } catch {
       }
       this.list = [...seen.values()].sort((a, b) => Number(b.current) - Number(a.current) || (a.last < b.last ? 1 : -1));
@@ -9883,7 +9906,7 @@ function statMs(file4) {
   }
 }
 function pathsFor(dir) {
-  const projectDir = resolve14(dir);
+  const projectDir = resolve15(dir);
   const snoutDir = join30(projectDir, ".snout");
   const f = (n) => join30(snoutDir, n);
   return { projectDir, snoutDir, config: f("config.json"), thresholds: f("thresholds.json"), ledger: f("ledger.jsonl"), turns: f("turns.jsonl"), errors: f("errors.jsonl"), hooks: f("hooks.jsonl"), state: f("state.json"), map: f("map.json") };
@@ -9942,7 +9965,7 @@ function claudePlugin(dir) {
     const j = JSON.parse(readFileSync25(join30(homedir5(), ".claude", "plugins", "installed_plugins.json"), "utf8"));
     for (const [name, list] of Object.entries(j.plugins ?? {})) {
       if (!name.startsWith("snout@")) continue;
-      for (const p of list) if (p.scope === "user" || !p.projectPath || resolve14(p.projectPath) === resolve14(dir)) return { version: p.version ?? null, scope: p.scope ?? "user" };
+      for (const p of list) if (p.scope === "user" || !p.projectPath || resolve15(p.projectPath) === resolve15(dir)) return { version: p.version ?? null, scope: p.scope ?? "user" };
     }
   } catch {
   }
@@ -10674,7 +10697,7 @@ data: ${JSON.stringify({ v, ts: (/* @__PURE__ */ new Date()).toISOString() })}
 
 // src/dashboard/registry.ts
 import { existsSync as existsSync23, mkdirSync as mkdirSync14, readFileSync as readFileSync27 } from "node:fs";
-import { dirname as dirname10, join as join32, resolve as resolve15 } from "node:path";
+import { dirname as dirname10, join as join32, resolve as resolve16 } from "node:path";
 var file2 = (configDir2) => join32(configDir2, "dashboards.json");
 function read3(configDir2) {
   try {
@@ -10692,14 +10715,14 @@ function alive(pid) {
   }
 }
 function liveDashboard(configDir2, projectDir) {
-  const e = read3(configDir2)[resolve15(projectDir)];
+  const e = read3(configDir2)[resolve16(projectDir)];
   return e && alive(e.pid) ? e : null;
 }
 function registerDashboard(configDir2, projectDir, entry2) {
   try {
     const all = read3(configDir2);
     for (const [k, v] of Object.entries(all)) if (!alive(v.pid)) delete all[k];
-    all[resolve15(projectDir)] = entry2;
+    all[resolve16(projectDir)] = entry2;
     const f = file2(configDir2);
     if (!existsSync23(dirname10(f))) mkdirSync14(dirname10(f), { recursive: true });
     writeAtomic(f, JSON.stringify(all, null, 2) + "\n");
@@ -11318,7 +11341,7 @@ function trimMcp(response, savedTo) {
 
 // src/audit/ci.ts
 import { existsSync as existsSync26, readdirSync as readdirSync11, readFileSync as readFileSync30 } from "node:fs";
-import { join as join35, resolve as resolve16 } from "node:path";
+import { join as join35, resolve as resolve17 } from "node:path";
 
 // src/audit/yaml.ts
 function stripComment(s) {
@@ -11571,7 +11594,7 @@ function cliOptions(s) {
 var CLAUDE_CLI = /(^|[\s;&|(`$])(?:npx\s+(?:-y\s+)?@anthropic-ai\/claude-code|claude)\s+(?:[^\n|;&]*\s)?(?:-p|--print)\b/m;
 var CODEX_CLI = /(^|[\s;&|(`$])(?:npx\s+(?:-y\s+)?@openai\/codex|codex)\s+exec\b/m;
 function auditCi(projectDir, opts = {}) {
-  const dir = resolve16(projectDir);
+  const dir = resolve17(projectDir);
   const wfDir = join35(dir, ".github", "workflows");
   const steps = [];
   const unreadable = [];
@@ -11773,7 +11796,7 @@ function logTail(all) {
 // src/memory/file-history.ts
 import { spawnSync as spawnSync8 } from "node:child_process";
 import { existsSync as existsSync27, statSync as statSync24 } from "node:fs";
-import { isAbsolute as isAbsolute14, join as join36, relative as relative10, resolve as resolve17, sep as sep8 } from "node:path";
+import { isAbsolute as isAbsolute14, join as join36, relative as relative10, resolve as resolve18, sep as sep8 } from "node:path";
 var FILE_HISTORY_COMMITS = 3;
 var FILE_HISTORY_DAYS = 183;
 var FILE_HISTORY_NOTES = 8;
@@ -11785,13 +11808,13 @@ function commandFiles(command, cwd) {
   const dirs = [cwd];
   for (const m of command.matchAll(/(?:^|[;&|]\s*)cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)) {
     const d = m[1].replace(/^["']|["']$/g, "");
-    for (const base of [...dirs]) dirs.push(isAbsolute14(d) ? d : resolve17(base, d));
+    for (const base of [...dirs]) dirs.push(isAbsolute14(d) ? d : resolve18(base, d));
   }
   const out = [];
   for (const m of command.matchAll(/[\w.@/\\:-]+\.[A-Za-z]{1,5}\b/g)) {
     const word = m[0];
     for (const d of dirs) {
-      const abs = isAbsolute14(word) ? word : resolve17(d, word);
+      const abs = isAbsolute14(word) ? word : resolve18(d, word);
       try {
         if (existsSync27(abs) && statSync24(abs).isFile() && !out.includes(abs)) {
           out.push(abs);
@@ -12119,7 +12142,7 @@ function forgetReads(snoutDir, session) {
 
 // src/cli.ts
 var VERSION2 = "0.3.7";
-var BIN = resolve18(process.argv[1] ?? "dist/snout.mjs");
+var BIN = resolve19(process.argv[1] ?? "dist/snout.mjs");
 var requestStart = 0;
 var elapsedMs = () => Math.round(performance.now() - requestStart);
 var HOOK_EVENTS = /* @__PURE__ */ new Set(["session-start", "prompt-submit", "pre-tool", "post-tool", "pre-compact", "stop", "squeeze", "file-history"]);
@@ -12183,6 +12206,7 @@ async function prepareMeaningFor(input) {
 }
 function onAgentHook(agent, event, raw) {
   if (!isAgent(agent)) return say(`snout hook: unknown agent "${safeText(agent ?? "", 20)}". Supported: ${AGENTS.join(", ")}.`);
+  if (agent === "codex" && process.argv.includes(PLUGIN_FLAG) && codexHooksBesidePlugin(typeof raw.cwd === "string" ? raw.cwd : process.cwd())) return;
   const mapped = Object.keys(raw).length ? toInternal(agent, event, raw) : null;
   let out = null;
   if (mapped) {
@@ -12326,7 +12350,7 @@ Sets that agent up in this project: hooks where it has them, and Snout's MCP ser
     if (agent === "codex") {
       const skill = installMemorySkill(paths.projectDir);
       if (skill) say(`Skill: wrote ${toRel(skill, paths.projectDir)}, which tells Codex when to search memory and when to skip it.`);
-      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks.");
+      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks. If Snout's Codex plugin is installed too, its hooks stand down in this project, so Snout runs once.");
     }
     const mode = loadConfig(paths).mode;
     say(mode === "observe" ? "Mode: observe (records reads and trims nothing; memory still shows). `snout mode enforce` makes it trim; `snout report` shows what it saw." : `Mode: ${mode}. \`snout report\` shows what it saw.`);
@@ -12902,7 +12926,7 @@ function onFileHistory(input, paths, cfg) {
     const tool = input.tool_name ?? "";
     const cwd = input.cwd ?? paths.projectDir;
     const read4 = stringField(input.tool_input, "file_path");
-    const files = tool === "Read" && read4 ? [resolve18(cwd, read4)] : tool === "Bash" ? commandFiles(stringField(input.tool_input, "command") ?? "", cwd) : [];
+    const files = tool === "Read" && read4 ? [resolve19(cwd, read4)] : tool === "Bash" ? commandFiles(stringField(input.tool_input, "command") ?? "", cwd) : [];
     if (!files.length) return emit({});
     const stateFile2 = fileHistoryStateFile(paths.snoutDir, input.session_id);
     let state = { files: [], tokens: 0 };
@@ -15140,7 +15164,7 @@ function cmdReplay(paths, args) {
   const last = lastAt >= 0 ? Math.max(1, Number(args[lastAt + 1]) || 20) : 20;
   let files = args.filter((a, i) => a.endsWith(".jsonl") && args[i - 1] !== "--last");
   if (!files.length) {
-    const dir = join40(process.env.CLAUDE_CONFIG_DIR || join40(homedir6(), ".claude"), "projects", resolve18(paths.projectDir).replace(/[^A-Za-z0-9]/g, "-"));
+    const dir = join40(process.env.CLAUDE_CONFIG_DIR || join40(homedir6(), ".claude"), "projects", resolve19(paths.projectDir).replace(/[^A-Za-z0-9]/g, "-"));
     files = existsSync30(dir) ? readdirSync12(dir).filter((f) => f.endsWith(".jsonl")).map((f) => join40(dir, f)).sort((a, b) => statSync26(b).mtimeMs - statSync26(a).mtimeMs).slice(0, last) : [];
   }
   if (!files.length) return say("snout replay: no Claude Code sessions found for this project. Pass transcript files (.jsonl) to replay others.");

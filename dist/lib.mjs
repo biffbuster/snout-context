@@ -1280,8 +1280,8 @@ function splitGrepOutput(text, cwd, searchPath) {
     isFileCache.set(p, ok);
     return ok;
   };
-  const resolve12 = (p) => isAbsolute4(p) ? p : join3(cwd, p);
-  const single = searchPath && isFile(resolve12(searchPath)) ? resolve12(searchPath) : null;
+  const resolve13 = (p) => isAbsolute4(p) ? p : join3(cwd, p);
+  const single = searchPath && isFile(resolve13(searchPath)) ? resolve13(searchPath) : null;
   const lines = text.split("\n");
   lines.forEach((line, i) => {
     const bytes = Buffer.byteLength(line) + 1;
@@ -1289,17 +1289,17 @@ function splitGrepOutput(text, cwd, searchPath) {
       rest += bytes;
       return;
     }
-    const owner = ownerOf(line, resolve12, isFile) ?? single;
+    const owner = ownerOf(line, resolve13, isFile) ?? single;
     if (owner) files.set(owner, (files.get(owner) ?? 0) + bytes);
     else rest += bytes;
   });
   return { files, rest };
 }
-function ownerOf(line, resolve12, isFile) {
+function ownerOf(line, resolve13, isFile) {
   for (let i = 1; i < line.length && i < 1024; i++) {
     const c = line[i];
     if (c !== ":" && c !== "-") continue;
-    const abs = resolve12(line.slice(0, i));
+    const abs = resolve13(line.slice(0, i));
     if (isFile(abs)) return abs;
   }
   return null;
@@ -4983,7 +4983,7 @@ function str(v) {
 
 // src/agents/init.ts
 import { existsSync as existsSync12, mkdirSync as mkdirSync6, readFileSync as readFileSync9, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname6, join as join13 } from "node:path";
+import { dirname as dirname6, join as join13, resolve as resolve10 } from "node:path";
 function selfCommand() {
   let script = process.argv[1] ?? "snout";
   try {
@@ -4993,6 +4993,7 @@ function selfCommand() {
   return `node "${script}"`;
 }
 var OURS = /snout[\s\S]*\bhook (gemini|cursor|codex)\b/;
+var CODEX_HOOKS = [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", void 0], ["UserPromptSubmit", void 0], ["Stop", void 0]];
 function initAgent(agent, projectDir, cmd = selfCommand()) {
   const hook = (event) => `${cmd} hook ${agent} ${event}`;
   if (agent === "cursor") {
@@ -5011,7 +5012,7 @@ function initAgent(agent, projectDir, cmd = selfCommand()) {
   const file3 = agent === "gemini" ? join13(projectDir, ".gemini", "settings.json") : join13(projectDir, ".codex", "hooks.json");
   const cfg = load(file3);
   cfg.hooks ??= {};
-  const groups = agent === "gemini" ? [["BeforeTool", "read_file|run_shell_command"], ["AfterTool", ".*"], ["SessionStart", void 0]] : [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", void 0], ["UserPromptSubmit", void 0], ["Stop", void 0]];
+  const groups = agent === "gemini" ? [["BeforeTool", "read_file|run_shell_command"], ["AfterTool", ".*"], ["SessionStart", void 0]] : CODEX_HOOKS;
   for (const [e, matcher] of groups) {
     const kept = withoutSnoutHooks(cfg.hooks[e]);
     const entry = { type: "command", command: hook(e) };
@@ -5277,7 +5278,7 @@ function locations(paths, prompt) {
       bySuffix.set(s, bySuffix.has(s) && bySuffix.get(s) !== p ? null : p);
     }
   }
-  const resolve12 = (raw) => {
+  const resolve13 = (raw) => {
     const segs = raw.split(/[\\/]+/).filter(Boolean);
     for (let i = 0; i + 1 < segs.length; i++) {
       const hit = bySuffix.get(segs.slice(i).join("/"));
@@ -5288,7 +5289,7 @@ function locations(paths, prompt) {
   };
   const out = /* @__PURE__ */ new Map();
   const put = (p, w) => out.set(p, Math.max(out.get(p) ?? 0, w));
-  const frames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve12(m[1])).filter((p) => !!p);
+  const frames = [...prompt.matchAll(/File "([^"\n]+)", line \d+/g)].map((m) => resolve13(m[1])).filter((p) => !!p);
   const seen = [];
   for (const p of frames.reverse()) if (!seen.includes(p)) seen.push(p);
   seen.forEach((p, i) => put(p, 1 / (i + 1)));
@@ -5714,12 +5715,12 @@ function confidence(q, e, extra = 0) {
 import { createHash as createHash2 } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync as mkdirSync8, readdirSync as readdirSync5, readFileSync as readFileSync12, rmSync as rmSync2, statSync as statSync13 } from "node:fs";
-import { dirname as dirname8, join as join16, resolve as resolve10 } from "node:path";
+import { dirname as dirname8, join as join16, resolve as resolve11 } from "node:path";
 var SCHEMA = 5;
 var SETTLE_MS = 2e3;
 var MISSING2 = -1;
 var BATCH = 200;
-var indexFileFor = (configDir2, snoutDir) => join16(configDir2, "index", `${createHash2("sha256").update(resolve10(snoutDir).toLowerCase()).digest("hex").slice(0, 24)}.sqlite`);
+var indexFileFor = (configDir2, snoutDir) => join16(configDir2, "index", `${createHash2("sha256").update(resolve11(snoutDir).toLowerCase()).digest("hex").slice(0, 24)}.sqlite`);
 var sqlite;
 function loadSqlite() {
   if (sqlite !== void 0) return sqlite;
@@ -7627,7 +7628,7 @@ function staleClaims(stores, projectDir) {
 // src/memory/history.ts
 import { closeSync as closeSync4, existsSync as existsSync20, mkdirSync as mkdirSync13, openSync as openSync4, readdirSync as readdirSync8, readFileSync as readFileSync20, readSync as readSync4, realpathSync as realpathSync3, rmSync as rmSync5, statSync as statSync17, writeFileSync as writeFileSync7 } from "node:fs";
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { basename as basename4, join as join27, resolve as resolve11 } from "node:path";
+import { basename as basename4, join as join27, resolve as resolve12 } from "node:path";
 var SINCE_DAYS = 183;
 var MAX_RECORDS = 3e3;
 var OVERLAP_MS = 2 * 864e5;
@@ -7864,12 +7865,12 @@ function realDir(dir) {
   try {
     return realpathSync3.native(dir).toLowerCase();
   } catch {
-    return resolve11(dir).toLowerCase();
+    return resolve12(dir).toLowerCase();
   }
 }
 function transcripts(projectDir, env) {
   const out = [];
-  const here = resolve11(projectDir).toLowerCase();
+  const here = resolve12(projectDir).toLowerCase();
   const real = realDir(projectDir);
   const name = basename4(here);
   const root = env.CLAUDE_CONFIG_DIR ? join27(env.CLAUDE_CONFIG_DIR, "projects") : claudeRoot();
@@ -7898,7 +7899,7 @@ function transcripts(projectDir, env) {
     if (!basename4(f).startsWith("rollout-")) continue;
     const cwd = headCwd(f, "codex");
     if (!cwd) continue;
-    const there = resolve11(cwd).toLowerCase();
+    const there = resolve12(cwd).toLowerCase();
     if (there === here || basename4(there) === name && realDir(cwd) === real) out.push({ file: f, agent: "codex", key: "" });
   }
   for (const t of out) {

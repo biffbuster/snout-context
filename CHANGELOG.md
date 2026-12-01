@@ -4,6 +4,12 @@
 
 Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims.md).
 
+- Snout installs as a Codex plugin: `codex plugin marketplace add biffbuster/snout-context`, then
+  `codex plugin add snout@snout-context`. It runs the same hooks as `snout init codex`, adds the
+  memory skill, and starts Snout's MCP server from npm at the plugin's version. In a project that
+  also has `snout init codex`, the plugin's hooks stand down, so Snout runs once. Install and loading
+  were checked on Codex 0.163 and 0.171; a live session has not been run yet.
+
 - After a compaction, the agent gets the session's exact facts back: the task as first asked, the
   latest request, your instructions as typed, the test command and how it last ended, files
   changed, open to-dos, an unresolved error and missing tools. In Claude Code and Codex, in either
