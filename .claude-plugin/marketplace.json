@@ -1,12 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "snout-context",
-  "description": "Snout: a context gate for AI coding agents.",
-  "owner": { "name": "Snout contributors" },
+  "description": "Snout: better context for coding agents, carried across sessions.",
+  "owner": {
+    "name": "Snout contributors"
+  },
   "plugins": [
     {
       "name": "snout",
-      "description": "A context gate for AI coding agents: classifies every file before it enters context, withholds low-value bulk like lockfiles and generated code, and reports the tokens saved.",
+      "description": "Better context for coding agents, carried across sessions: a local record of each session that the next one picks up, in Claude Code or Codex, the exact facts put back after a compaction, and what each session spent.",
       "category": "productivity",
       "source": "./"
     }

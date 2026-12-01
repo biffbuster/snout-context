@@ -116,6 +116,25 @@ that a rebase or amend took off every branch leaves memory on the next import. D
    next one. The session's record keeps it.
    It works across agents: a Codex session picks up where Claude Code stopped, and the reverse.
    `snout memory leftoff off` turns it off. It was measured with Claude Code (below).
+6. **After a compaction (on by default since 0.3.8).** In either mode, right after Claude Code or
+   Codex compacts a session, the agent gets that session's exact facts from its transcript: the task
+   as first asked, the latest request, your instructions as you typed them (the last eight), the
+   test command and how it last ended, the files changed (newest first), open to-dos, an unresolved
+   error, and tools that are missing here. A compaction summary paraphrases; these are what a
+   paraphrase loses and the next step needs. It is about 500 tokens, once per compaction. Where the
+   session was told to stop stays in, because it is the same session. `snout compact note off` turns
+   it off.
+
+**Compacting earlier (`snout compact on`).** On their 1M-context models Claude Code compacts at
+about 967K tokens, and every request until then sends the whole conversation again. `snout compact
+on` sets this project's compaction point to 300k tokens (`snout compact 250k` for another size, 67k
+at the earliest). For Claude Code that is `autoCompactWindow` in `.claude/settings.local.json`, set
+33k above the point: the setting is the window Claude Code assumes, and it compacts about 33k below
+it (a 100k window compacted at 67–68k). For Codex it is `model_auto_compact_token_limit` in
+`.codex/config.toml`, where Snout's Codex hooks are installed (Codex reads it in a trusted project).
+Snout never replaces a value you set there, and `snout compact off` removes only its own.
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, when set, wins over the setting. `snout compact` shows where each
+agent compacts now. Off by default: its effect on cost and solved tasks is not measured yet.
 
 Claude Code gets the hooks, the tools and the skill from the plugin. Codex gets them from
 `snout init codex`, which writes the skill to `.agents/skills/snout-memory/`. Each agent can search
@@ -131,10 +150,8 @@ the other's records and lessons.
 - how many lessons are approved, and how many wait for your review;
 - how many suggestions from what you said are waiting for your review.
 
-The dashboard's Analytics page shows the same counts. A session's workflow shows the session-start
-line, each search with what it found, and each record opened. Snout's MCP server logs each search
-and fetch in `.snout/recall.jsonl`, with the query (up to 120 characters) and the ids it showed
-([privacy](privacy.md)).
+Snout's MCP server logs each search and fetch in `.snout/recall.jsonl`, with the query (up to 120
+characters) and the ids it showed ([privacy](privacy.md)).
 
 ## What has been measured
 

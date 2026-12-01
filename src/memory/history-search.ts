@@ -37,8 +37,20 @@ export const MAX_LAZY_VECTORS = 256;
 
 /** Light stemming, the same for questions and records: "timing" and "timed" meet at "tim", "fixes" and "fixed" at "fix". */
 const stem = (w: string) => w.replace(/ies$/, "y").replace(/(?<=\w{3})(?:es|s)$/, "").replace(/(?<=\w{3})(?:ed|ing)$/, "");
-/** A text's search terms: words and code names split at case and underscores, stop words out, light stemming. */
-export const historyTerms = (text: string): string[] => terms(text).map((t) => stem(t.toLowerCase()));
+/** Filler words ignored in history search; engineering terms like test/run/error/fix/bug/file/update stay searchable. */
+const HIST_STOP = new Set("the and for are but not you all any can had her was one our out has his how its may new now old see two way who why did get let put say she too use this that with from have what when where which will your into than then them they there these those were been being does done just also only some such more most very about after again could should would here make made want need like look please thanks okay yes work works working didn doesn isn wasn aren weren don won couldn shouldn wouldn haven hasn hadn".split(" "));
+/** A text's search terms: words, digit-leading tokens (404, 2fa, git SHAs), and camelCase/snake_case parts, filler out, light stemming. */
+export function historyTerms(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/[A-Za-z][A-Za-z0-9_]{2,}|\b[A-Za-z]\d\b|\b\d[A-Za-z0-9_]{2,}\b/g)) {
+    const w = m[0];
+    const parts = w.split(/_|(?<=[a-z0-9])(?=[A-Z])/).filter((p) => p.length >= 3);
+    for (const t of new Set([w, ...parts].map((x) => x.toLowerCase()))) {
+      if (!HIST_STOP.has(t)) out.push(stem(t));
+    }
+  }
+  return out;
+}
 const pathTerms = (files: string[]) => files.flatMap((f) => f.toLowerCase().split(/[/._-]+/)).filter((p) => p.length >= 3).map(stem);
 
 /** What the model reads for a record: its title, the start of its body and a few file names. */

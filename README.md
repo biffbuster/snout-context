@@ -4,17 +4,15 @@
 [![CI](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml/badge.svg)](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Better context for coding agents, carried across sessions. Snout keeps lockfiles, generated code,
-long logs, bulky MCP results and repeat reads out of Claude Code's and Codex's context. It records
-what each session did, so the next session, in either agent, can look it up. It also shows what
-each session spent.
+Better context for coding agents, carried across sessions. Snout keeps the work going where an
+agent's context runs out: in a new session, after a compaction, and when you switch between Claude
+Code and Codex. It records what each session did, puts the session's exact facts back after a
+compaction, and shows what each session spent.
 
 Runs locally, no account. On 20 handoffs written for Snout, a new Claude Code session finished the
 next step with both of the earlier session's decisions in 38 of 40 runs with Snout 0.3.5 and in 0 of
 40 without. A new Codex session picking up Claude Code's work did it in 36 of 40, and in 0 of 40
-without ([details](docs/archive/0.3.5/claims.md)). Those tasks were built to need the earlier session. On our
-14-task benchmark, Snout 0.3.3 cut Claude Code's cost per solved task by 25.0%
-([details](docs/archive/0.3.3/claims.md)). That result is for trimming and has not been rerun since.
+without ([details](docs/archive/0.3.5/claims.md)). Those tasks were built to need the earlier session.
 
 ## Install
 
@@ -25,17 +23,20 @@ claude plugin marketplace add biffbuster/snout-context
 claude plugin install snout@snout-context
 ```
 
-Codex, Cursor or Gemini CLI:
+Codex, as a plugin (approve Snout's hooks with `/hooks` in your first session;
+[details](docs/integrations.md#codex-cli)):
+
+```bash
+codex plugin marketplace add biffbuster/snout-context
+codex plugin add snout@snout-context
+```
+
+Codex per project, Cursor or Gemini CLI:
 
 ```bash
 npm install -g usesnout
 snout init codex        # or cursor, gemini
 ```
-
-Snout starts in observe mode: it records what it would trim and trims nothing. Memory works in both
-modes (below), and a short tip comes when a prompt doesn't say which file or what should happen
-(`snout coach off` stops it). Turn trimming on with `snout mode enforce`, or `/snout:mode enforce` in
-Claude Code.
 
 **Memory carries the work from one session to the next.** On this machine, Snout records each session: what was
 asked (decisions included), what changed, the test command and its result, a failure it got past,
@@ -52,13 +53,31 @@ how to search them. When you ask a new session to pick up where the last one lef
 it left unfinished, its first prompt also gets a short note: what that session was asked, its
 uncommitted changes and its last words (`snout memory leftoff off` turns it off). The agent then has `snout_memory_search`, `snout_memory_fetch` and
 `snout_memory_propose`, plus a short skill that says when to search and when to skip. The Claude
-Code plugin adds them, and `snout init codex` adds them for Codex. A search returns up to five
-current records, approved lessons first, each with where it came from, and the agent uses what
-helps.
+Code plugin adds them, and the Codex plugin or `snout init codex` adds them for Codex. A search
+returns up to five current records, approved lessons first, each with where it came from, and the
+agent uses what helps.
 
 Apart from that note, nothing from memory is added to a prompt on its own. `snout memory notes on`
 does that, and it stays off by default because choosing a note for a prompt that didn't ask for one
 wasn't reliable enough. What has been measured, and what hasn't, is in [memory](docs/memory.md#what-has-been-measured).
+
+**The facts survive a compaction.** When Claude Code or Codex compacts a long session, its summary
+keeps the gist and drops details. Snout then gives the agent the facts it recorded, taken from the
+session itself rather than summarized: the task as first asked, the latest request, your
+instructions as you typed them, the test command and how it last ended, files changed, open to-dos,
+an unresolved error and tools that were missing. That is about 500 tokens, once per compaction
+(`snout compact note off` turns it off). `snout compact 300k` makes this project's sessions compact
+at about 300k tokens instead of near the limit (about 967K on 1M-context models); it is off by default, and `snout compact off`
+puts back what you had.
+
+**Trimming is a safety net.** Snout can keep lockfiles, generated code, long logs, bulky MCP results
+and repeat reads out of the agent's context. It starts in observe mode, which records what it would
+trim and trims nothing; `snout mode enforce` (or `/snout:mode enforce` in Claude Code) turns it on.
+It saves the most where an agent's path crosses that kind of output: on our 14-task benchmark,
+built with such files, Snout 0.3.3 cut Claude Code's cost per solved task by 25.0%
+([details](docs/archive/0.3.3/claims.md); not rerun since). Everyday fix work on real projects
+rarely has it, so expect little from trimming there. A short tip also comes when a prompt doesn't
+say which file or what should happen (`snout coach off` stops it).
 
 Add `.snout/` to your `.gitignore`. It holds this project's session records, including the start of
 your requests ([what is stored](docs/privacy.md)).
@@ -84,14 +103,17 @@ VS Code show Snout as colored text. If your organization turns mods off, both th
 ## Examples
 
 ```bash
-npx usesnout scan       # what in this repo would crowd an agent's context (no install)
-snout report            # what each session read, kept out and spent
-snout audit             # MCP servers: which are used and what their results cost
-snout audit context     # instructions, skills and docs loaded every session but never used
-snout import            # past commits and sessions into memory (PRs and CI runs with gh)
-snout memory            # session records, and whether agents searched them
-snout explain <file>    # why a file was trimmed; `snout allow <file>` keeps it whole
-snout dashboard         # the same numbers, live in your browser
+npx usesnout scan              # what in this repo would crowd an agent's context (no install)
+snout report                   # what each session read, kept out and spent
+snout spend                    # API-equivalent spend by model and project
+snout audit                    # MCP servers: which are used and what their results cost
+snout audit context            # instructions, skills and docs loaded every session but never used
+snout import                   # past commits and sessions into memory (PRs and CI runs with gh)
+snout memory                   # session records, and whether agents searched them
+snout symbols "<query>"        # exact SQLite symbol & code-block search (path:start-end)
+snout handoff export|load|list # portable cross-model handoffs with live SHA-256 drift checks
+snout economics <trials.jsonl> # CPST/TPST economic comparison across benchmark arms
+snout explain <file>           # why a file was trimmed; `snout allow <file>` keeps it whole
 ```
 
 Your own code, config and instruction files always come through in full. If Snout is unsure or
@@ -102,7 +124,8 @@ hits an error, the read goes through unchanged.
 ```bash
 snout mode observe
 claude plugin uninstall snout@snout-context   # Claude Code
-snout init codex --remove                     # Codex, Cursor, Gemini CLI
+codex plugin remove snout@snout-context       # the Codex plugin
+snout init codex --remove                     # Codex per project, Cursor, Gemini CLI
 npm uninstall -g usesnout
 ```
 

@@ -13,6 +13,11 @@ const PORT = String(47000 + Math.floor(Math.random() * 900));
 const env = { ...process.env, SNOUT_PORT: PORT, SNOUT_CONFIG_DIR: mkdtempSync(join(tmpdir(), "snout-serve-cfg-")) };
 process.env.SNOUT_CONFIG_DIR = env.SNOUT_CONFIG_DIR; // installGate in this process writes the starter here, not in the real config dir
 const base = `http://127.0.0.1:${PORT}/snout/v1`;
+function stopServe() {
+  let token = "";
+  try { token = readFileSync(join(env.SNOUT_CONFIG_DIR, `serve-${PORT}.token`), "utf8").trim(); } catch {}
+  return fetch(`${base}/shutdown`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-snout-token": token } : {}) } }).catch(() => {});
+}
 
 function project() {
   const dir = mkdtempSync(join(tmpdir(), "snout-serve-"));
@@ -47,10 +52,14 @@ test("serve answers a gate call like the hook process, refuses foreign hosts and
 
     const plain = await fetch(`${base}/pre-tool`, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify(read(dir, "h2")) });
     assert.equal(plain.status, 404, "a body a web page could send without a preflight is refused");
+    const csrfShutdown = await fetch(`${base}/shutdown`, { method: "POST" });
+    assert.equal(csrfShutdown.status, 404, "non-JSON shutdown is refused (CSRF protection)");
+    const unauthShutdown = await fetch(`${base}/shutdown`, { method: "POST", headers: { "content-type": "application/json" } });
+    assert.equal(unauthShutdown.status, 403, "shutdown without token is refused");
     const health = await (await fetch(`${base}/health`)).json();
     assert.ok(health.version);
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -65,7 +74,7 @@ test("a foreign Host header is refused (DNS rebinding)", async () => {
     });
     assert.equal(status, 403);
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -90,7 +99,7 @@ test("without filters the server leaves other commands alone and still gates a w
     const out = await bash("squeeze", "node --test", { tool_response: { stdout: tap, stderr: "" } });
     assert.ok(out.hookSpecificOutput?.updatedToolOutput?.stdout.length < tap.length / 2, "a passing test run is still trimmed");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -124,7 +133,7 @@ test("a prompt brings back a fast-gate server that has gone, so gated calls don'
   run("fast", "on");
   await ensureUp();
   try {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
     let down = false;
     for (let i = 0; i < 50 && !down; i++) {
       try { await fetch(`${base}/health`); await new Promise((r) => setTimeout(r, 100)); } catch { down = true; }
@@ -137,7 +146,7 @@ test("a prompt brings back a fast-gate server that has gone, so gated calls don'
     }
     assert.ok(up, "the prompt hook started the server again");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -157,12 +166,12 @@ test("any tool call brings back a server that has gone mid-turn, without waiting
   run("fast", "on");
   await ensureUp();
   try {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
     assert.ok(await waitHealth(false), "the server stopped");
     spawnSync(process.execPath, [CLI, "post-tool"], { cwd: dir, input: JSON.stringify({ session_id: "s", cwd: dir, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "t1", tool_input: { command: "ls" }, tool_response: { stdout: "" } }), encoding: "utf8", env: { ...env, CLAUDE_PROJECT_DIR: dir } });
     assert.ok(await waitHealth(true), "the post-tool hook started the server again");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -172,7 +181,7 @@ test("the server outlives its idle time while a project's fast gate points at it
   const run = (...a) => spawnSync(process.execPath, [CLI, ...a], { cwd: dir, encoding: "utf8", env: idleEnv });
   run("mode", "enforce");
   run("fast", "on");
-  await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+  await stopServe();
   await waitHealth(false);
   run("serve", "--ensure");
   try {
@@ -183,7 +192,7 @@ test("the server outlives its idle time while a project's fast gate points at it
     await new Promise((r) => setTimeout(r, 1000)); // quiet: a health check counts as a call
     assert.ok(!(await fetch(`${base}/health`).then((r) => r.ok, () => false)), "exits once no served project has the fast gate");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -209,7 +218,7 @@ test("the fast gate carries its own starter, so the server comes up even when th
   assert.equal(refreshGate(dir, CLI), false, "nothing to do the second time");
 
   // The starter's command, run as Claude Code would run it, brings the server up.
-  await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+  await stopServe();
   assert.ok(await waitHealth(false), "down");
   const [, starter, bin] = starterEntries(CLI)[0].hooks[0].command.match(/^node "(.+)" "(.+)" serve --ensure$/);
   assert.ok(existsSync(starter), "the starter script is written with the gate");
@@ -217,7 +226,7 @@ test("the fast gate carries its own starter, so the server comes up even when th
   try {
     assert.ok(await waitHealth(true), "the starter brought it up");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -232,13 +241,13 @@ test("the starter follows a plugin update: a gate naming an old plugin folder st
   writeFileSync(join(claudeDir, "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { "snout@snout-context": [{ scope: "local", installPath: join(CLI, "..", "..") }] } }));
   installGate(dir, oldBin, true);
   const [, starter, bin] = JSON.parse(readFileSync(join(dir, ".claude/settings.local.json"), "utf8")).hooks.SessionStart[0].hooks[0].command.match(/^node "(.+)" "(.+)" serve --ensure$/);
-  await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+  await stopServe();
   assert.ok(await waitHealth(false), "down");
   spawnSync(process.execPath, [starter, bin, "serve", "--ensure"], { cwd: dir, env: { ...env, CLAUDE_PROJECT_DIR: dir, CLAUDE_CONFIG_DIR: claudeDir } });
   try {
     assert.ok(await waitHealth(true), "started from the bundle Claude Code has installed now");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
   }
 });
 
@@ -251,7 +260,7 @@ test("a server left running older code of the same version is replaced by the ne
   const past = new Date(statSync(CLI).mtimeMs - 3_600_000);
   utimesSync(old, past, past);
   const health = async () => { try { return await (await fetch(`${base}/health`)).json(); } catch { return null; } };
-  await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+  await stopServe();
   await new Promise((r) => setTimeout(r, 300));
   const child = spawn(process.execPath, [old, "serve"], { env, detached: true, stdio: "ignore" });
   child.unref();
@@ -264,6 +273,28 @@ test("a server left running older code of the same version is replaced by the ne
     for (let i = 0; i < 100; i++) { h = await health(); if (h?.build?.endsWith(`+${Math.floor(statSync(CLI).mtimeMs)}`)) break; await new Promise((r) => setTimeout(r, 100)); }
     assert.equal(h.build, `${h.version}+${Math.floor(statSync(CLI).mtimeMs)}`, "the newer bundle took over");
   } finally {
-    await fetch(`${base}/shutdown`, { method: "POST" }).catch(() => {});
+    await stopServe();
+  }
+});
+
+test("embedTexts chunks >256 texts across /snout/v1/embed batches instead of hitting HTTP 400", async () => {
+  const port = String(47000 + Math.floor(Math.random() * 900));
+  const cfg = mkdtempSync(join(tmpdir(), "snout-embed-batch-"));
+  const eEnv = { ...process.env, SNOUT_PORT: port, SNOUT_CONFIG_DIR: cfg, SNOUT_EMBED_FAKE: "1" };
+  spawnSync(process.execPath, [CLI, "serve", "--ensure"], { env: eEnv, timeout: 10000 });
+  const eBase = `http://127.0.0.1:${port}/snout/v1`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`${eBase}/health`)).ok) break; } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  try {
+    const script = `import { embedTexts } from ${JSON.stringify(new URL("../dist/lib.mjs", import.meta.url).href)}; const xs = Array.from({ length: 260 }, (_, i) => "record " + i); const got = await embedTexts(xs, false); console.log(JSON.stringify({ len: got?.length ?? -1 }));`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: eEnv, encoding: "utf8", timeout: 15000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim()).len, 260, "260 texts must batch cleanly over /snout/v1/embed");
+  } finally {
+    let token = "";
+    try { token = readFileSync(join(cfg, `serve-${port}.token`), "utf8").trim(); } catch {}
+    await fetch(`${eBase}/shutdown`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-snout-token": token } : {}) } }).catch(() => {});
   }
 });

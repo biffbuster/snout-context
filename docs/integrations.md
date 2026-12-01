@@ -31,6 +31,25 @@ snout init gemini        # writes .gemini/settings.json
 
 ## Codex CLI
 
+As a plugin, for every project:
+
+```bash
+codex plugin marketplace add biffbuster/snout-context
+codex plugin add snout@snout-context
+```
+
+The plugin runs the same five hooks as `snout init codex` from its own copy of Snout, gives Codex the
+memory skill, and starts Snout's MCP server with `npx usesnout@<plugin version>`, so the first
+session needs Node and a network connection. (Codex fills in the plugin's folder in hook commands
+but not in a plugin's MCP server command, so the server can't run from the plugin's copy.) Codex
+skips the plugin's hooks until you approve them with `/hooks`. In a project that also has
+`snout init codex`, the plugin's hooks do nothing and the project's run, and Codex starts the
+project's MCP server in place of the plugin's, so Snout runs once either way. The plugin doesn't add
+the `snout` command; use `npx usesnout` or install it with npm. Plugins with hooks can't be listed
+in OpenAI's public plugin directory, so it installs from this repository.
+
+Or per project:
+
 ```bash
 cd your-project
 snout init codex         # writes .codex/hooks.json
@@ -98,6 +117,4 @@ already received comes back as a pointer to it. Savings are tracked per server:
 snout audit             # each server: calls, tokens that reached context, tokens saved;
                         # plus servers that are configured but never used
 ```
-
-The dashboard (`snout dashboard`) shows the same per-server table.
 

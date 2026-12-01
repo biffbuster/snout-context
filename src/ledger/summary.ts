@@ -1,11 +1,9 @@
 /**
- * What the dashboard shows, computed from ledger rows. Pure, so the numbers on the page are
- * the numbers a test can pin; the server only decides when to recompute.
- *
+ * Ledger summary and daily aggregates computed from decision rows.
  * Every token figure is an estimate derived from byte length, like the report's.
  */
 import type { DecisionRow } from "../types.js";
-import { agentLabel, harnessOf, percentile, redundancyOf } from "../ledger/report.js";
+import { agentLabel, harnessOf, percentile, redundancyOf } from "./report.js";
 
 export interface Slice {
   key: string;
@@ -29,7 +27,6 @@ export interface FeedRow {
   reason: string;
 }
 
-/** One row of the with/without chart, with what the detail card needs. */
 export interface FileDetail extends Slice {
   label: string;
   /** The last reason the gate gave for this file, or "" when it was always read in full. */
@@ -66,16 +63,13 @@ export interface DashboardSummary {
   byMcpServer: Slice[];
   topHeld: Slice[];
   topRead: Slice[];
-  /** The chart: files the gate held back most, then the largest full reads, up to CHART_FILES. */
   files: FileDetail[];
-  /** Every file read, with its label and last read, for the repo map (largest first, capped). */
   readFiles: (Slice & { label: string; last: string })[];
   mode?: string;
   sessions: (Slice & { first: string; last: string; clients: string[] })[];
-  /** Cumulative inContext and heldBack over time, at most TIMELINE_POINTS points. */
   timeline: { ts: string; inContext: number; heldBack: number }[];
   recent: FeedRow[];
-  /** Today (UTC, the same day boundary as spend), for the live band. */
+  /** Today (UTC, the same day boundary as spend). */
   today: { day: string; reads: number; inContext: number; heldBack: number };
   /** The last DAILY_DAYS days, oldest first, every day present (zeros included). */
   daily: { day: string; reads: number; inContext: number; heldBack: number }[];
@@ -92,7 +86,6 @@ const isFlagged = (r: DecisionRow): boolean => r.value <= 1 && r.rule !== "uncla
 const clientOf = (r: DecisionRow): string => r.client ?? "claude";
 const agentOf = (r: DecisionRow): string => agentLabel({ agentId: r.agentId, agentType: r.agentType });
 
-/** Rows whose rule names a label the user knows; the rest group under what the rule is. */
 const RULE_LABEL: Record<string, string> = { "binary-content": "binary", unclassified: "source" };
 const labelOfRule = (rule: string): string => RULE_LABEL[rule] ?? rule;
 
@@ -251,7 +244,6 @@ export function summarizeLedger(rows: DecisionRow[], now = new Date()): Dashboar
   };
 }
 
-/** Evenly spaced points, always keeping the last so the chart ends at the current total. */
 function thin<T>(xs: T[], max: number): T[] {
   if (xs.length <= max) return xs;
   const step = xs.length / max;
@@ -275,10 +267,7 @@ export interface DayRow {
   couldHoldBack: number;
 }
 
-/**
- * Per-day totals, with the dashboard's accounting. Totals rather than events, so a re-sync
- * replaces a day instead of adding to it, and nothing about a file but its label leaves.
- */
+/** Per-day totals aggregated by day, client, model, and rule/MCP label. */
 export function dailyAggregates(rows: DecisionRow[], sinceDay = ""): DayRow[] {
   const h = harnessOf(rows);
   const overridden = new Set(h.overridden);
@@ -302,7 +291,6 @@ export function dailyAggregates(rows: DecisionRow[], sinceDay = ""): DayRow[] {
     if (r.observedOnly && isFlagged(r)) d.couldHoldBack += r.tokensAvoidedEst || 0;
     m.set(key, d);
   }
-  // Untrimmed MCP results are measured, not gated; they still count toward their server.
   for (const r of h.toolOutput) {
     const server = mcpServerOf(r.tool);
     const day = r.ts.slice(0, 10);
@@ -319,5 +307,4 @@ export function dailyAggregates(rows: DecisionRow[], sinceDay = ""): DayRow[] {
   return [...m.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
 }
 
-/** The label an MCP server's rows sync under: "mcp-" plus a slug the cloud accepts (≤32 chars). */
 export const mcpLabel = (server: string) => `mcp-${server.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "server"}`;

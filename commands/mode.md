@@ -7,5 +7,4 @@ argument-hint: "[observe|enforce]"
 
 Snout installs or removes its blocking hook itself (in `.claude/settings.local.json`), so there
 is nothing to edit. Tell the user what the output says, in one or two sentences: new sessions
-pick up the change, a running one after `/reload-plugins`. The same switch is on the live
-dashboard.
+pick up the change, a running one after `/reload-plugins`.

@@ -26,7 +26,9 @@ const RAN = /\b\d+ (passed|failed|errors?|skipped)\b|\bRan \d+ tests?\b|tests fi
 const COUNTED = /\b\d+ (?:passed|failed|errors?|skipped)\b|\bRan \d+ tests?\b|\bTests?:\s+\d+|^[#ℹ]?\s*pass\s+\d+\s*$/;
 const GO_FAIL =/^(?:--- FAIL:|FAIL\b)/m;
 /** First words that only mention a runner (`grep pytest`, `pip install pytest`), never run one. */
-const NOT_RUNNER = new Set(["cat", "grep", "rg", "sed", "awk", "head", "tail", "echo", "printf", "ls", "find", "pip", "pip3", "conda", "apt", "apt-get", "brew", "which", "type", "man"]);
+const NOT_RUNNER = new Set(["cat", "grep", "rg", "sed", "awk", "head", "tail", "echo", "printf", "ls", "find", "pip", "pip3", "conda", "apt", "apt-get", "brew", "which", "type", "man",
+  // PowerShell's own, as Claude Code's PowerShell tool runs them (matched lowercased).
+  "get-content", "gc", "select-string", "sls", "get-childitem", "gci", "dir", "write-output", "write-host", "get-command", "gcm", "format-list", "out-string"]);
 
 /**
  * The test-runner part of a shell command, or undefined when none runs one. The runner must appear
@@ -61,7 +63,7 @@ export function testCommand(command: string, projectDir: string): string | undef
     if (words[0] === "cd") { cd = s.text.slice(2).trim().replace(/^['"]|['"]$/g, ""); continue; }
     // Leading env assignments and `timeout N` wrap the runner; they don't make it a different one.
     while (words.length && (/^\w+=/.test(words[0]!) || words[0] === "timeout" || /^\d+[smh]?$/.test(words[0]!))) words.shift();
-    if (!words.length || NOT_RUNNER.has(words[0]!) || !TEST.test(s.bare)) continue;
+    if (!words.length || NOT_RUNNER.has(words[0]!.toLowerCase()) || !TEST.test(s.bare)) continue;
     let run = s.text.replace(/\s*2>&1\s*$/, "").split(`${projectDir}/`).join("");
     if (cd) {
       // Git Bash on Windows names the drive as a folder: /c/Users/... is C:/Users/...
@@ -290,7 +292,8 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       }
       if (b.type !== "tool_result") continue;
       const use = uses.get(b.tool_use_id);
-      if (use?.name !== "Bash") continue;
+      // Claude Code on Windows runs commands through its PowerShell tool as well as Bash.
+      if (use?.name !== "Bash" && use?.name !== "PowerShell") continue;
       const command = String(use.input?.command ?? "");
       const out = resultText(b.content);
       // Only test runs: a wait loop or a one-off probe that ran long says nothing about how to test here.
@@ -323,7 +326,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       }
       // A file printed or searched may contain error text; only a command that ran can fail.
       // `cd dir && grep ...` prints as plainly as `grep ...`.
-      const prints = NOT_RUNNER.has(command.trim().replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").split(/\s+/)[0] ?? "");
+      const prints = NOT_RUNNER.has((command.trim().replace(/^(?:cd\s+\S+\s*&&\s*)+/, "").split(/\s+/)[0] ?? "").toLowerCase());
       const err = missing || prints ? undefined : errorLine(out);
       const cmd = oneLine(command, 160);
       if (err && !(runner && PASSED(verdict))) facts.error = { line: oneLine(err, 200), command: cmd };
@@ -351,9 +354,45 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
   return facts;
 }
 
+/** The initial session_meta/turn_context cwd line and first user request from a long Codex rollout. */
+function codexHead(file: string, headBytes = HEAD_BYTES): { metaLine?: string; first?: string } {
+  const fd = openSync(file, "r");
+  const buf = Buffer.alloc(Math.min(headBytes, statSync(file).size));
+  try { readSync(fd, buf, 0, buf.length, 0); } finally { closeSync(fd); }
+  const lines = buf.toString("utf8").split(/\n/);
+  let metaLine: string | undefined;
+  for (const line of lines) {
+    if (!line) continue;
+    let row: any;
+    try { row = JSON.parse(line); } catch { continue; }
+    if ((row.type === "session_meta" || row.type === "turn_context") && typeof row.payload?.cwd === "string") {
+      metaLine = line;
+      break;
+    }
+  }
+  let first: string | undefined;
+  for (const claudeLine of codexRows(lines)) {
+    let o: any;
+    try { o = JSON.parse(claudeLine); } catch { continue; }
+    const text = userText(o);
+    const request = text === undefined ? undefined : requestText(text.replace(/<issue>[\s\S]*?(<\/issue>|$)/g, " "));
+    if (request) { first = request; break; }
+  }
+  return { ...(metaLine ? { metaLine } : {}), ...(first ? { first } : {}) };
+}
+
 /** Codex facts, by the same rules: its session file read as Claude rows (compact/codex.ts). */
-export function codexSessionFacts(transcriptPath: string, projectDir: string): SessionFacts {
-  return factsFromClaudeRows(codexRows(tail(transcriptPath).split(/\n/)), projectDir);
+export function codexSessionFacts(transcriptPath: string, projectDir: string, tailBytes = TAIL_BYTES): SessionFacts {
+  const size = statSync(transcriptPath).size;
+  const head = size > tailBytes ? codexHead(transcriptPath, Math.min(HEAD_BYTES, tailBytes)) : {};
+  const start = Math.max(0, size - tailBytes);
+  const buf = Buffer.alloc(size - start);
+  const fd = openSync(transcriptPath, "r");
+  try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+  const raw = buf.toString("utf8");
+  const tailText = start ? raw.slice(raw.indexOf("\n") + 1) : raw;
+  const lines = head.metaLine ? [head.metaLine, ...tailText.split(/\n/)] : tailText.split(/\n/);
+  return factsFromClaudeRows(codexRows(lines), projectDir, head.first);
 }
 
 /** mini-swe-agent facts, by the same rules: its trajectory's messages read as Claude rows (compact/miniswe.ts). */

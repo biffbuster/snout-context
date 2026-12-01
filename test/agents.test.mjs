@@ -239,6 +239,49 @@ test("unknown agent: prints usage and exits 0", () => {
   assert.match(run(["hook", "nope", "x"], {}), /unknown agent/);
 });
 
+// ---------- Codex plugin ----------
+
+const repoFile = (rel) => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf8");
+
+test("codex plugin: same hooks as snout init codex, same version as the package, memory skill only", () => {
+  const { version } = json(repoFile("package.json"));
+  const manifest = json(repoFile(".codex-plugin/plugin.json"));
+  assert.equal(manifest.version, version);
+  assert.equal(json(repoFile(".claude-plugin/plugin.json")).version, version);
+  // Codex expands ${PLUGIN_ROOT} in hook commands but not in a plugin's MCP args, so the server comes from npm, pinned to this release.
+  assert.deepEqual(json(repoFile("codex/mcp.json")).mcpServers.snout, { command: "npx", args: ["-y", `usesnout@${version}`, "mcp", "--tools", "snout_memory_search,snout_memory_fetch,snout_memory_propose"] });
+  // Only the memory skill; the Claude slash commands would otherwise come in as skills.
+  assert.equal(manifest.skills, "./skills/memory/");
+  assert.deepEqual(manifest.commands, []);
+  assert.ok(manifest.interface.shortDescription.length <= 30 && manifest.interface.displayName.length <= 30);
+  for (const p of [manifest.interface.logo, manifest.interface.composerIcon, manifest.hooks, manifest.mcpServers]) assert.ok(existsSync(fileURLToPath(new URL(`../${p}`, import.meta.url))), p);
+
+  const root = project();
+  run(["init", "codex"], undefined, root);
+  const shape = (cfg, prefix) => Object.entries(cfg.hooks).map(([e, groups]) => [e, groups.map((g) => [g.matcher, g.hooks.map((h) => h.command.replace(prefix, "SNOUT"))])]);
+  const own = json(readFileSync(join(root, ".codex", "hooks.json"), "utf8"));
+  const plugin = json(repoFile("codex/hooks.json"));
+  assert.deepEqual(shape(plugin, /^node "\$\{PLUGIN_ROOT\}\/dist\/snout\.mjs"/), shape(own, /^node ".*?"/).map(([e, groups]) => [e, groups.map(([m, cmds]) => [m, cmds.map((c) => `${c} --plugin`)])]));
+});
+
+test("codex plugin: its hooks stand down where snout init codex set Snout up, and run everywhere else", () => {
+  const start = (cwd, flag = ["--plugin"]) => run(["hook", "codex", "SessionStart", ...flag], { session_id: "s1", cwd, hook_event_name: "SessionStart", source: "startup" }, cwd);
+  const root = project("observe");
+  assert.match(start(root), /Snout is on/);
+
+  run(["init", "codex"], undefined, root);
+  const below = join(root, "src");
+  assert.equal(start(root), "");
+  assert.equal(start(below), "", "Codex loads a parent folder's hooks too");
+  assert.match(start(root, []), /Snout is on/, "the project's own copy still runs");
+
+  // A copy of the plugin's own hooks in the project is not the project's setup.
+  const other = project("observe");
+  mkdirSync(join(other, ".codex"));
+  writeFileSync(join(other, ".codex", "hooks.json"), repoFile("codex/hooks.json"));
+  assert.match(start(other), /Snout is on/);
+});
+
 // ---------- init ----------
 
 test("init writes each agent's config, is safe to re-run, and keeps other hooks", () => {

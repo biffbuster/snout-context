@@ -1,7 +1,7 @@
 {
   "name": "usesnout",
   "version": "0.3.7",
-  "description": "Better context for coding agents, carried across sessions: keeps bulky reads and output out of Claude Code's and Codex's context, keeps a local, searchable record of past work, and shows what each session spent.",
+  "description": "Better context for coding agents, carried across sessions: a local record of each session that the next one picks up, in Claude Code or Codex, the exact facts put back after a compaction, and what each session spent.",
   "license": "MIT",
   "type": "module",
   "private": false,
@@ -33,12 +33,13 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p src/dashboard/app",
+    "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "bench": "node test/bench.mjs",
     "check:claims": "node scripts/check-claims.mjs",
     "eval": "node eval/run.mjs",
     "eval:json": "node eval/run.mjs --json",
+    "eval:ablation": "node eval/ablation.mjs",
     "verify": "npm run typecheck && npm run build && npm run check:bench && npm run check:claims && npm test && npm run eval && npm run bench",
     "check:bench": "node scripts/check-bench.mjs",
     "doctor": "node dist/snout.mjs doctor",
@@ -61,6 +62,8 @@
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
     ".claude-plugin/icon.png",
+    ".codex-plugin/plugin.json",
+    "codex",
     "README.md",
     "LICENSE"
   ],

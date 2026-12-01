@@ -61,6 +61,17 @@ export interface Config {
    */
   memoryLeftOff?: boolean;
   /**
+   * Right after a compaction, in either mode, the same session's exact facts (memory/memory.ts
+   * afterCompaction): what was asked, the user's instructions as typed, the test command and its last
+   * result, files changed, open to-dos, an unresolved error. On unless false (`snout compact note off`).
+   */
+  memoryCompact?: boolean;
+  /**
+   * The compaction point `snout compact` wrote into the agents' project settings (gate/compact.ts), in
+   * tokens. Kept so Snout replaces and removes only its own value. Unset: the agents' defaults.
+   */
+  compactAt?: number;
+  /**
    * Opt-in experiment (2026-11-10): after the agent first reads a source file in a session, the few
    * commits that last changed it, from this checkout's history (memory/file-history.ts). Off unless true.
    */
@@ -244,6 +255,7 @@ export function loadConfig(paths: Paths): Config {
   if (process.env.SNOUT_MEMORY_HINT === "1" || process.env.SNOUT_MEMORY_HINT === "0") cfg.memoryHint = process.env.SNOUT_MEMORY_HINT === "1";
   if (process.env.SNOUT_MEMORY_RECENT === "1" || process.env.SNOUT_MEMORY_RECENT === "0") cfg.memoryRecent = process.env.SNOUT_MEMORY_RECENT === "1";
   if (process.env.SNOUT_MEMORY_LEFTOFF === "1" || process.env.SNOUT_MEMORY_LEFTOFF === "0") cfg.memoryLeftOff = process.env.SNOUT_MEMORY_LEFTOFF === "1";
+  if (process.env.SNOUT_MEMORY_COMPACT === "1" || process.env.SNOUT_MEMORY_COMPACT === "0") cfg.memoryCompact = process.env.SNOUT_MEMORY_COMPACT === "1";
   if (process.env.SNOUT_MEMORY_FILE_HISTORY === "1" || process.env.SNOUT_MEMORY_FILE_HISTORY === "0") cfg.memoryFileHistory = process.env.SNOUT_MEMORY_FILE_HISTORY === "1";
 
   return cfg;

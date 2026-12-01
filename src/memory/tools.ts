@@ -93,7 +93,7 @@ function searchCards(ctx: MemoryContext, query: string, q: Query, claims: StaleC
   const some = claims.some((k) => !plain(k.text)) ? null : candidates(cardIndex(ctx.snoutDir), cardsDir(ctx.snoutDir), CARD_KIND, {
     forms: [...q.words, ...claims.flatMap((k) => terms(k.text))].flatMap(variants),
     contains: q.idents,
-    paths: [...q.paths, ...files.map((f) => f.toLowerCase())],
+    paths: [...q.paths, ...files.map((f) => f.replace(/\\/g, "/").toLowerCase())],
     plainContains: claims.map((k) => plain(k.text)),
   });
   // The calling session's own record (written at the end of each of its turns) is not an earlier session.
@@ -178,7 +178,7 @@ interface Hit { id: string; note: boolean; score: number; at: string; line: stri
 /** Words a search skips: question and filler words only. "test", "run" and "error" are what agents search for. */
 // "didn", "isn": what is left of a contraction ("didn't") once the apostrophe splits it.
 const FILLER = new Set("the and for are but not you all any can how what when where which who why does did our its this that with from have into here there now was were been didn doesn isn wasn aren weren don won couldn shouldn wouldn haven hasn hadn".split(" "));
-const searchWords = (text: string) => [...new Set((text.toLowerCase().match(/[a-z][a-z0-9_]{2,}|\b[a-z]\d\b/g) ?? []).filter((w) => !FILLER.has(w)))];
+const searchWords = (text: string) => [...new Set((text.toLowerCase().match(/[a-z][a-z0-9_]{2,}|\b[a-z]\d\b|\b\d[a-z0-9_]{2,}\b/g) ?? []).filter((w) => !FILLER.has(w)))];
 
 /**
  * Whether a query names a tool, as a whole token or in another form of it: `sphinx-build` and

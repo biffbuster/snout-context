@@ -7,13 +7,15 @@ For contributors: how the repo is laid out, how accuracy is gated, and what Snou
 | Path | What's there |
 | --- | --- |
 | `src/gate/` | The classifier: rules, scores, trim-and-outline, Bash read detection |
-| `src/ledger/` | Local records (`.snout/*.jsonl`), token estimates, reports |
+| `src/ledger/` | Local records (`.snout/*.jsonl`), token estimates, reports, CPST/TPST economics |
 | `src/spend/` | Measured spend from Claude Code and Codex logs, list prices per model |
-| `src/dashboard/` | `snout dashboard`: local server and page |
+| `src/map/` | Repo map and incremental SQLite FTS5 inverted symbol-block index (`snout symbols`) |
+| `src/context/` | Unified EVOI context engine with silence gate and portable v2 handoffs (`snout handoff`) |
 | `src/agents/`, `src/mcp.ts` | Codex, Gemini and Cursor adapters; the MCP server |
 | `src/cli.ts` | Every hook event and command |
 | `.claude-plugin/`, `hooks/`, `commands/`, `skills/` | The Claude Code plugin |
-| `eval/` | Hand-labelled accuracy gate (runs in CI) |
+| `.codex-plugin/`, `codex/` | The Codex plugin |
+| `eval/` | Hand-labelled accuracy gate (`npm run eval`) and offline ablation suite (`npm run eval:ablation`) |
 | `bench/` | A/B benchmark on real agent sessions, and the 500-file labelling run |
 | `dist/` | The bundled CLI, committed so the plugin works on install |
 

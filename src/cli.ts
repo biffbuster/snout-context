@@ -12,7 +12,7 @@
  * We deliberately emit no `additionalContext` in Phase 0.
  */
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -36,19 +36,18 @@ import { debug, recordError } from "./util/log.js";
 import { safePath, safeText } from "./util/safe.js";
 import { writeAtomic } from "./util/atomic.js";
 import { AGENTS, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
-import { initAgent, removeAgent } from "./agents/init.js";
+import { codexHooksBesidePlugin, initAgent, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
 import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
-import { startDashboard, type DashboardActions } from "./dashboard/server.js";
-import { liveDashboard, registerDashboard } from "./dashboard/registry.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { codexSessionFacts, sessionFacts } from "./compact/memory.js";
 import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
+import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
-import { dailyAggregates, summarizeLedger } from "./dashboard/summary.js";
+import { dailyAggregates, summarizeLedger } from "./ledger/summary.js";
 import { scorePrompt, scoreWithJev } from "./coach/coach.js";
 import { kindOf, squeeze } from "./squeeze/squeeze.js";
 import { mcpBlocks, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
@@ -56,7 +55,7 @@ import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
 import { auditCi, renderCi } from "./audit/ci.js";
 import { docWindow, type DocWindow } from "./gate/longdoc.js";
-import { asksToContinue, captureSession, COMMITS, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
+import { afterCompaction, asksToContinue, captureSession, COMMITS, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
 import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
 import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, type ImportResult } from "./memory/history.js";
@@ -65,7 +64,7 @@ import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation
 import { lessonQuestion, parseLessons } from "./memory/lessons.js";
 import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "./memory/review.js";
 import { installMemorySkill, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
-import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims } from "./memory/facts.js";
+import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
@@ -74,7 +73,10 @@ import { forgetPref, judgeAndSave, prefCandidates, readPrefs } from "./memory/pr
 import { installModel, loadEmbedder, MODEL, modelDir, modelReady, removeModel } from "./memory/embed.js";
 import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
-import { forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
+import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
+import { listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
+import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
 const VERSION = "0.3.7";
 /** This bundle, by absolute path: what the gate hook runs. */
@@ -107,7 +109,6 @@ function main(): void {
     attach(paths);
     return startMcp(paths.projectDir, loadConfig(paths), VERSION, writeOut, only);
   }
-  if (command === "dashboard") return cmdDashboard(process.argv.slice(3));
   if (command === "serve") {
     if (process.argv.includes("--ensure")) {
       pending = true;
@@ -127,7 +128,8 @@ function main(): void {
     void cmdMemoryModel(process.argv[4]).catch((err) => say(`snout memory model: ${safeText((err as Error).message, 200)}`)).finally(() => process.exit(0));
     return;
   }
-  const input = readHookInput();
+  // Only hook invocations read JSON payloads from stdin; CLI commands must not block on open non-TTY pipes.
+  const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
   if (command === "init") return cmdInit(process.argv[3], input.cwd);
   const run = () => (command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>) : dispatch(command, input));
   // With meaning on (memory/semantic.ts), a prompt waits for its vectors first; the hook itself stays synchronous.
@@ -164,6 +166,9 @@ async function prepareMeaningFor(input: HookInput): Promise<void> {
  */
 function onAgentHook(agent: string | undefined, event: string, raw: Record<string, unknown>): void {
   if (!isAgent(agent)) return say(`snout hook: unknown agent "${safeText(agent ?? "", 20)}". Supported: ${AGENTS.join(", ")}.`);
+  // Codex runs a plugin's hooks and a project's side by side: where `snout init codex` set Snout
+  // up, the plugin's copy does nothing, so Snout sees each event once.
+  if (agent === "codex" && process.argv.includes(PLUGIN_FLAG) && codexHooksBesidePlugin(typeof raw.cwd === "string" ? raw.cwd : process.cwd())) return;
   const mapped = Object.keys(raw).length ? toInternal(agent, event, raw) : null;
   let out: Record<string, unknown> | null = null;
   if (mapped) {
@@ -196,7 +201,8 @@ function cmdStatus(paths: Paths, cfg: Config): void {
   let rate = 0;
   let spentToday = 0;
   try {
-    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat());
+    const cfgDir = configDir();
+    const spend = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", new Date(), cfgDir);
     rate = spend.inputRate;
     spentToday = spend.series.find((d) => d.day === s.today.day)?.costUsd ?? 0;
   } catch {
@@ -211,7 +217,7 @@ function cmdStatus(paths: Paths, cfg: Config): void {
   lines.push(`  Today     ~${fmtTokens(s.today.heldBack)} tokens kept out of context${usd(s.today.heldBack)} across ${s.today.reads} read(s)${spentToday ? ` · agents spent $${spentToday.toFixed(2)}` : ""}`);
   lines.push(`  All time  ~${fmtTokens(s.heldBack)} tokens kept out${usd(s.heldBack)} · ${s.gated} of ${s.reads} reads trimmed · ${Math.round(s.savedShare * 100)}% of what agents asked to read`);
   if (s.couldHoldBack > 0 && cfg.mode === "observe") lines.push(`  Waiting   ~${fmtTokens(s.couldHoldBack)} more tokens would have been kept out in enforce mode`);
-  lines.push("", `  Next: ${cfg.mode === "observe" ? "snout mode enforce   (start trimming)" : "snout dashboard      (watch it live)"}`);
+  lines.push("", `  Next: ${cfg.mode === "observe" ? "snout mode enforce   (start trimming)" : "snout spend          (check agent spend)"}`);
   say(lines.join("\n"));
 }
 
@@ -224,13 +230,14 @@ function cmdSpend(paths: Paths, args: string[]): void {
   const i = args.indexOf("--days");
   const days = i >= 0 ? Math.max(1, Number(args[i + 1]) || 30) : 30;
   const since = new Date(Date.now() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
-  const spend = readSpend(all ? null : paths.projectDir, all ? join(configDir(), "spend-cache.json") : join(paths.snoutDir, "spend-cache.json"), configDir());
-  const s = summarizeSpend([...spend.values()].flat(), since);
+  const cfgDir = configDir();
+  const spend = readSpend(all ? null : paths.projectDir, all ? join(cfgDir, "spend-cache.json") : join(paths.snoutDir, "spend-cache.json"), cfgDir);
+  const s = summarizeSpend([...spend.values()].flat(), since, new Date(), cfgDir);
   const daily = all ? [] : dailyAggregates(readDecisions(paths.ledger, 20_000), since);
   const held = daily.reduce((a, d) => a + d.heldBack, 0);
   // What the reads Snout saw would have put into context, each once (kept out or let in).
   const read = daily.reduce((a, d) => a + d.heldBack + d.inContext, 0);
-  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
+  const projects = [...spend.entries()].map(([dir, r]) => ({ dir, s: summarizeSpend(r, since, new Date(), cfgDir) })).filter((p) => p.s.requests > 0).sort((a, b) => b.s.costUsd - a.s.costUsd);
   if (args.includes("--json")) {
     return say(JSON.stringify({ days, pricesAsOf: PRICES_AS_OF, ...s, heldBack: held, projects: all ? projects.map((p) => ({ dir: p.dir, costUsd: p.s.costUsd, requests: p.s.requests, tokens: p.s.tokens })) : undefined }, null, 2));
   }
@@ -263,49 +270,6 @@ function cmdSpend(paths: Paths, args: string[]): void {
   say(lines.join("\n"));
 }
 
-/** Serves the live dashboard on 127.0.0.1 until interrupted. */
-function cmdDashboard(args: string[]): void {
-  let port = 4747;
-  let open = true;
-  let dir: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--port") port = Number(args[++i]);
-    else if (a === "--no-open") open = false;
-    else if (!a.startsWith("-")) dir = a;
-  }
-  if (!Number.isInteger(port) || port < 0 || port > 65535) return say("snout dashboard: --port takes a number from 0 to 65535.");
-  const paths = resolvePaths(dir);
-  const cfg = loadConfig(paths);
-  const running = liveDashboard(configDir(), paths.projectDir);
-  if (running && !args.includes("--port")) {
-    const url = `http://127.0.0.1:${running.port}/`;
-    say(`Snout dashboard for ${paths.projectDir} is already running: ${url}`);
-    if (open) openBrowser(url);
-    process.exit(0);
-  }
-  startDashboard(paths, {
-    port,
-    mode: cfg.mode,
-    version: VERSION,
-    actions: dashboardActions(paths),
-    onListen(url) {
-      registerDashboard(configDir(), paths.projectDir, { port: Number(new URL(url).port), pid: process.pid, startedAt: new Date().toISOString() });
-      say(`Snout dashboard for ${paths.projectDir}: ${url}\nUpdates live as agents read files. Ctrl-C to stop.`);
-      if (open) openBrowser(url);
-    },
-  });
-}
-
-function openBrowser(url: string): void {
-  const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  try {
-    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
-  } catch {
-    // No browser to open is fine: the URL is printed.
-  }
-}
-
 function cmdInit(agent: string | undefined, cwd?: string): void {
   if (process.argv.includes("--remove")) return cmdRemove(agent, cwd);
   if (agent === "claude" || agent === "claude-code") {
@@ -323,7 +287,7 @@ function cmdInit(agent: string | undefined, cwd?: string): void {
     if (agent === "codex") {
       const skill = installMemorySkill(paths.projectDir);
       if (skill) say(`Skill: wrote ${toRel(skill, paths.projectDir)}, which tells Codex when to search memory and when to skip it.`);
-      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks.");
+      say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks. If Snout's Codex plugin is installed too, its hooks stand down in this project, so Snout runs once.");
     }
     const mode = loadConfig(paths).mode;
     say(mode === "observe" ? "Mode: observe (records reads and trims nothing; memory still shows). `snout mode enforce` makes it trim; `snout report` shows what it saw." : `Mode: ${mode}. \`snout report\` shows what it saw.`);
@@ -404,6 +368,7 @@ function dispatch(command: string, input: HookInput): void {
     case "replay": return cmdReplay(paths, process.argv.slice(3));
     case "statusline": return cmdStatusline(paths, cfg);
     case "mode": return cmdMode(paths, cfg, process.argv[3]);
+    case "compact": return cmdCompact(paths, cfg, process.argv.slice(3));
     case "allow": return cmdAllow(paths, cfg, process.argv[3]);
     case "apply": return cmdApply(paths, cfg, process.argv.slice(3));
     case "explain": return cmdExplain(paths, cfg, process.argv.slice(3));
@@ -414,6 +379,9 @@ function dispatch(command: string, input: HookInput): void {
     case "coach": return cmdCoach(paths, cfg, process.argv.slice(3));
     case "output": return cmdOutput(paths, cfg, process.argv.slice(3));
     case "map": return cmdMap(paths, cfg, process.argv.slice(3));
+    case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
+    case "handoff": return cmdHandoff(paths, process.argv.slice(3));
+    case "economics": return cmdEconomics(process.argv.slice(3));
     case "memory": return cmdMemory(paths, cfg, process.argv.slice(3));
     case "recall": return cmdRecall(paths, process.argv.slice(3));
     case "import": return cmdImport(paths, cfg, process.argv.slice(3));
@@ -574,6 +542,8 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   state.session = session;
   if (typeof input.model === "string" && input.model) state.model = input.model.slice(0, 64);
   saveState(paths.state, state);
+  // Clear prior read windows on compaction startup too (e.g. Codex, which has no PreCompact hook).
+  if ((input.source ?? input.session_start_reason) === "compact") forgetReads(paths.snoutDir, state.session);
   if (!client) markPluginStarted(paths, session);
   if (cfg.mode !== "observe") warmMap(paths, cfg);
 
@@ -605,14 +575,38 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   startImport(paths, cfg);
   const nudge = importNudge(paths, cfg);
   const brief = startBrief(input, paths, cfg, session);
-  const withBrief = (out: Record<string, unknown>) => (brief ? { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: brief } } : out);
+  const restored = afterCompactNote(input, paths, cfg, session);
+  const context = [brief, restored].filter(Boolean).join("\n\n");
+  const withBrief = (out: Record<string, unknown>) => {
+    if (!context) return out;
+    const prev = (out.hookSpecificOutput as { additionalContext?: string } | undefined)?.additionalContext;
+    const merged = [prev, context].filter(Boolean).join("\n\n");
+    return { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: merged } };
+  };
   const s = summarizeLedger(readDecisions(paths.ledger, 5000));
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}\n${nudge}` : report })));
   const kept = s.today.heldBack ? ` · ~${fmtTokens(s.today.heldBack)} tokens kept out today` : "";
-  const dash = liveDashboard(configDir(), paths.projectDir);
-  const where = dash ? ` · dashboard http://127.0.0.1:${dash.port}/` : " · `snout dashboard` to watch it live";
-  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${where}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${nudge ? `\n${nudge}` : ""}` })));
+  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${restored ? " · facts from before the compaction given back" : ""}${nudge ? `\n${nudge}` : ""}` })));
+}
+
+/**
+ * Right after a compaction (SessionStart with source "compact", in Claude Code and Codex): the session's
+ * own facts from its transcript (memory/memory.ts afterCompaction), in either mode, on unless
+ * memoryCompact is false. Its record is brought up to date first, so the note's pointer opens it.
+ */
+function afterCompactNote(input: HookInput, paths: Paths, cfg: Config, session: string): string {
+  if ((input.source ?? input.session_start_reason) !== "compact" || cfg.memory === false || cfg.memoryCompact === false || !input.transcript_path || replayDir) return "";
+  try {
+    const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
+    const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts) ?? readCard(paths.snoutDir, session);
+    const text = afterCompaction(facts, { session: card ? session : undefined });
+    if (text) appendRow(join(paths.snoutDir, "recall.jsonl"), { ts: new Date().toISOString(), session, kind: "after-compact", tokensEst: estimateTokens(Buffer.byteLength(text), "x.md") });
+    return text;
+  } catch (err) {
+    recordError("afterCompact", err);
+    return "";
+  }
 }
 
 
@@ -886,7 +880,8 @@ function firstRunReport(paths: Paths, cfg: Config, s: ReturnType<typeof summariz
   if (cfg.mode !== "observe" || existsSync(flag) || s.reads < FIRST_RUN_MIN_READS || s.couldHoldBack <= 0) return null;
   let usd = "";
   try {
-    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat()).inputRate;
+    const cfgDir = configDir();
+    const rate = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), "", new Date(), cfgDir).inputRate;
     if (rate) usd = ` (~$${((s.couldHoldBack * rate) / 1e6).toFixed(2)} at your model mix, counted once)`;
   } catch {
     // no agent logs: tokens only
@@ -909,42 +904,6 @@ function setMode(paths: Paths, next: "observe" | "advise" | "enforce"): string {
   }
   installGate(paths.projectDir, BIN, loadConfig(paths).fastHooks !== false);
   return `${next === "enforce" ? "Enforce: Snout gates what enters context (trims bulky reads and results, sends long docs by section, skips repeats)" : "Advise: Snout asks before a read that would crowd context"}. New agent sessions pick it up; running ones after /reload-plugins.`;
-}
-
-/** What the dashboard's buttons do: the same code paths as the CLI commands. */
-function dashboardActions(paths: Paths): DashboardActions {
-  return {
-    mode: () => loadConfig(paths).mode,
-    setMode: (m) => {
-      if (m !== "observe" && m !== "advise" && m !== "enforce") throw new Error("unknown mode");
-      return setMode(paths, m);
-    },
-    allow: (p) => {
-      const target = p.trim();
-      if (!target || target.length > 300 || target.includes("\0") || target.split(/[\\/]/).includes("..")) throw new Error("not a project path");
-      const cfg = loadConfig(paths);
-      if (!cfg.alwaysAllow.includes(target)) setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
-      return `${target} will always be read in full.`;
-    },
-    unallow: (p) => {
-      const target = p.trim();
-      const cfg = loadConfig(paths);
-      if (!cfg.alwaysAllow.includes(target)) throw new Error("not on the always-read list");
-      setConfigKey(paths.config, "alwaysAllow", cfg.alwaysAllow.filter((x) => x !== target));
-      return `${target} is no longer always read in full.`;
-    },
-    // Only keys pages.ts EDITABLE lists reach here, with a value from its list.
-    set: (key, value) => {
-      setConfigKey(paths.config, key as keyof Config, value as never);
-      return `${key} set to ${String(value)}.`;
-    },
-    coach: () => loadConfig(paths).coach ?? "tip",
-    setCoach: (v) => {
-      if (v !== "off" && v !== "tip" && v !== "jev") throw new Error("unknown coach mode");
-      setConfigKey(paths.config, "coach", v);
-      return v === "off" ? "Prompt coach off." : "Prompt coach on.";
-    },
-  };
 }
 
 /** Full outputs Squeeze replaced, newest kept, so the agent (or you) can read one in full. */
@@ -1015,7 +974,7 @@ function onSqueeze(input: HookInput, paths: Paths, cfg: Config): void {
   const command = stringField(input.tool_input, "command") ?? "";
   const resp = input.tool_response as Record<string, unknown> | undefined;
   const kind = kindOf(command);
-  if (cfg.mode === "observe" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
+  if (cfg.mode !== "enforce" || !kind || !resp || typeof resp !== "object" || typeof resp.stdout !== "string" || resp.interrupted === true || resp.isImage === true) {
     emit({});
     return;
   }
@@ -1097,7 +1056,7 @@ function recordRepeatOutput(input: HookInput, paths: Paths, state: SessionState,
 /** Large MCP results, trimmed with the same guarantees as Squeeze: full copy saved, never errors. */
 function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number): void {
   const tool = safeText(input.tool_name ?? "mcp", 80);
-  if (cfg.mode === "observe") return emit({});
+  if (cfg.mode !== "enforce") return emit({});
   if (cfg.repeatReads !== false) {
     const text = JSON.stringify(input.tool_response ?? null);
     const state = loadState(paths.state, input.session_id ?? "unknown");
@@ -1105,7 +1064,13 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
     if (prior) {
       const note = `snout: identical to this tool's result at turn ${prior.turn}, which is earlier in this conversation and still accurate. Use that copy.`;
       recordRepeatOutput(input, paths, state, tool, mcpPath(tool), text.length, note.length, started, cfg);
-      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: typeof input.tool_response === "string" ? note : [{ type: "text", text: note }] } });
+      const resp = input.tool_response;
+      const updatedToolOutput = typeof resp === "string"
+        ? note
+        : resp && typeof resp === "object" && !Array.isArray(resp) && Array.isArray((resp as Record<string, unknown>).content)
+          ? { ...(resp as Record<string, unknown>), content: [{ type: "text", text: note }] }
+          : [{ type: "text", text: note }];
+      return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
     }
   }
   const hint = issueHint(input, paths, cfg);
@@ -1273,18 +1238,17 @@ async function cmdMemoryModel(v: string | undefined): Promise<void> {
   if (v === "install") {
     await installModel((line) => say(line));
     const paths = resolvePaths(process.cwd());
-    const cards = readCards(paths.snoutDir);
     const t0 = Date.now();
-    const embed = await loadEmbedder();
-    const got = await embed(cards.map(embedText));
-    if (cards.length) {
-      const cache = readVectors(paths.snoutDir, MODEL);
-      cards.forEach((c, i) => { cache.cards[c.id] = { k: embedKey(c), v: packVector(got[i]!) }; });
-      writeVectors(paths.snoutDir, cache);
-    }
+    const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
+    const user = userPrincipal(paths.projectDir);
+    const viewer = sessionViewer(paths.projectDir, stores.project);
+    const notes = recallable(stores, [viewer]).filter(verified).map((o) => o.text);
+    if (notes.length) await prepareMeaning(paths.snoutDir, "", notes, true);
+    const left = await prepareHistorySearch({ stores, viewer, user, snoutDir: paths.snoutDir, projectDir: paths.projectDir }, null, true);
     return say([
       `Memory model ready: ${MODEL} (q8), local, in ${modelDir()}.`,
-      cards.length ? `Embedded this repo's ${cards.length} card${cards.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No cards in this repo yet.",
+      notes.length ? `Embedded ${notes.length} note${notes.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No verified notes in this repo yet.",
+      left === 0 ? "History vectors are up to date." : `${left} history record${left === 1 ? "" : "s"} still pending embedding.`,
       "With memorySemantic on, a prompt no note fits by its words may get the one note closest in meaning. `snout serve` keeps the model loaded; without it a prompt falls back to words.",
     ].join("\n"));
   }
@@ -1760,8 +1724,22 @@ function cmdFast(paths: Paths, cfg: Config, v?: string): void {
 let SERVE_BUILD = VERSION;
 const SERVE_IDLE_MS = Number(process.env.SNOUT_SERVE_IDLE_MS) || 30 * 60_000; // the override is for tests
 const healthUrl = () => `http://127.0.0.1:${HOOK_PORT}/snout/v1/health`;
-/** The running `snout serve` writes its pid here, per user like its port. */
+/** The running `snout serve` writes its pid and shutdown token here, per user like its port. */
 const servePidFile = () => join(configDir(), `serve-${HOOK_PORT}.pid`);
+const serveTokenFile = () => join(configDir(), `serve-${HOOK_PORT}.token`);
+function readServeToken(): string {
+  try {
+    return readFileSync(serveTokenFile(), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+function sameToken(got: string, want: string): boolean {
+  if (!got || !want) return false;
+  const a = Buffer.from(got, "utf8");
+  const b = Buffer.from(want, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 
 /**
  * Brings `snout serve` back when the fast gate needs it and it is gone (the idle exit, a crash, a
@@ -1838,6 +1816,7 @@ async function ensureServer(): Promise<void> {
  */
 function startServer(): void {
   SERVE_BUILD = buildId();
+  const serveToken = randomBytes(24).toString("hex");
   const hosts = new Set([`127.0.0.1:${HOOK_PORT}`, `localhost:${HOOK_PORT}`]);
   // Projects whose hooks reached this server, starting with the one that started it. After 30
   // idle minutes it exits only if none of them still sends gated calls here: an idle exit under
@@ -1858,6 +1837,9 @@ function startServer(): void {
       return void res.end(JSON.stringify({ version: VERSION, build: SERVE_BUILD }));
     }
     if (req.method === "POST" && url === "/snout/v1/shutdown") {
+      if (!String(req.headers["content-type"] ?? "").includes("application/json")) return void res.writeHead(404).end();
+      const gotToken = String(req.headers["x-snout-token"] ?? "");
+      if (!sameToken(gotToken, serveToken)) return void res.writeHead(403).end();
       res.writeHead(200).end();
       return void setImmediate(() => process.exit(0));
     }
@@ -1885,6 +1867,7 @@ function startServer(): void {
         captured = null;
         client = undefined;
         duplicateCall = false;
+        powerShellRead = false;
         dispatch(event, input);
         if (captured) body = JSON.stringify(captured);
       } catch (err) {
@@ -1901,7 +1884,11 @@ function startServer(): void {
     // Something answers on the port: an older Snout steps aside; anything else keeps it.
     const v = await serverVersion();
     if (v && !isCurrent(v)) {
-      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, { method: "POST" }).catch(() => {});
+      const tok = readServeToken();
+      await fetch(`http://127.0.0.1:${HOOK_PORT}/snout/v1/shutdown`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...(tok ? { "x-snout-token": tok } : {}) },
+      }).catch(() => {});
       setTimeout(() => server.listen(HOOK_PORT, "127.0.0.1"), 200);
     } else process.exit(0);
   });
@@ -1909,6 +1896,7 @@ function startServer(): void {
     try {
       ensureDir(configDir());
       writeAtomic(servePidFile(), String(process.pid));
+      writeFileSync(serveTokenFile(), serveToken, { mode: 0o600 });
     } catch (err) {
       recordError("servePid", err);
     }
@@ -1957,6 +1945,100 @@ function cmdMap(paths: Paths, cfg: Config, args: string[]): void {
   if (!request) return say(`Repo map: ${n} files indexed in ${Date.now() - t0} ms (${cfg.repoMap ? "on" : "off"}). Usage: snout map on|off · snout map "<request>"`);
   const line = renderCandidates(candidates(map, request, MAP_CANDIDATES).map((c) => ({ ...c, path: safePath(c.path) })));
   say(line || "No file in the map is linked to names in that request.");
+}
+
+/** `snout symbols "<query>" [--limit N] [--json]`: exact syntax-aware symbol & code-block search. */
+function cmdSymbols(paths: Paths, cfg: Config, args: string[]): void {
+  const json = args.includes("--json");
+  const limIdx = args.indexOf("--limit");
+  const limit = limIdx >= 0 ? Math.max(1, Math.min(20, Number(args[limIdx + 1]) || 5)) : 5;
+  const query = args.filter((a, i) => a !== "--json" && a !== "--limit" && (limIdx < 0 || i !== limIdx + 1)).join(" ").trim();
+  if (!query) return say('Usage: snout symbols "<symbol or query>" [--limit 5] [--json]');
+  if (json) {
+    return say(JSON.stringify(searchSymbols(paths.projectDir, query, { limit, cfg }), null, 2));
+  }
+  say(renderCodeSearch(paths.projectDir, query, { limit, cfg }));
+}
+
+/** `snout handoff export|load|list`: portable v2 cross-model handoffs with live SHA-256 drift checks. */
+function cmdHandoff(paths: Paths, args: string[]): void {
+  const sub = args[0] ?? "load";
+  const rest = args.slice(1);
+  const json = rest.includes("--json");
+  const opt = (flag: string) => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] : undefined; };
+  const multi = (flag: string): string[] => {
+    const out: string[] = [];
+    for (let i = 0; i < rest.length - 1; i++) if (rest[i] === flag && rest[i + 1]) out.push(rest[i + 1]!);
+    return out;
+  };
+
+  if (sub === "list") {
+    const branch = opt("--branch");
+    const packets = listHandoffs(paths.snoutDir, { ...(branch ? { branch } : {}), limit: 20 });
+    if (json) return say(JSON.stringify(packets, null, 2));
+    if (!packets.length) return say("No v2 handoffs saved for this project yet. Write one with: snout handoff export --objective \"...\"");
+    const rows = packets.map((p) => `  ${p.id}  ${p.createdAt.slice(0, 16).replace("T", " ")}Z  ${(p.branch ?? "-").padEnd(16)} ${p.sourceHarness.padEnd(11)} ${safeText(p.objective, 70)}`);
+    return say([`${packets.length} handoff${packets.length === 1 ? "" : "s"} in ${toRel(join(paths.snoutDir, "handoffs"), paths.projectDir)}:`, ...rows].join("\n"));
+  }
+
+  if (sub === "load") {
+    const id = opt("--id");
+    const branch = opt("--branch");
+    try {
+      const loaded = loadLatestHandoff(paths.projectDir, paths.snoutDir, { ...(id ? { id } : {}), ...(branch ? { branch } : {}) });
+      if (!loaded) return say("No v2 handoff recorded for this project yet.");
+      if (json) return say(JSON.stringify(loaded, null, 2));
+      return say(renderHandoff(loaded.packet, loaded.drift));
+    } catch (err) {
+      say((err as Error).message);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  if (sub === "export" || sub === "write") {
+    const objective = opt("--objective") ?? rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--")).join(" ").trim();
+    if (!objective) {
+      return say('Usage: snout handoff export --objective "..." [--harness antigravity] [--model neon] [--files a.ts,b.ts] [--constraint "..."] [--open "..."] [--decision "..."] [--failed "..."] [--pointer "..."] [--json]');
+    }
+    const files = (opt("--files") ?? "").split(",").map((f) => f.trim()).filter(Boolean);
+    const testCmd = opt("--test-cmd");
+    const packet = writeHandoff(paths.projectDir, paths.snoutDir, {
+      objective,
+      sourceHarness: opt("--harness") ?? "cli",
+      ...(opt("--model") ? { sourceModel: opt("--model") } : {}),
+      ...(opt("--branch") ? { branch: opt("--branch") } : {}),
+      hardConstraints: multi("--constraint"),
+      changedFiles: files,
+      ...(testCmd ? { testStatus: { command: testCmd, result: opt("--test-result") ?? "", passed: opt("--test-passed") !== "false" } } : {}),
+      unresolvedErrors: multi("--error"),
+      openTasks: multi("--open"),
+      decisions: multi("--decision"),
+      triedAndFailed: multi("--failed"),
+      nextPointers: multi("--pointer"),
+    });
+    if (json) return say(JSON.stringify(packet, null, 2));
+    return say(`Saved handoff ${packet.id}${packet.branch ? ` (branch ${packet.branch})` : ""} · ${packet.changedFiles.length} hashed file ref${packet.changedFiles.length === 1 ? "" : "s"}.`);
+  }
+
+  say('Usage: snout handoff load [--id <id>] [--branch <branch>] [--json] · snout handoff list [--branch <branch>] · snout handoff export --objective "..."');
+}
+
+/** `snout economics <trials.jsonl> [--baseline native] [--json]`: full CPST/TPST ablation accounting. */
+function cmdEconomics(args: string[]): void {
+  const json = args.includes("--json");
+  const baseIdx = args.indexOf("--baseline");
+  const baseline = baseIdx >= 0 ? args[baseIdx + 1] : undefined;
+  const file = args.find((a, i) => !a.startsWith("--") && (baseIdx < 0 || i !== baseIdx + 1));
+  if (!file) return say("Usage: snout economics <trials.jsonl> [--baseline native] [--json]");
+  try {
+    const trials = readTrialLog(file);
+    const comp = compareArms(trials, { ...(baseline ? { baseline } : {}), configDir: configDir() });
+    say(json ? JSON.stringify(comp, null, 2) : renderEconomicsReport(comp));
+  } catch (err) {
+    say(`snout economics: ${safeText((err as Error).message, 200)}`);
+    process.exitCode = 1;
+  }
 }
 
 /** Coaching needs this many turns between tips, so a user iterating on a task is not nagged. */
@@ -2067,7 +2149,7 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
   const state = loadState(paths.state, input.session_id ?? "unknown");
 
   // The same window of an unchanged file is already in this agent's context.
-  if (tool === "Read" && cfg.repeatReads !== false) {
+  if (tool === "Read" && cfg.mode === "enforce" && cfg.repeatReads !== false) {
     const rel = toRel(absPath, paths.projectDir);
     const window = requestedWindow(input.tool_input);
     // Claude Code answers an exact repeat itself; other agents (client set) get every case.
@@ -2160,6 +2242,7 @@ function readWindowBytes(input: HookInput, absPath: string): number | undefined 
   if (!Number.isFinite(limit) || limit <= 0) return undefined;
   const offset = Math.max(1, typeof t.offset === "number" ? t.offset : Number(t.offset) || 1);
   try {
+    if (sizeOf(absPath) > 16 * 1024 * 1024) return undefined;
     const lines = readFileSync(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
     return Buffer.byteLength(lines.join("\n"));
   } catch {
@@ -2876,8 +2959,9 @@ function cmdReport(paths: Paths, cfg: Config, args: string[]): void {
     out += `\n\n  ${earlier} more row(s) from earlier sessions: snout report --all`;
   }
   try {
+    const cfgDir = configDir();
     const since = new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10);
-    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), configDir()).values()].flat(), since);
+    const sp = summarizeSpend([...readSpend(paths.projectDir, spendCache(paths), cfgDir).values()].flat(), since, new Date(), cfgDir);
     if (sp.requests) {
       const held = dailyAggregates(rows, since).reduce((a, d) => a + d.heldBack, 0);
       out += `\n\n  SPEND (last 30 days of this project, every session, API list prices, from the agents' own logs)\n    $${sp.costUsd.toFixed(2)} across ${sp.requests.toLocaleString()} requests · top model ${sp.byModel[0]?.key ?? "?"}`;
@@ -2918,7 +3002,52 @@ function cmdMode(paths: Paths, cfg: Config, next?: string): void {
     return;
   }
   say(setMode(paths, next));
-  if (next !== "observe") say("If Snout trims a file you need, `snout allow <file>` (or the button on the dashboard) keeps it whole.");
+  if (next !== "observe") say("If Snout trims a file you need, `snout allow <file>` keeps it whole.");
+}
+
+/**
+ * `snout compact [on|off|<size>|note on|off]`: where Claude Code and Codex compact in this project
+ * (gate/compact.ts), and the facts given back after each compaction (afterCompactNote).
+ */
+function cmdCompact(paths: Paths, cfg: Config, args: string[]): void {
+  const [what, arg] = args;
+  if (what === "note") {
+    if (arg !== "on" && arg !== "off") return say(`The note after a compaction is ${cfg.memoryCompact !== false ? "on" : "off"}. Usage: snout compact note on|off`);
+    setConfigKey(paths.config, "memoryCompact", arg === "on" ? undefined : false);
+    return say(arg === "on" ? "After each compaction, the agent gets this session's exact facts back: the task, your instructions as typed, the test command, files changed, open to-dos." : "No note after a compaction.");
+  }
+  if (what === "off") {
+    const removed = clearCompactPoint(paths.projectDir, cfg.compactAt);
+    setConfigKey(paths.config, "compactAt", undefined);
+    return say(removed ? "Removed the compaction point Snout set. The agents compact at their defaults again (Claude Code: near the model's context limit)." : "Snout had set no compaction point here; nothing changed.");
+  }
+  const at = what === "on" ? DEFAULT_COMPACT_AT : what ? parseCompactAt(what) : undefined;
+  if (what && at === undefined) return say("Usage: snout compact on|off, snout compact <size> (e.g. 250k), snout compact note on|off");
+  if (at !== undefined) {
+    if (at < MIN_COMPACT_AT) return say(`Claude Code compacts no earlier than ${fmtCompactAt(MIN_COMPACT_AT)} tokens. Pick ${fmtCompactAt(MIN_COMPACT_AT)} or more.`);
+    const change = setCompactPoint(paths.projectDir, at, cfg.compactAt);
+    if (change.claude === "written" || change.codex === "written") setConfigKey(paths.config, "compactAt", change.at);
+    const point = compactPoint(paths.projectDir, change.at);
+    const lines = [
+      change.claude === "written" ? `Claude Code compacts this project's sessions at about ${fmtCompactAt(change.at)} tokens (autoCompactWindow ${point.claude?.value} in .claude/settings.local.json: Claude Code compacts about ${fmtCompactAt(CLAUDE_COMPACT_RESERVE)} below it; takes effect in new sessions).`
+        : change.claude === "kept" ? `Claude Code: kept your own autoCompactWindow (${String(point.claude?.value)}${point.claude?.point ? `, compacting at about ${fmtCompactAt(point.claude.point)}` : ""}) in .claude/settings.local.json. Remove it there to let Snout set one.`
+        : "Claude Code: .claude/settings.local.json isn't valid JSON, so Snout left it alone.",
+      ...(change.codex === "written" ? [`Codex compacts at ${fmtCompactAt(change.at)} tokens too (model_auto_compact_token_limit in .codex/config.toml; Codex reads it in a trusted project).`]
+        : change.codex === "kept" ? [`Codex: kept your own model_auto_compact_token_limit (${point.codex?.value}) in .codex/config.toml.`] : []),
+      ...(point.env ? [`Note: CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env} is set in this environment and wins over the setting.`] : []),
+      cfg.memoryCompact === false ? "The note after a compaction is off (snout compact note on)." : "After each compaction the agent gets this session's exact facts back. Undo with: snout compact off",
+    ];
+    return say(lines.join("\n"));
+  }
+  const point = compactPoint(paths.projectDir, cfg.compactAt);
+  const where = (p?: { value: unknown; point?: number; mine: boolean }) => (p ? `${p.point !== undefined ? `about ${fmtCompactAt(p.point)} tokens (autoCompactWindow ${fmtCompactAt(p.point + CLAUDE_COMPACT_RESERVE)})` : typeof p.value === "number" ? `${fmtCompactAt(p.value)} tokens` : String(p.value)}${p.mine ? " (set by Snout)" : " (your setting)"}` : "the agent's default");
+  const envWindow = Number(point.env);
+  say([
+    `Claude Code compacts at: ${point.env ? `${envWindow > CLAUDE_COMPACT_RESERVE ? `about ${fmtCompactAt(envWindow - CLAUDE_COMPACT_RESERVE)} tokens` : point.env} (CLAUDE_CODE_AUTO_COMPACT_WINDOW=${point.env}, wins over settings)` : point.claude ? where(point.claude) : "its default (near the model's context limit; about 967K on 1M-context models), unless your user settings set autoCompactWindow"}`,
+    ...(point.codex || cfg.compactAt ? [`Codex compacts at: ${where(point.codex)}`] : []),
+    `Note after a compaction: ${cfg.memoryCompact !== false ? "on" : "off"}`,
+    "Usage: snout compact on (300k) | <size> | off · snout compact note on|off",
+  ].join("\n"));
 }
 
 function cmdAllow(paths: Paths, cfg: Config, target?: string): void {
@@ -3408,10 +3537,13 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout scan                 how much of this repo is low-value context
   snout report               what was read, kept out and saved, with spend (--all for every session)
   snout replay [files]       what Snout would have saved on past sessions, offline (--last N, --compact-at 300k, --json)
-  snout dashboard            live savings in the browser
   snout mode observe|enforce trim nothing, or trim low-value reads (memory works in both)
+  snout compact on|off       compact long sessions at 300k tokens (or e.g. 250k); facts come back after each
   snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
+  snout symbols "<q>"        exact SQLite symbol & block search
+  snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
+  snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
 
@@ -3553,7 +3685,8 @@ function cmdReplay(paths: Paths, args: string[]): void {
       recordError("replay", err);
     } finally {
       replayDir = null;
-      rmSync(dir, { recursive: true, force: true });
+      closeReadsDb(dir);
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore transient Windows lock */ }
     }
   }
   // --compact-at 300k[,400k]: what compacting whenever the context passes that size would have cost.
@@ -3728,5 +3861,4 @@ try {
   recordError("main", err);
 }
 // The MCP server keeps running until its client closes stdin; everything else is one-shot.
-// So does the dashboard, until Ctrl-C.
-if (!pending && !["mcp", "dashboard", "audit", "serve"].includes(process.argv[2] ?? "")) process.exit(0);
+if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) process.exit(0);

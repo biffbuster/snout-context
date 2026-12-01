@@ -292,12 +292,16 @@ const anyOf = (forms: string[]) => [...new Set(forms)].filter((f) => /^[a-z0-9_]
 /**
  * The records in a folder that could match a lookup, in file-name order: a superset of what a scan
  * would find on words, code names, paths and claims, never fewer. Null without an index.
+ * Scoped to `dir` inside SQLite and fetches only matched rows (never deserializing the whole folder).
  */
 export function candidates<T>(file: string | undefined, dir: string, kind: RecordKind<T>, q: Lookup): T[] | null {
   return withIndex(file, [[dir, kind]], (db) => {
     const paths = new Set<string>();
     const query = anyOf(q.forms);
-    if (query) for (const r of db.prepare("SELECT path FROM words WHERE words MATCH ?").all(query) as { path: string }[]) paths.add(r.path);
+    if (query) {
+      const fts = db.prepare("SELECT r.path FROM words JOIN records r ON r.path = words.path WHERE r.dir = ? AND words MATCH ?");
+      for (const r of fts.all(dir, query) as { path: string }[]) paths.add(r.path);
+    }
     const scan = (column: "text" | "files" | "plain", needles: string[]) => {
       const stmt = db.prepare(`SELECT path FROM records WHERE dir = ? AND instr(${column}, ?) > 0`);
       for (const n of new Set(needles)) if (n) for (const r of stmt.all(dir, n) as { path: string }[]) paths.add(r.path);
@@ -306,8 +310,32 @@ export function candidates<T>(file: string | undefined, dir: string, kind: Recor
     scan("files", q.paths);
     scan("plain", q.plainContains);
     if (!paths.size) return [];
-    const rows = db.prepare("SELECT path, json FROM records WHERE dir = ? ORDER BY name").all(dir) as { path: string; json: string }[];
-    return rows.filter((r) => paths.has(r.path)).map((r) => JSON.parse(r.json) as T);
+    const list = [...paths];
+    const matched: { name: string; json: string }[] = [];
+    const CHUNK = 400;
+    for (let i = 0; i < list.length; i += CHUNK) {
+      const slice = list.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = db.prepare(`SELECT name, json FROM records WHERE dir = ? AND path IN (${placeholders})`).all(dir, ...slice) as { name: string; json: string }[];
+      matched.push(...rows);
+    }
+    matched.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return matched.map((r) => JSON.parse(r.json) as T);
+  });
+}
+
+/**
+ * Native SQLite FTS5 BM25 ranked search scoped to `dir`. Lower `rank` values are better matches
+ * (SQLite's `bm25()` returns negative scores, more negative = stronger match). Null without an index.
+ */
+export function bm25Search<T>(file: string | undefined, dir: string, kind: RecordKind<T>, forms: string[], limit = 20): { record: T; rank: number }[] | null {
+  const query = anyOf(forms);
+  if (!query) return [];
+  return withIndex(file, [[dir, kind]], (db) => {
+    const rows = db.prepare(
+      "WITH hits AS MATERIALIZED (SELECT path, bm25(words) AS rank FROM words WHERE words MATCH ?) SELECT r.json, hits.rank FROM hits JOIN records r ON r.path = hits.path WHERE r.dir = ? ORDER BY hits.rank, r.updated DESC LIMIT ?",
+    ).all(query, dir, Math.max(1, limit)) as { json: string; rank: number }[];
+    return rows.map((r) => ({ record: JSON.parse(r.json) as T, rank: r.rank }));
   });
 }
 
