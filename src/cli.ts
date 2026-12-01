@@ -631,11 +631,16 @@ function startBrief(input: HookInput, paths: Paths, cfg: Config, session: string
   }
   if (cfg.memoryHint === false) return "";
   try {
-    // The newest other session with work, when that work is still unfinished here: named by id, nothing from it.
+    // The newest other session with unfinished work on this branch (or dirty files): named by id, nothing from it.
     let unfinished: string | null = null;
     try {
-      const work = workCards(paths.snoutDir, 2).find((c) => c.session !== session);
-      if (work && leftOff([work], workingState(paths.projectDir))) unfinished = work.session;
+      const recent = workCards(paths.snoutDir, 10).filter((c) => c.session !== session);
+      const ws = workingState(paths.projectDir);
+      if (recent.length && leftOff(recent, ws)) {
+        const onBranch = ws.branch ? recent.find((c) => !c.branch || c.branch === ws.branch) : recent[0];
+        const picked = onBranch && leftOff([onBranch], ws) ? onBranch : recent.find((c) => leftOff([c], ws));
+        unfinished = picked?.session ?? null;
+      }
     } catch (err) {
       recordError("leftOff", err);
     }
@@ -690,8 +695,8 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           try { catchUpSession(paths.projectDir, paths.snoutDir, state.session); } catch (err) { recordError("catchUp", err); }
         }
         const claims = staleClaims(storesFor(paths.projectDir, paths.snoutDir, configDir()), paths.projectDir);
-        // leftOff picks the newest card with work; the index hands over just those (this session's own aside).
-        left = leftOff(workCards(paths.snoutDir, 2).filter((c) => c.session !== state.session).slice(0, 1).map((c) => withoutStaleClaims(c, claims)), { ...workingState(paths.projectDir), prompt });
+        // Pass recent working cards so branch-scoped leftOff() can recover unfinished work on the active branch.
+        left = leftOff(workCards(paths.snoutDir, 10).filter((c) => c.session !== state.session).map((c) => withoutStaleClaims(c, claims)), { ...workingState(paths.projectDir), prompt });
       } catch (err) {
         recordError("leftOff", err);
       }
@@ -1696,8 +1701,13 @@ function refreshMap(paths: Paths, cfg: Config): RepoMap {
 function suggestFiles(prompt: string, paths: Paths, cfg: Config, state: SessionState): string {
   if (!prompt.trim()) return "";
   try {
-    const cs = candidates(refreshMap(paths, cfg), prompt, MAP_CANDIDATES);
-    if (!shouldSuggest(cs, prompt)) return "";
+    const seen = new Set(state.mapShown ?? []);
+    const all = candidates(refreshMap(paths, cfg), prompt, MAP_CANDIDATES);
+    if (!shouldSuggest(all, prompt)) return "";
+    // Never re-inject file paths already suggested earlier in this session (avoids redundant cache writes).
+    const cs = all.filter((c) => !seen.has(c.path));
+    if (!cs.length) return "";
+    state.mapShown = [...seen, ...cs.map((c) => c.path)].slice(-60);
     const line = renderCandidates(cs.map((c) => ({ ...c, path: safePath(c.path) })));
     appendRow(join(paths.snoutDir, "map-suggestions.jsonl"), {
       ts: new Date().toISOString(), session: state.session, turn: state.turn,

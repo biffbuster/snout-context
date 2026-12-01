@@ -147,6 +147,8 @@ export interface SessionState {
   recalled?: string[];
   /** Facts already shown in this session (memory/facts.ts factKey), so each is shown once. */
   notesShown?: string[];
+  /** Repo-map file paths already suggested in this session, so follow-up turns never repeat them. */
+  mapShown?: string[];
 }
 
 export function loadState(path: string, session: string): SessionState {
