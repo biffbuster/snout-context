@@ -114,6 +114,7 @@ function findRubyEnd(lines: string[], start: number): number {
 
 function findBraceEnd(lines: string[], start: number): number {
   let depth = 0;
+  let parenDepth = 0;
   let sawOpen = false;
   let inBlockComment = false;
   for (let i = start; i < lines.length && i < start + 400; i++) {
@@ -134,11 +135,16 @@ function findBraceEnd(lines: string[], start: number): number {
       if (ch === "/" && next === "/") break;
       if (ch === "/" && next === "*") { inBlockComment = true; j++; continue; }
       if (ch === "'" || ch === '"' || ch === "`") { quote = ch; continue; }
-      if (ch === "{") { depth++; sawOpen = true; }
-      else if (ch === "}") { depth--; if (sawOpen && depth <= 0) return i; }
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "{") { depth++; sawOpen = true; }
+      else if (ch === "}") { depth = Math.max(0, depth - 1); }
     }
+    // Check balance only at end of line (with parens balanced) so inline TS return types
+    // like `): { sub: string } {` or destructured params `({ a }: Opts) {` do not stop early.
+    if (sawOpen && depth <= 0 && parenDepth <= 0) return i;
     // Single-line type alias / arrow expression ending in `;` without braces.
-    if (!sawOpen && /;\s*(?:\/\/.*)?$/.test(line)) return i;
+    if (!sawOpen && parenDepth <= 0 && /;\s*(?:\/\/.*)?$/.test(line)) return i;
   }
   return sawOpen ? Math.min(lines.length - 1, start + 40) : start;
 }

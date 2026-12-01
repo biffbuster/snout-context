@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { copyFileSync, existsSync as existsSync29, mkdirSync as mkdirSync19, mkdtempSync as mkdtempSync2, readdirSync as readdirSync11, readFileSync as readFileSync30, readSync as readSync6, rmSync as rmSync8, statSync as statSync24, writeFileSync as writeFileSync8, writeSync } from "node:fs";
+import { copyFileSync, existsSync as existsSync29, mkdirSync as mkdirSync19, mkdtempSync as mkdtempSync2, readdirSync as readdirSync11, readFileSync as readFileSync31, readSync as readSync6, rmSync as rmSync8, statSync as statSync24, writeFileSync as writeFileSync8, writeSync } from "node:fs";
 import { createHash as createHash13, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { spawn as spawn2, spawnSync as spawnSync9 } from "node:child_process";
 import { basename as basename6, dirname as dirname13, isAbsolute as isAbsolute15, join as join37, resolve as resolve17 } from "node:path";
@@ -7859,6 +7859,7 @@ function findRubyEnd(lines, start) {
 }
 function findBraceEnd(lines, start) {
   let depth = 0;
+  let parenDepth = 0;
   let sawOpen = false;
   let inBlockComment = false;
   for (let i = start; i < lines.length && i < start + 400; i++) {
@@ -7892,15 +7893,17 @@ function findBraceEnd(lines, start) {
         quote = ch;
         continue;
       }
-      if (ch === "{") {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "{") {
         depth++;
         sawOpen = true;
       } else if (ch === "}") {
-        depth--;
-        if (sawOpen && depth <= 0) return i;
+        depth = Math.max(0, depth - 1);
       }
     }
-    if (!sawOpen && /;\s*(?:\/\/.*)?$/.test(line)) return i;
+    if (sawOpen && depth <= 0 && parenDepth <= 0) return i;
+    if (!sawOpen && parenDepth <= 0 && /;\s*(?:\/\/.*)?$/.test(line)) return i;
   }
   return sawOpen ? Math.min(lines.length - 1, start + 40) : start;
 }
@@ -10804,8 +10807,183 @@ function summarizeRecall(outcomes) {
   };
 }
 
+// src/ledger/economics.ts
+import { readFileSync as readFileSync29 } from "node:fs";
+var ALL_ROLES = ["orchestrator", "worker", "reviewer", "verifier", "retrieval", "migration", "infra"];
+var OVERHEAD_ROLES = /* @__PURE__ */ new Set(["orchestrator", "reviewer", "verifier", "retrieval", "migration", "infra"]);
+var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+function entryTokens(e) {
+  return num(e.input) + num(e.cacheRead) + num(e.cacheWrite5m) + num(e.cacheWrite1h) + num(e.output) + num(e.reasoning);
+}
+function entryCostUsd(e, configDir2) {
+  if (typeof e.costUsd === "number" && Number.isFinite(e.costUsd) && e.costUsd >= 0) {
+    return { usd: e.costUsd, unpriced: false };
+  }
+  if (!e.model) return { usd: 0, unpriced: entryTokens(e) > 0 };
+  const usd = costOf(
+    e.model,
+    {
+      input: num(e.input),
+      cacheWrite5m: num(e.cacheWrite5m),
+      cacheWrite1h: num(e.cacheWrite1h),
+      cacheRead: num(e.cacheRead),
+      output: num(e.output) + num(e.reasoning),
+      ...e.fast ? { fast: true } : {}
+    },
+    configDir2
+  );
+  if (usd === null) return { usd: 0, unpriced: entryTokens(e) > 0 };
+  return { usd, unpriced: false };
+}
+function summarizeArm(arm, trials, configDir2) {
+  const costByRole = Object.fromEntries(ALL_ROLES.map((r) => [r, 0]));
+  const runKeys = /* @__PURE__ */ new Set();
+  const solvedRunKeys = /* @__PURE__ */ new Set();
+  let totalCostUsd = 0;
+  let failedCostUsd = 0;
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let unpricedEntries = 0;
+  for (const t of trials) {
+    const rk = `${t.taskId}#${t.repeat ?? 1}`;
+    runKeys.add(rk);
+    if (t.verifiedSuccess) solvedRunKeys.add(rk);
+    let attemptCost = 0;
+    for (const e of t.entries) {
+      const role = ALL_ROLES.includes(e.role) ? e.role : "worker";
+      const { usd, unpriced } = entryCostUsd(e, configDir2);
+      if (unpriced) unpricedEntries++;
+      attemptCost += usd;
+      costByRole[role] += usd;
+      inputTokens += num(e.input);
+      cacheReadTokens += num(e.cacheRead);
+      cacheWriteTokens += num(e.cacheWrite5m) + num(e.cacheWrite1h);
+      outputTokens += num(e.output);
+      reasoningTokens += num(e.reasoning);
+      totalTokens += entryTokens(e);
+    }
+    totalCostUsd += attemptCost;
+    if (!t.verifiedSuccess) failedCostUsd += attemptCost;
+  }
+  const runs = runKeys.size;
+  const verifiedSuccesses = solvedRunKeys.size;
+  const overheadCost = ALL_ROLES.filter((r) => OVERHEAD_ROLES.has(r)).reduce((s, r) => s + costByRole[r], 0);
+  return {
+    arm,
+    runs,
+    attempts: trials.length,
+    verifiedSuccesses,
+    successRate: runs > 0 ? verifiedSuccesses / runs : 0,
+    totalCostUsd,
+    totalTokens,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    cpstUsd: verifiedSuccesses > 0 ? totalCostUsd / verifiedSuccesses : null,
+    tpst: verifiedSuccesses > 0 ? totalTokens / verifiedSuccesses : null,
+    costByRole,
+    overheadShare: totalCostUsd > 0 ? overheadCost / totalCostUsd : 0,
+    failedSpendShare: totalCostUsd > 0 ? failedCostUsd / totalCostUsd : 0,
+    unpricedEntries
+  };
+}
+function compareArms(trials, opts = {}) {
+  const byArm = /* @__PURE__ */ new Map();
+  for (const t of trials) {
+    const list = byArm.get(t.arm);
+    if (list) list.push(t);
+    else byArm.set(t.arm, [t]);
+  }
+  const baselineName = opts.baseline ?? (byArm.has("native") ? "native" : [...byArm.keys()][0] ?? "native");
+  const raw = [...byArm.entries()].map(([arm, rows]) => summarizeArm(arm, rows, opts.configDir));
+  const base = raw.find((a) => a.arm === baselineName);
+  const arms = raw.map((a) => {
+    if (a.arm === baselineName) {
+      return {
+        ...a,
+        verdict: a.verifiedSuccesses === 0 ? "failed" : "baseline",
+        cpstDeltaUsd: 0,
+        cpstDeltaPct: 0,
+        tpstDeltaPct: 0,
+        successRateDelta: 0
+      };
+    }
+    const successRateDelta = base ? a.successRate - base.successRate : null;
+    const cpstDeltaUsd = base && base.cpstUsd !== null && a.cpstUsd !== null ? a.cpstUsd - base.cpstUsd : null;
+    const cpstDeltaPct = base && base.cpstUsd && a.cpstUsd !== null ? (a.cpstUsd - base.cpstUsd) / base.cpstUsd * 100 : null;
+    const tpstDeltaPct = base && base.tpst && a.tpst !== null ? (a.tpst - base.tpst) / base.tpst * 100 : null;
+    let verdict = "neutral";
+    if (a.verifiedSuccesses === 0) {
+      verdict = "failed";
+    } else if (base) {
+      const qualityDropped = a.successRate < base.successRate - 1e-6;
+      const qualityGained = a.successRate > base.successRate + 1e-6;
+      const cheaper = cpstDeltaPct !== null && cpstDeltaPct <= -2;
+      const costlier = cpstDeltaPct !== null && cpstDeltaPct >= 2;
+      if (qualityDropped) verdict = "regressed";
+      else if (cheaper || qualityGained && !costlier) verdict = "improved";
+      else if (costlier) verdict = "regressed";
+    }
+    return { ...a, verdict, cpstDeltaUsd, cpstDeltaPct, tpstDeltaPct, successRateDelta };
+  });
+  arms.sort((a, b) => {
+    if (a.arm === baselineName) return -1;
+    if (b.arm === baselineName) return 1;
+    if (a.cpstUsd === null && b.cpstUsd === null) return a.arm.localeCompare(b.arm);
+    if (a.cpstUsd === null) return 1;
+    if (b.cpstUsd === null) return -1;
+    return a.cpstUsd - b.cpstUsd;
+  });
+  return { baseline: baselineName, arms };
+}
+function readTrialLog(filePath) {
+  const raw = readFileSync29(filePath, "utf8");
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed.taskId === "string" && typeof parsed.arm === "string" && Array.isArray(parsed.entries)) {
+        out.push(parsed);
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+function renderEconomicsReport(comp) {
+  if (!comp.arms.length) return "No benchmark trials to report.";
+  const usd = (v) => v === null ? "n/a" : `$${v.toFixed(4)}`;
+  const pct2 = (v) => v === null ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const pad = (s, n, left = false) => left ? s.padEnd(n) : s.padStart(n);
+  const lines = [
+    `SNOUT Economic Accounting (baseline: ${comp.baseline})`,
+    "CPST = Total Spend across ALL attempts (incl. failures & overhead) / Verified Successes",
+    "",
+    `${pad("ARM", 18, true)}${pad("SOLVED", 10)}${pad("SPEND", 11)}${pad("CPST", 11)}${pad("\u0394CPST", 9)}${pad("TPST", 10)}${pad("OVERHEAD", 10)}${pad("VERDICT", 11)}`,
+    "-".repeat(90)
+  ];
+  for (const a of comp.arms) {
+    lines.push(
+      `${pad(a.arm.slice(0, 17), 18, true)}${pad(`${a.verifiedSuccesses}/${a.runs}`, 10)}${pad(usd(a.totalCostUsd), 11)}${pad(usd(a.cpstUsd), 11)}${pad(a.arm === comp.baseline ? "base" : pct2(a.cpstDeltaPct), 9)}${pad(a.tpst === null ? "n/a" : fmtTokens(Math.round(a.tpst)), 10)}${pad(`${Math.round(a.overheadShare * 100)}%`, 10)}${pad(a.verdict, 11)}`
+    );
+  }
+  const unpriced = comp.arms.reduce((s, a) => s + a.unpricedEntries, 0);
+  if (unpriced > 0) {
+    lines.push("", `Note: ${unpriced} cost entr${unpriced === 1 ? "y had" : "ies had"} an unpriced/local model (counted as $0.00; tokens still included in TPST).`);
+  }
+  return lines.join("\n");
+}
+
 // src/gate/repeat.ts
-import { existsSync as existsSync28, readFileSync as readFileSync29, statSync as statSync23 } from "node:fs";
+import { existsSync as existsSync28, readFileSync as readFileSync30, statSync as statSync23 } from "node:fs";
 import { join as join36 } from "node:path";
 import { createHash as createHash12 } from "node:crypto";
 import { createRequire as createRequire4 } from "node:module";
@@ -10891,7 +11069,7 @@ function withTx(snoutDir, fn) {
 }
 function load2(snoutDir, session) {
   try {
-    const s = JSON.parse(readFileSync29(storePath(snoutDir), "utf8"));
+    const s = JSON.parse(readFileSync30(storePath(snoutDir), "utf8"));
     if (s.session === session && s.reads && typeof s.reads === "object") return s;
   } catch {
   }
@@ -11312,6 +11490,8 @@ function dispatch(command, input) {
       return cmdSymbols(paths, cfg, process.argv.slice(3));
     case "handoff":
       return cmdHandoff(paths, process.argv.slice(3));
+    case "economics":
+      return cmdEconomics(process.argv.slice(3));
     case "memory":
       return cmdMemory(paths, cfg, process.argv.slice(3));
     case "recall":
@@ -11525,7 +11705,7 @@ ${recent}` : hint;
 var noteCite = (o) => o.lesson ? `a lesson the user approved, for when ${safeText(o.lesson.applies.replace(/^when\s+/i, ""), 120)}; ${lessonCite(o)}` : cite(o);
 function scriptsText(projectDir) {
   try {
-    const scripts = JSON.parse(readFileSync30(join37(projectDir, "package.json"), "utf8")).scripts ?? {};
+    const scripts = JSON.parse(readFileSync31(join37(projectDir, "package.json"), "utf8")).scripts ?? {};
     return Object.entries(scripts).filter(([k, v]) => typeof v === "string" && /^(?:test(?::.*)?|check|verify|ci)$/.test(k)).map(([, v]) => v).join("\n");
   } catch {
     return "";
@@ -11758,7 +11938,7 @@ function onFileHistory(input, paths, cfg) {
     const stateFile2 = fileHistoryStateFile(paths.snoutDir, input.session_id);
     let state = { files: [], tokens: 0 };
     try {
-      state = JSON.parse(readFileSync30(stateFile2, "utf8"));
+      state = JSON.parse(readFileSync31(stateFile2, "utf8"));
     } catch {
     }
     const r = fileHistoryNotes(paths.projectDir, files, state);
@@ -12458,7 +12638,7 @@ var MAP_CANDIDATES = 4;
 function refreshMap(paths, cfg) {
   let prev = null;
   try {
-    prev = JSON.parse(readFileSync30(paths.map, "utf8"));
+    prev = JSON.parse(readFileSync31(paths.map, "utf8"));
   } catch {
   }
   const lowValue = (rel) => {
@@ -12507,7 +12687,7 @@ var servePidFile = () => join37(configDir(), `serve-${HOOK_PORT}.pid`);
 var serveTokenFile = () => join37(configDir(), `serve-${HOOK_PORT}.token`);
 function readServeToken() {
   try {
-    return readFileSync30(serveTokenFile(), "utf8").trim();
+    return readFileSync31(serveTokenFile(), "utf8").trim();
   } catch {
     return "";
   }
@@ -12521,7 +12701,7 @@ function sameToken(got, want) {
 function reviveServer(paths, cfg) {
   if (client || capturing || cfg.mode === "observe" || !fastGateInstalled(paths)) return;
   try {
-    const pid = Number(readFileSync30(servePidFile(), "utf8"));
+    const pid = Number(readFileSync31(servePidFile(), "utf8"));
     if (pid > 0) {
       process.kill(pid, 0);
       return;
@@ -12758,6 +12938,21 @@ function cmdHandoff(paths, args) {
   }
   say('Usage: snout handoff load [--id <id>] [--branch <branch>] [--json] \xB7 snout handoff list [--branch <branch>] \xB7 snout handoff export --objective "..."');
 }
+function cmdEconomics(args) {
+  const json = args.includes("--json");
+  const baseIdx = args.indexOf("--baseline");
+  const baseline = baseIdx >= 0 ? args[baseIdx + 1] : void 0;
+  const file3 = args.find((a, i) => !a.startsWith("--") && (baseIdx < 0 || i !== baseIdx + 1));
+  if (!file3) return say("Usage: snout economics <trials.jsonl> [--baseline native] [--json]");
+  try {
+    const trials = readTrialLog(file3);
+    const comp = compareArms(trials, { ...baseline ? { baseline } : {}, configDir: configDir() });
+    say(json ? JSON.stringify(comp, null, 2) : renderEconomicsReport(comp));
+  } catch (err) {
+    say(`snout economics: ${safeText(err.message, 200)}`);
+    process.exitCode = 1;
+  }
+}
 var COACH_GAP_TURNS = 3;
 function coachPrompt(prompt, paths, cfg, state) {
   const mode = cfg.coach ?? "tip";
@@ -12916,7 +13111,7 @@ function readWindowBytes(input, absPath) {
   const offset = Math.max(1, typeof t.offset === "number" ? t.offset : Number(t.offset) || 1);
   try {
     if (sizeOf(absPath) > 16 * 1024 * 1024) return void 0;
-    const lines = readFileSync30(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
+    const lines = readFileSync31(absPath, "utf8").split("\n").slice(offset - 1, offset - 1 + limit);
     return Buffer.byteLength(lines.join("\n"));
   } catch {
     return void 0;
@@ -12926,7 +13121,7 @@ function contentsOf(absPath, rel, rule) {
   try {
     const size = sizeOf(absPath);
     if (size > 4 * 1024 * 1024) return { outline: "", oneLine: false };
-    const text = readFileSync30(absPath, "utf8");
+    const text = readFileSync31(absPath, "utf8");
     const lines = text.split("\n").length;
     return { outline: outline(rel, rule, text), oneLine: size / lines > 1e3 };
   } catch {
@@ -12938,7 +13133,7 @@ var TRIM_BYTES = 6 * 1024;
 function headWindow(absPath) {
   try {
     if (sizeOf(absPath) > 16 * 1024 * 1024) return null;
-    const all = readFileSync30(absPath, "utf8").split("\n");
+    const all = readFileSync31(absPath, "utf8").split("\n");
     let bytes = 0, lines = 0;
     for (const line of all.slice(0, TRIM_LINES)) {
       const b = Buffer.byteLength(line) + 1;
@@ -13005,7 +13200,7 @@ function longDocOf(absPath, rel) {
   try {
     const size = sizeOf(absPath);
     if (size > 16 * 1024 * 1024) return null;
-    return docWindow(rel, size >= 32 * 1024 ? readFileSync30(absPath, "utf8") : "", size);
+    return docWindow(rel, size >= 32 * 1024 ? readFileSync31(absPath, "utf8") : "", size);
   } catch {
     return null;
   }
@@ -13083,7 +13278,7 @@ function repeatDumpResponse(input, paths, state, files) {
 function windowBytes(absPath, window) {
   const [start, count] = window.split(":").map(Number);
   try {
-    return Buffer.byteLength(readFileSync30(absPath, "utf8").split("\n").slice(start - 1, start - 1 + count).join("\n"));
+    return Buffer.byteLength(readFileSync31(absPath, "utf8").split("\n").slice(start - 1, start - 1 + count).join("\n"));
   } catch {
     return sizeOf(absPath);
   }
@@ -13524,7 +13719,7 @@ function cmdReport(paths, cfg, args) {
 }
 function currentSession(paths) {
   try {
-    const s = JSON.parse(readFileSync30(paths.state, "utf8"));
+    const s = JSON.parse(readFileSync31(paths.state, "utf8"));
     return typeof s.session === "string" ? s.session : null;
   } catch {
     return null;
@@ -13598,7 +13793,7 @@ var appliedPath = (paths) => join37(paths.snoutDir, "applied.jsonl");
 function currentTips(paths, cfg) {
   let claudeMd = "";
   try {
-    claudeMd = readFileSync30(join37(paths.projectDir, "CLAUDE.md"), "utf8");
+    claudeMd = readFileSync31(join37(paths.projectDir, "CLAUDE.md"), "utf8");
   } catch {
   }
   return tipsOf(readDecisions(paths.ledger, 5e3), {
@@ -13647,7 +13842,7 @@ function cmdApply(paths, cfg, args) {
   if (tip.kind === "claude-md") {
     const line = claudeMdLine(tip.target, tip.rule ?? "");
     const existed = existsSync29(file3);
-    const prev = existed ? readFileSync30(file3, "utf8") : "";
+    const prev = existed ? readFileSync31(file3, "utf8") : "";
     writeAtomic(file3, prev + (prev === "" || prev.endsWith("\n") ? "" : "\n") + line + "\n");
     Object.assign(row, { line, created: !existed });
   } else {
@@ -13668,7 +13863,7 @@ function undoApply(paths) {
   const last = [...rows].reverse().find((r) => !r.undone && !undone.has(r.ts));
   if (!last) return say("Nothing to undo.");
   if (last.kind === "claude-md" && last.line) {
-    const text = existsSync29(last.file) ? readFileSync30(last.file, "utf8") : "";
+    const text = existsSync29(last.file) ? readFileSync31(last.file, "utf8") : "";
     const i = text.lastIndexOf(last.line + "\n");
     if (i < 0) return say(`The line snout added to ${safeText(last.file, 120)} is no longer there; nothing changed.`);
     const next = text.slice(0, i) + text.slice(i + last.line.length + 1);
@@ -13904,7 +14099,7 @@ function memoryIndexLine(paths) {
 function cmdDoctor(paths, cfg) {
   const rows = readDecisions(paths.ledger, 5e3);
   const t = totalsOf(rows.filter((r) => r.rule !== "reversal"));
-  const errors = existsSync29(paths.errors) ? readFileSync30(paths.errors, "utf8").trim().split("\n").filter(Boolean) : [];
+  const errors = existsSync29(paths.errors) ? readFileSync31(paths.errors, "utf8").trim().split("\n").filter(Boolean) : [];
   const lines = [
     `snout ${VERSION2}`,
     `  node            ${process.version}`,
@@ -13983,7 +14178,7 @@ function cmdDoctor(paths, cfg) {
   if (errors.length > 0) lines.push("", "  Most recent error:", `  ${errors[errors.length - 1]}`);
   const tp = process.env.SNOUT_TRANSCRIPT;
   if (tp && existsSync29(tp)) {
-    const u = readTranscriptUsage(readFileSync30(tp, "utf8"));
+    const u = readTranscriptUsage(readFileSync31(tp, "utf8"));
     lines.push(
       "",
       "  MEASURED FROM TRANSCRIPT",
@@ -14009,6 +14204,7 @@ var HELP = `snout ${VERSION2} \xB7 the context gate for coding agents
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
   snout symbols "<q>"        exact SQLite symbol & block search
   snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
+  snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
 
@@ -14058,7 +14254,7 @@ function recordRow(path, row) {
   let model = r.model;
   if (!model) {
     try {
-      const st = JSON.parse(readFileSync30(join37(dirname13(path), "state.json"), "utf8"));
+      const st = JSON.parse(readFileSync31(join37(dirname13(path), "state.json"), "utf8"));
       if (st.model && st.session === r.session) model = st.model;
     } catch {
     }
@@ -14189,7 +14385,7 @@ function fastGateInstalled(paths) {
 function fastGateIn(projectDir) {
   for (const f of ["settings.json", "settings.local.json"]) {
     try {
-      const pre = JSON.parse(readFileSync30(join37(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
+      const pre = JSON.parse(readFileSync31(join37(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
       if (pre.some((e) => (e.hooks ?? []).some((h) => isSnoutUrl(h.url)))) return true;
     } catch {
     }
@@ -14213,7 +14409,7 @@ function gateMatcher(paths) {
     const p = join37(paths.projectDir, ".claude", f);
     if (!existsSync29(p)) continue;
     try {
-      const settings = JSON.parse(readFileSync30(p, "utf8"));
+      const settings = JSON.parse(readFileSync31(p, "utf8"));
       const entries = settings.hooks?.PreToolUse ?? [];
       for (const entry2 of entries) {
         if (!(entry2.hooks ?? []).some((h) => typeof h.command === "string" && h.command.includes("snout.mjs") || isSnoutUrl(h.url))) continue;

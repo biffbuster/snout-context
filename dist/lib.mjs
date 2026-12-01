@@ -9139,6 +9139,7 @@ function findRubyEnd(lines, start) {
 }
 function findBraceEnd(lines, start) {
   let depth = 0;
+  let parenDepth = 0;
   let sawOpen = false;
   let inBlockComment = false;
   for (let i = start; i < lines.length && i < start + 400; i++) {
@@ -9172,15 +9173,17 @@ function findBraceEnd(lines, start) {
         quote = ch;
         continue;
       }
-      if (ch === "{") {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "{") {
         depth++;
         sawOpen = true;
       } else if (ch === "}") {
-        depth--;
-        if (sawOpen && depth <= 0) return i;
+        depth = Math.max(0, depth - 1);
       }
     }
-    if (!sawOpen && /;\s*(?:\/\/.*)?$/.test(line)) return i;
+    if (sawOpen && depth <= 0 && parenDepth <= 0) return i;
+    if (!sawOpen && parenDepth <= 0 && /;\s*(?:\/\/.*)?$/.test(line)) return i;
   }
   return sawOpen ? Math.min(lines.length - 1, start + 40) : start;
 }
@@ -9897,6 +9900,181 @@ function renderHandoff(packet, drift, maxChars = 4e3) {
   return out.length > maxChars ? `${out.slice(0, maxChars)}
 [truncated at ${maxChars} characters]` : out;
 }
+
+// src/ledger/economics.ts
+import { readFileSync as readFileSync26 } from "node:fs";
+var ALL_ROLES = ["orchestrator", "worker", "reviewer", "verifier", "retrieval", "migration", "infra"];
+var OVERHEAD_ROLES = /* @__PURE__ */ new Set(["orchestrator", "reviewer", "verifier", "retrieval", "migration", "infra"]);
+var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+function entryTokens(e) {
+  return num(e.input) + num(e.cacheRead) + num(e.cacheWrite5m) + num(e.cacheWrite1h) + num(e.output) + num(e.reasoning);
+}
+function entryCostUsd(e, configDir2) {
+  if (typeof e.costUsd === "number" && Number.isFinite(e.costUsd) && e.costUsd >= 0) {
+    return { usd: e.costUsd, unpriced: false };
+  }
+  if (!e.model) return { usd: 0, unpriced: entryTokens(e) > 0 };
+  const usd = costOf(
+    e.model,
+    {
+      input: num(e.input),
+      cacheWrite5m: num(e.cacheWrite5m),
+      cacheWrite1h: num(e.cacheWrite1h),
+      cacheRead: num(e.cacheRead),
+      output: num(e.output) + num(e.reasoning),
+      ...e.fast ? { fast: true } : {}
+    },
+    configDir2
+  );
+  if (usd === null) return { usd: 0, unpriced: entryTokens(e) > 0 };
+  return { usd, unpriced: false };
+}
+function summarizeArm(arm, trials, configDir2) {
+  const costByRole = Object.fromEntries(ALL_ROLES.map((r) => [r, 0]));
+  const runKeys = /* @__PURE__ */ new Set();
+  const solvedRunKeys = /* @__PURE__ */ new Set();
+  let totalCostUsd = 0;
+  let failedCostUsd = 0;
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let unpricedEntries = 0;
+  for (const t of trials) {
+    const rk = `${t.taskId}#${t.repeat ?? 1}`;
+    runKeys.add(rk);
+    if (t.verifiedSuccess) solvedRunKeys.add(rk);
+    let attemptCost = 0;
+    for (const e of t.entries) {
+      const role = ALL_ROLES.includes(e.role) ? e.role : "worker";
+      const { usd, unpriced } = entryCostUsd(e, configDir2);
+      if (unpriced) unpricedEntries++;
+      attemptCost += usd;
+      costByRole[role] += usd;
+      inputTokens += num(e.input);
+      cacheReadTokens += num(e.cacheRead);
+      cacheWriteTokens += num(e.cacheWrite5m) + num(e.cacheWrite1h);
+      outputTokens += num(e.output);
+      reasoningTokens += num(e.reasoning);
+      totalTokens += entryTokens(e);
+    }
+    totalCostUsd += attemptCost;
+    if (!t.verifiedSuccess) failedCostUsd += attemptCost;
+  }
+  const runs = runKeys.size;
+  const verifiedSuccesses = solvedRunKeys.size;
+  const overheadCost = ALL_ROLES.filter((r) => OVERHEAD_ROLES.has(r)).reduce((s, r) => s + costByRole[r], 0);
+  return {
+    arm,
+    runs,
+    attempts: trials.length,
+    verifiedSuccesses,
+    successRate: runs > 0 ? verifiedSuccesses / runs : 0,
+    totalCostUsd,
+    totalTokens,
+    inputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reasoningTokens,
+    cpstUsd: verifiedSuccesses > 0 ? totalCostUsd / verifiedSuccesses : null,
+    tpst: verifiedSuccesses > 0 ? totalTokens / verifiedSuccesses : null,
+    costByRole,
+    overheadShare: totalCostUsd > 0 ? overheadCost / totalCostUsd : 0,
+    failedSpendShare: totalCostUsd > 0 ? failedCostUsd / totalCostUsd : 0,
+    unpricedEntries
+  };
+}
+function compareArms(trials, opts = {}) {
+  const byArm = /* @__PURE__ */ new Map();
+  for (const t of trials) {
+    const list = byArm.get(t.arm);
+    if (list) list.push(t);
+    else byArm.set(t.arm, [t]);
+  }
+  const baselineName = opts.baseline ?? (byArm.has("native") ? "native" : [...byArm.keys()][0] ?? "native");
+  const raw = [...byArm.entries()].map(([arm, rows]) => summarizeArm(arm, rows, opts.configDir));
+  const base = raw.find((a) => a.arm === baselineName);
+  const arms = raw.map((a) => {
+    if (a.arm === baselineName) {
+      return {
+        ...a,
+        verdict: a.verifiedSuccesses === 0 ? "failed" : "baseline",
+        cpstDeltaUsd: 0,
+        cpstDeltaPct: 0,
+        tpstDeltaPct: 0,
+        successRateDelta: 0
+      };
+    }
+    const successRateDelta = base ? a.successRate - base.successRate : null;
+    const cpstDeltaUsd = base && base.cpstUsd !== null && a.cpstUsd !== null ? a.cpstUsd - base.cpstUsd : null;
+    const cpstDeltaPct = base && base.cpstUsd && a.cpstUsd !== null ? (a.cpstUsd - base.cpstUsd) / base.cpstUsd * 100 : null;
+    const tpstDeltaPct = base && base.tpst && a.tpst !== null ? (a.tpst - base.tpst) / base.tpst * 100 : null;
+    let verdict = "neutral";
+    if (a.verifiedSuccesses === 0) {
+      verdict = "failed";
+    } else if (base) {
+      const qualityDropped = a.successRate < base.successRate - 1e-6;
+      const qualityGained = a.successRate > base.successRate + 1e-6;
+      const cheaper = cpstDeltaPct !== null && cpstDeltaPct <= -2;
+      const costlier = cpstDeltaPct !== null && cpstDeltaPct >= 2;
+      if (qualityDropped) verdict = "regressed";
+      else if (cheaper || qualityGained && !costlier) verdict = "improved";
+      else if (costlier) verdict = "regressed";
+    }
+    return { ...a, verdict, cpstDeltaUsd, cpstDeltaPct, tpstDeltaPct, successRateDelta };
+  });
+  arms.sort((a, b) => {
+    if (a.arm === baselineName) return -1;
+    if (b.arm === baselineName) return 1;
+    if (a.cpstUsd === null && b.cpstUsd === null) return a.arm.localeCompare(b.arm);
+    if (a.cpstUsd === null) return 1;
+    if (b.cpstUsd === null) return -1;
+    return a.cpstUsd - b.cpstUsd;
+  });
+  return { baseline: baselineName, arms };
+}
+function readTrialLog(filePath) {
+  const raw = readFileSync26(filePath, "utf8");
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed.taskId === "string" && typeof parsed.arm === "string" && Array.isArray(parsed.entries)) {
+        out.push(parsed);
+      }
+    } catch {
+    }
+  }
+  return out;
+}
+function renderEconomicsReport(comp) {
+  if (!comp.arms.length) return "No benchmark trials to report.";
+  const usd = (v) => v === null ? "n/a" : `$${v.toFixed(4)}`;
+  const pct2 = (v) => v === null ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const pad = (s, n, left = false) => left ? s.padEnd(n) : s.padStart(n);
+  const lines = [
+    `SNOUT Economic Accounting (baseline: ${comp.baseline})`,
+    "CPST = Total Spend across ALL attempts (incl. failures & overhead) / Verified Successes",
+    "",
+    `${pad("ARM", 18, true)}${pad("SOLVED", 10)}${pad("SPEND", 11)}${pad("CPST", 11)}${pad("\u0394CPST", 9)}${pad("TPST", 10)}${pad("OVERHEAD", 10)}${pad("VERDICT", 11)}`,
+    "-".repeat(90)
+  ];
+  for (const a of comp.arms) {
+    lines.push(
+      `${pad(a.arm.slice(0, 17), 18, true)}${pad(`${a.verifiedSuccesses}/${a.runs}`, 10)}${pad(usd(a.totalCostUsd), 11)}${pad(usd(a.cpstUsd), 11)}${pad(a.arm === comp.baseline ? "base" : pct2(a.cpstDeltaPct), 9)}${pad(a.tpst === null ? "n/a" : fmtTokens(Math.round(a.tpst)), 10)}${pad(`${Math.round(a.overheadShare * 100)}%`, 10)}${pad(a.verdict, 11)}`
+    );
+  }
+  const unpriced = comp.arms.reduce((s, a) => s + a.unpricedEntries, 0);
+  if (unpriced > 0) {
+    lines.push("", `Note: ${unpriced} cost entr${unpriced === 1 ? "y had" : "ies had"} an unpriced/local model (counted as $0.00; tokens still included in TPST).`);
+  }
+  return lines.join("\n");
+}
 export {
   BASES,
   CARD_KIND,
@@ -10006,6 +10184,7 @@ export {
   commandFiles,
   compactPoint,
   compactionWhatIf,
+  compareArms,
   confidence,
   costOf,
   coveredBy,
@@ -10022,7 +10201,9 @@ export {
   embedText,
   embedTexts,
   ensureDir,
+  entryCostUsd,
   entryFor,
+  entryTokens,
   estimateTokens,
   evidence,
   exactIn,
@@ -10159,6 +10340,7 @@ export {
   readSpend,
   readTargets,
   readTranscriptUsage,
+  readTrialLog,
   readTurns,
   rebuildIndex,
   recall,
@@ -10175,6 +10357,7 @@ export {
   renderCi,
   renderCodeSearch,
   renderContextPacket,
+  renderEconomicsReport,
   renderHandoff,
   renderMap,
   renderPrefs,
@@ -10234,6 +10417,7 @@ export {
   storesFor,
   suggestions,
   summarize,
+  summarizeArm,
   summarizeLedger,
   summarizeRecall,
   summarizeSpend,

@@ -75,6 +75,7 @@ import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
 const VERSION = "0.3.7";
@@ -379,6 +380,7 @@ function dispatch(command: string, input: HookInput): void {
     case "map": return cmdMap(paths, cfg, process.argv.slice(3));
     case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
     case "handoff": return cmdHandoff(paths, process.argv.slice(3));
+    case "economics": return cmdEconomics(process.argv.slice(3));
     case "memory": return cmdMemory(paths, cfg, process.argv.slice(3));
     case "recall": return cmdRecall(paths, process.argv.slice(3));
     case "import": return cmdImport(paths, cfg, process.argv.slice(3));
@@ -2021,6 +2023,23 @@ function cmdHandoff(paths: Paths, args: string[]): void {
   say('Usage: snout handoff load [--id <id>] [--branch <branch>] [--json] · snout handoff list [--branch <branch>] · snout handoff export --objective "..."');
 }
 
+/** `snout economics <trials.jsonl> [--baseline native] [--json]`: full CPST/TPST ablation accounting. */
+function cmdEconomics(args: string[]): void {
+  const json = args.includes("--json");
+  const baseIdx = args.indexOf("--baseline");
+  const baseline = baseIdx >= 0 ? args[baseIdx + 1] : undefined;
+  const file = args.find((a, i) => !a.startsWith("--") && (baseIdx < 0 || i !== baseIdx + 1));
+  if (!file) return say("Usage: snout economics <trials.jsonl> [--baseline native] [--json]");
+  try {
+    const trials = readTrialLog(file);
+    const comp = compareArms(trials, { ...(baseline ? { baseline } : {}), configDir: configDir() });
+    say(json ? JSON.stringify(comp, null, 2) : renderEconomicsReport(comp));
+  } catch (err) {
+    say(`snout economics: ${safeText((err as Error).message, 200)}`);
+    process.exitCode = 1;
+  }
+}
+
 /** Coaching needs this many turns between tips, so a user iterating on a task is not nagged. */
 const COACH_GAP_TURNS = 3;
 
@@ -3523,6 +3542,7 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
   snout symbols "<q>"        exact SQLite symbol & block search
   snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
+  snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
 
