@@ -128,7 +128,8 @@ function main(): void {
     void cmdMemoryModel(process.argv[4]).catch((err) => say(`snout memory model: ${safeText((err as Error).message, 200)}`)).finally(() => process.exit(0));
     return;
   }
-  const input = readHookInput();
+  // Only hook invocations read JSON payloads from stdin; CLI commands must not block on open non-TTY pipes.
+  const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
   if (command === "init") return cmdInit(process.argv[3], input.cwd);
   const run = () => (command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>) : dispatch(command, input));
   // With meaning on (memory/semantic.ts), a prompt waits for its vectors first; the hook itself stays synchronous.

@@ -103,14 +103,17 @@ VS Code show Snout as colored text. If your organization turns mods off, both th
 ## Examples
 
 ```bash
-npx usesnout scan       # what in this repo would crowd an agent's context (no install)
-snout report            # what each session read, kept out and spent
-snout audit             # MCP servers: which are used and what their results cost
-snout audit context     # instructions, skills and docs loaded every session but never used
-snout import            # past commits and sessions into memory (PRs and CI runs with gh)
-snout memory            # session records, and whether agents searched them
-snout explain <file>    # why a file was trimmed; `snout allow <file>` keeps it whole
-snout dashboard         # the same numbers, live in your browser
+npx usesnout scan              # what in this repo would crowd an agent's context (no install)
+snout report                   # what each session read, kept out and spent
+snout spend                    # API-equivalent spend by model and project
+snout audit                    # MCP servers: which are used and what their results cost
+snout audit context            # instructions, skills and docs loaded every session but never used
+snout import                   # past commits and sessions into memory (PRs and CI runs with gh)
+snout memory                   # session records, and whether agents searched them
+snout symbols "<query>"        # exact SQLite symbol & code-block search (path:start-end)
+snout handoff export|load|list # portable cross-model handoffs with live SHA-256 drift checks
+snout economics <trials.jsonl> # CPST/TPST economic comparison across benchmark arms
+snout explain <file>           # why a file was trimmed; `snout allow <file>` keeps it whole
 ```
 
 Your own code, config and instruction files always come through in full. If Snout is unsure or

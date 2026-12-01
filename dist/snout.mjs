@@ -11245,7 +11245,7 @@ function main() {
     void cmdMemoryModel(process.argv[4]).catch((err) => say(`snout memory model: ${safeText(err.message, 200)}`)).finally(() => process.exit(0));
     return;
   }
-  const input = readHookInput();
+  const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
   if (command === "init") return cmdInit(process.argv[3], input.cwd);
   const run = () => command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input) : dispatch(command, input);
   if ((command === "prompt-submit" || command === "hook" && process.argv[4] === "UserPromptSubmit") && meaningWanted(input)) {

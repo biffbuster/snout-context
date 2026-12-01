@@ -150,10 +150,8 @@ the other's records and lessons.
 - how many lessons are approved, and how many wait for your review;
 - how many suggestions from what you said are waiting for your review.
 
-The dashboard's Analytics page shows the same counts. A session's workflow shows the session-start
-line, each search with what it found, and each record opened. Snout's MCP server logs each search
-and fetch in `.snout/recall.jsonl`, with the query (up to 120 characters) and the ids it showed
-([privacy](privacy.md)).
+Snout's MCP server logs each search and fetch in `.snout/recall.jsonl`, with the query (up to 120
+characters) and the ids it showed ([privacy](privacy.md)).
 
 ## What has been measured
 
