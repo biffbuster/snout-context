@@ -9,23 +9,6 @@ import { build } from "esbuild";
 import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-// The dashboard's page script is TypeScript in src/dashboard/app, bundled for the browser and
-// inlined into page.html, so the page is still one file that loads nothing from the network.
-const app = await build({
-  entryPoints: ["src/dashboard/app/main.ts"],
-  bundle: true,
-  platform: "browser",
-  target: "es2020",
-  format: "iife",
-  minify: false,
-  legalComments: "none",
-  logLevel: "warning",
-  write: false,
-  charset: "utf8",
-});
-const appJs = app.outputFiles[0].text.replace(/<\/(script)/gi, "<\\/$1");
-if (/https?:\/\/(?!www\.w3\.org)/.test(appJs)) throw new Error("the dashboard script must not reference a network URL");
-
 const common = {
   bundle: true,
   platform: "node",
@@ -34,18 +17,9 @@ const common = {
   minify: false, // a user should be able to read the code that gates their files
   legalComments: "none",
   logLevel: "warning",
-  // The dashboard page is authored as HTML and bundled as a string, with LF endings so a
-  // Windows checkout builds the same bytes CI does.
-  plugins: [{
-    name: "html-lf",
-    setup(b) {
-      b.onLoad({ filter: /\.html$/ }, (args) => ({ contents: readFileSync(args.path, "utf8").replace(/\r\n/g, "\n").replace("/*__SNOUT_APP__*/", () => appJs), loader: "text" }));
-    },
-  }],
 };
 
 await build({ ...common, entryPoints: ["src/cli.ts"], outfile: "dist/snout.mjs", banner: { js: "#!/usr/bin/env node" } });
-// Snout's corner animation for the dashboard, served by `snout dashboard` from next to the bundle.
 await build({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/lib.mjs" });
 
 const cli = readFileSync("dist/snout.mjs", "utf8");

@@ -22,8 +22,7 @@ export { rotateIfLarge, DEFAULT_LIMIT, MAX_LIMIT } from "./ledger/store.js";
 export { PINNED_MODEL } from "./config.js";
 export type * from "./types.js";
 export { outline } from "./gate/outline.js";
-export { summarizeLedger, dailyAggregates, type DashboardSummary, type DayRow } from "./dashboard/summary.js";
-export { fileReport } from "./dashboard/file.js";
+export { summarizeLedger, dailyAggregates, type DashboardSummary, type DayRow } from "./ledger/summary.js";
 export { claudeRequests, codexRequests, readSpend, claudeSlug } from "./spend/usage.js";
 export { costOf, priceOf, modelKey, PRICES, PRICES_AS_OF } from "./spend/prices.js";
 export { summarizeSpend } from "./spend/summary.js";
@@ -51,7 +50,7 @@ export { cite, factKey, fileHashes, fittingLessons, fittingNotes, heldBack, MAX_
 export { embedTexts, meaning, prepareMeaning } from "./memory/semantic.js";
 export { loadEmbedder, modelReady, QUERY_PREFIX } from "./memory/embed.js";
 export { adjacent, closestInMeaning, confidence, evidence, identsIn, indexForms, nameForms, namesTopic, MEANING_ALONE, MEANING_MARGIN, MEANING_WITH_WORD, namesFile, parseQuery, pathsIn } from "./memory/retrieve.js";
-export { candidates as indexCandidates, closeIndex, dropIndex, folderChanged, indexedRecords, indexEnabled, indexFileFor, indexStatus, openIndex, plain, rebuildIndex, SCHEMA } from "./memory/sqlite.js";
+export { bm25Search, candidates as indexCandidates, closeIndex, dropIndex, folderChanged, indexedRecords, indexEnabled, indexFileFor, indexStatus, openIndex, plain, rebuildIndex, SCHEMA } from "./memory/sqlite.js";
 export { onPath } from "./util/path.js";
 export { acceptObservation, proposeObservation, OBS_KIND, addObservation, admit, archiveObservation, deleteObservation, listObservations, localViewer, memoryBlock, shareObservation, migratePrefs, recallable, repoPrincipal, sessionViewer, storesFor, supersedeObservation, userPrincipal, KINDS, MAX_TEXT, MEMORY_BUDGET, type MemoryBlock, type Observation, type Stores, type Viewer } from "./memory/store.js";
 export { beforeAsOf, catchUpSession, claimImport, githubNudge, gitCommits, HIST_KIND, histText, historyDir, importHistory, MAX_RECORDS, readHistory, readImportState, REDACTED, REFRESH_MS, scrub, SINCE_DAYS, type HistRecord, type ImportResult } from "./memory/history.js";

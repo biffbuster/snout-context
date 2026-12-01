@@ -8,17 +8,18 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   archiveFiles,
+  bm25Search,
+  CARD_KIND,
   codexRequests,
   compactionWhatIf,
   COMPACTION_COSTS,
-  fileReport,
   historyTerms,
+  indexFileFor,
   renderReport,
   renderStatusline,
   shareMemory,
   summarizeSpend,
   testCommand,
-  DEFAULTS,
 } from "../dist/lib.mjs";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
@@ -79,7 +80,7 @@ test("P0.1: compactionWhatIf keeps final streamed output_tokens (not first chunk
   assert.equal(res.baseCost, 5600);
 });
 
-test("P0.2: symlink containment blocks outside targets and secret aliases in snout_read, fileReport, and archiveFiles", () => {
+test("P0.2: symlink containment blocks outside targets and secret aliases in snout_read and archiveFiles", () => {
   const outer = mkdtempSync(join(tmpdir(), "snout-p0-outer-"));
   const root = mkdtempSync(join(tmpdir(), "snout-p0-proj-"));
   writeFileSync(join(outer, "secret-outside.txt"), "OUTSIDE_SECRET=1\n");
@@ -93,8 +94,6 @@ test("P0.2: symlink containment blocks outside targets and secret aliases in sno
   }
   if (!linked) return;
 
-  assert.throws(() => fileReport(root, "escape.txt", DEFAULTS), /outside the project/);
-  assert.equal(fileReport(root, "notes.txt", DEFAULTS).label, "secret", "symlink to .env must classify as secret");
   assert.throws(() => archiveFiles(root, ["escape.txt"]), /not a file/);
 
   const reqs = [
@@ -167,7 +166,7 @@ test("P0.3: advise mode does not rewrite squeeze/MCP output or block repeat Read
   assert.ok(Array.isArray(m2.hookSpecificOutput?.updatedToolOutput?.content));
 });
 
-test("P0.3: SessionStart with source=compact clears reads.json so Codex post-compaction reads are not blocked", () => {
+test("P0.3: SessionStart with source=compact clears repeat-read state so post-compaction reads are not blocked", () => {
   const dir = mkdtempSync(join(tmpdir(), "snout-p0-compact-reads-"));
   mkdirSync(join(dir, ".snout"), { recursive: true });
   writeFileSync(join(dir, ".snout", "config.json"), JSON.stringify({ mode: "enforce" }));
@@ -177,13 +176,39 @@ test("P0.3: SessionStart with source=compact clears reads.json so Codex post-com
     cwd: dir, encoding: "utf8", env,
     input: JSON.stringify({ session_id: "c1", cwd: dir, tool_name: "Read", tool_use_id: "r1", tool_input: { file_path: join(dir, "src.ts") }, tool_response: { file: { numLines: 400 } } }),
   });
-  assert.ok(existsSync(join(dir, ".snout", "reads.json")));
+  // Before compact: narrower repeat window is caught and rewritten to limit: 1.
+  const before = JSON.parse(spawnSync(process.execPath, [CLI, "pre-tool"], {
+    cwd: dir, encoding: "utf8", env,
+    input: JSON.stringify({ session_id: "c1", cwd: dir, tool_name: "Read", tool_use_id: "r2", tool_input: { file_path: join(dir, "src.ts"), offset: 1, limit: 50 } }),
+  }).stdout);
+  assert.equal(before.hookSpecificOutput?.updatedInput?.limit, 1, "repeat read caught before compaction");
   spawnSync(process.execPath, [CLI, "session-start"], {
     cwd: dir, encoding: "utf8", env,
     input: JSON.stringify({ session_id: "c1", cwd: dir, source: "compact" }),
   });
-  const reads = JSON.parse(readFileSync(join(dir, ".snout", "reads.json"), "utf8"));
-  assert.equal(reads.session === "c1" && Object.keys(reads.files ?? {}).length > 0, false, "reads must be cleared on compact SessionStart");
+  // After compact: same read must pass through untouched.
+  const after = spawnSync(process.execPath, [CLI, "pre-tool"], {
+    cwd: dir, encoding: "utf8", env,
+    input: JSON.stringify({ session_id: "c1", cwd: dir, tool_name: "Read", tool_use_id: "r3", tool_input: { file_path: join(dir, "src.ts"), offset: 1, limit: 50 } }),
+  }).stdout.trim();
+  assert.equal(after, "", "reads must be cleared on compact SessionStart");
+});
+
+test("P1: SQLite bm25Search ranks matches scoped to dir", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snout-p1-bm25-"));
+  const cardsA = join(dir, "a");
+  const cardsB = join(dir, "b");
+  mkdirSync(cardsA, { recursive: true });
+  mkdirSync(cardsB, { recursive: true });
+  const card = (id, task) => ({ v: 1, id, session: id, agent: "claude", started: "2026-11-01T00:00:00Z", updated: "2026-11-01T00:00:00Z", task, changed: [], rules: [], commits: [] });
+  writeFileSync(join(cardsA, "c1.json"), JSON.stringify(card("c1", "Fix invoice tax rounding in billing")));
+  writeFileSync(join(cardsA, "c2.json"), JSON.stringify(card("c2", "Fix invoice tax invoice rounding invoice")));
+  writeFileSync(join(cardsB, "c3.json"), JSON.stringify(card("c3", "invoice tax rounding in another repo")));
+  const idx = indexFileFor(join(dir, "cfg"), dir);
+  const hits = bm25Search(idx, cardsA, CARD_KIND, ["invoice", "rounding"], 5);
+  assert.ok(Array.isArray(hits) && hits.length === 2, "must scope strictly to dir A");
+  assert.ok(hits.every((h) => h.record.id !== "c3"));
+  assert.ok(hits[0].rank <= hits[1].rank, "SQLite bm25 orders strongest match first");
 });
 
 test("P0.4: historyTerms keeps engineering terms and digit-leading tokens; NOT_RUNNER is case-insensitive; shareMemory gitignore regex works", () => {

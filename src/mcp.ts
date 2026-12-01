@@ -18,7 +18,7 @@ import { outline } from "./gate/outline.js";
 import { tier0, toRel } from "./gate/tier0.js";
 import { estimateTokens, fmtTokens } from "./ledger/tokens.js";
 import { auditContext, renderAudit, renderMap } from "./audit/context.js";
-import { configDir, resolvePaths } from "./config.js";
+import { configDir, loadConfig, resolvePaths, userConfigPath } from "./config.js";
 import { sessionViewer, storesFor, userPrincipal } from "./memory/store.js";
 import { appendRow } from "./ledger/store.js";
 import { recordError } from "./util/log.js";
@@ -122,7 +122,23 @@ const TOOLS = [
 
 type Json = Record<string, any>;
 
-export function startMcp(projectDir: string, cfg: Config, version: string, write: (s: string) => void, only?: Set<string>): void {
+function configStamp(projectDir: string): string {
+  const paths = resolvePaths(projectDir);
+  const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { return -1; } };
+  return `${mtime(paths.config)}:${mtime(userConfigPath())}`;
+}
+
+export function startMcp(projectDir: string, initialCfg: Config, version: string, write: (s: string) => void, only?: Set<string>): void {
+  let cfg = initialCfg;
+  let stamp = configStamp(projectDir);
+  const currentCfg = (): Config => {
+    const next = configStamp(projectDir);
+    if (next !== stamp) {
+      stamp = next;
+      cfg = loadConfig(resolvePaths(projectDir));
+    }
+    return cfg;
+  };
   let buf = "";
   // One message at a time, in order: a search may wait for its vectors (memory/semantic.ts).
   let chain = Promise.resolve();
@@ -135,10 +151,11 @@ export function startMcp(projectDir: string, cfg: Config, version: string, write
       buf = buf.slice(nl + 1);
       if (!line) continue;
       chain = chain.then(async () => {
+        const activeCfg = currentCfg();
         // With meaning on, a history search waits for its question's vector (memory/history-search.ts).
         const search = searchCall(line);
-        if (search !== null && cfg.memory !== false && semanticOn(cfg)) await prepareHistorySearch(memoryContext(projectDir), search, true).catch((err) => recordError("meaning", err));
-        const reply = handle(line, projectDir, cfg, version, only);
+        if (search !== null && activeCfg.memory !== false && semanticOn(activeCfg)) await prepareHistorySearch(memoryContext(projectDir), search, true).catch((err) => recordError("meaning", err));
+        const reply = handle(line, projectDir, activeCfg, version, only);
         if (reply) write(JSON.stringify(reply) + "\n");
       });
     }

@@ -39,8 +39,6 @@ import { AGENTS, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
 import { codexHooksBesidePlugin, initAgent, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
 import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
-import { startDashboard, type DashboardActions } from "./dashboard/server.js";
-import { liveDashboard, registerDashboard } from "./dashboard/registry.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { codexSessionFacts, sessionFacts } from "./compact/memory.js";
@@ -49,7 +47,7 @@ import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPAC
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
-import { dailyAggregates, summarizeLedger } from "./dashboard/summary.js";
+import { dailyAggregates, summarizeLedger } from "./ledger/summary.js";
 import { scorePrompt, scoreWithJev } from "./coach/coach.js";
 import { kindOf, squeeze } from "./squeeze/squeeze.js";
 import { mcpBlocks, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
@@ -75,7 +73,7 @@ import { forgetPref, judgeAndSave, prefCandidates, readPrefs } from "./memory/pr
 import { installModel, loadEmbedder, MODEL, modelDir, modelReady, removeModel } from "./memory/embed.js";
 import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
-import { forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
+import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
 const VERSION = "0.3.7";
 /** This bundle, by absolute path: what the gate hook runs. */
@@ -108,7 +106,6 @@ function main(): void {
     attach(paths);
     return startMcp(paths.projectDir, loadConfig(paths), VERSION, writeOut, only);
   }
-  if (command === "dashboard") return cmdDashboard(process.argv.slice(3));
   if (command === "serve") {
     if (process.argv.includes("--ensure")) {
       pending = true;
@@ -216,7 +213,7 @@ function cmdStatus(paths: Paths, cfg: Config): void {
   lines.push(`  Today     ~${fmtTokens(s.today.heldBack)} tokens kept out of context${usd(s.today.heldBack)} across ${s.today.reads} read(s)${spentToday ? ` · agents spent $${spentToday.toFixed(2)}` : ""}`);
   lines.push(`  All time  ~${fmtTokens(s.heldBack)} tokens kept out${usd(s.heldBack)} · ${s.gated} of ${s.reads} reads trimmed · ${Math.round(s.savedShare * 100)}% of what agents asked to read`);
   if (s.couldHoldBack > 0 && cfg.mode === "observe") lines.push(`  Waiting   ~${fmtTokens(s.couldHoldBack)} more tokens would have been kept out in enforce mode`);
-  lines.push("", `  Next: ${cfg.mode === "observe" ? "snout mode enforce   (start trimming)" : "snout dashboard      (watch it live)"}`);
+  lines.push("", `  Next: ${cfg.mode === "observe" ? "snout mode enforce   (start trimming)" : "snout spend          (check agent spend)"}`);
   say(lines.join("\n"));
 }
 
@@ -267,49 +264,6 @@ function cmdSpend(paths: Paths, args: string[]): void {
   if (s.unpriced.length) lines.push("", `  No list price for ${s.unpriced.map((m) => safeText(m, 40)).join(", ")}: tokens counted, cost left out. Add it to ${join(configDir(), "prices.json")}.`);
   lines.push("", "  A Claude or ChatGPT subscription is not billed per token; this is what the same work costs on the API.");
   say(lines.join("\n"));
-}
-
-/** Serves the live dashboard on 127.0.0.1 until interrupted. */
-function cmdDashboard(args: string[]): void {
-  let port = 4747;
-  let open = true;
-  let dir: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]!;
-    if (a === "--port") port = Number(args[++i]);
-    else if (a === "--no-open") open = false;
-    else if (!a.startsWith("-")) dir = a;
-  }
-  if (!Number.isInteger(port) || port < 0 || port > 65535) return say("snout dashboard: --port takes a number from 0 to 65535.");
-  const paths = resolvePaths(dir);
-  const cfg = loadConfig(paths);
-  const running = liveDashboard(configDir(), paths.projectDir);
-  if (running && !args.includes("--port")) {
-    const url = `http://127.0.0.1:${running.port}/`;
-    say(`Snout dashboard for ${paths.projectDir} is already running: ${url}`);
-    if (open) openBrowser(url);
-    process.exit(0);
-  }
-  startDashboard(paths, {
-    port,
-    mode: cfg.mode,
-    version: VERSION,
-    actions: dashboardActions(paths),
-    onListen(url) {
-      registerDashboard(configDir(), paths.projectDir, { port: Number(new URL(url).port), pid: process.pid, startedAt: new Date().toISOString() });
-      say(`Snout dashboard for ${paths.projectDir}: ${url}\nUpdates live as agents read files. Ctrl-C to stop.`);
-      if (open) openBrowser(url);
-    },
-  });
-}
-
-function openBrowser(url: string): void {
-  const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  try {
-    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
-  } catch {
-    // No browser to open is fine: the URL is printed.
-  }
 }
 
 function cmdInit(agent: string | undefined, cwd?: string): void {
@@ -626,9 +580,7 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}\n${nudge}` : report })));
   const kept = s.today.heldBack ? ` · ~${fmtTokens(s.today.heldBack)} tokens kept out today` : "";
-  const dash = liveDashboard(configDir(), paths.projectDir);
-  const where = dash ? ` · dashboard http://127.0.0.1:${dash.port}/` : " · `snout dashboard` to watch it live";
-  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${where}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${restored ? " · facts from before the compaction given back" : ""}${nudge ? `\n${nudge}` : ""}` })));
+  emit(withBrief(withOutputStyle(cfg, { systemMessage: `Snout is on (${cfg.mode})${kept}${cfg.output === "concise" ? " · concise output on" : ""}${brief ? " · memory brief loaded" : ""}${restored ? " · facts from before the compaction given back" : ""}${nudge ? `\n${nudge}` : ""}` })));
 }
 
 /**
@@ -945,42 +897,6 @@ function setMode(paths: Paths, next: "observe" | "advise" | "enforce"): string {
   }
   installGate(paths.projectDir, BIN, loadConfig(paths).fastHooks !== false);
   return `${next === "enforce" ? "Enforce: Snout gates what enters context (trims bulky reads and results, sends long docs by section, skips repeats)" : "Advise: Snout asks before a read that would crowd context"}. New agent sessions pick it up; running ones after /reload-plugins.`;
-}
-
-/** What the dashboard's buttons do: the same code paths as the CLI commands. */
-function dashboardActions(paths: Paths): DashboardActions {
-  return {
-    mode: () => loadConfig(paths).mode,
-    setMode: (m) => {
-      if (m !== "observe" && m !== "advise" && m !== "enforce") throw new Error("unknown mode");
-      return setMode(paths, m);
-    },
-    allow: (p) => {
-      const target = p.trim();
-      if (!target || target.length > 300 || target.includes("\0") || target.split(/[\\/]/).includes("..")) throw new Error("not a project path");
-      const cfg = loadConfig(paths);
-      if (!cfg.alwaysAllow.includes(target)) setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
-      return `${target} will always be read in full.`;
-    },
-    unallow: (p) => {
-      const target = p.trim();
-      const cfg = loadConfig(paths);
-      if (!cfg.alwaysAllow.includes(target)) throw new Error("not on the always-read list");
-      setConfigKey(paths.config, "alwaysAllow", cfg.alwaysAllow.filter((x) => x !== target));
-      return `${target} is no longer always read in full.`;
-    },
-    // Only keys pages.ts EDITABLE lists reach here, with a value from its list.
-    set: (key, value) => {
-      setConfigKey(paths.config, key as keyof Config, value as never);
-      return `${key} set to ${String(value)}.`;
-    },
-    coach: () => loadConfig(paths).coach ?? "tip",
-    setCoach: (v) => {
-      if (v !== "off" && v !== "tip" && v !== "jev") throw new Error("unknown coach mode");
-      setConfigKey(paths.config, "coach", v);
-      return v === "off" ? "Prompt coach off." : "Prompt coach on.";
-    },
-  };
 }
 
 /** Full outputs Squeeze replaced, newest kept, so the agent (or you) can read one in full. */
@@ -2985,7 +2901,7 @@ function cmdMode(paths: Paths, cfg: Config, next?: string): void {
     return;
   }
   say(setMode(paths, next));
-  if (next !== "observe") say("If Snout trims a file you need, `snout allow <file>` (or the button on the dashboard) keeps it whole.");
+  if (next !== "observe") say("If Snout trims a file you need, `snout allow <file>` keeps it whole.");
 }
 
 /**
@@ -3520,7 +3436,6 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout scan                 how much of this repo is low-value context
   snout report               what was read, kept out and saved, with spend (--all for every session)
   snout replay [files]       what Snout would have saved on past sessions, offline (--last N, --compact-at 300k, --json)
-  snout dashboard            live savings in the browser
   snout mode observe|enforce trim nothing, or trim low-value reads (memory works in both)
   snout compact on|off       compact long sessions at 300k tokens (or e.g. 250k); facts come back after each
   snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
@@ -3666,7 +3581,8 @@ function cmdReplay(paths: Paths, args: string[]): void {
       recordError("replay", err);
     } finally {
       replayDir = null;
-      rmSync(dir, { recursive: true, force: true });
+      closeReadsDb(dir);
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore transient Windows lock */ }
     }
   }
   // --compact-at 300k[,400k]: what compacting whenever the context passes that size would have cost.
@@ -3841,5 +3757,4 @@ try {
   recordError("main", err);
 }
 // The MCP server keeps running until its client closes stdin; everything else is one-shot.
-// So does the dashboard, until Ctrl-C.
-if (!pending && !["mcp", "dashboard", "audit", "serve"].includes(process.argv[2] ?? "")) process.exit(0);
+if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) process.exit(0);
