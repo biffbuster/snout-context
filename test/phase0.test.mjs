@@ -14,6 +14,7 @@ import {
   compactionWhatIf,
   COMPACTION_COSTS,
   historyTerms,
+  indexEnabled,
   indexFileFor,
   renderReport,
   renderStatusline,
@@ -194,7 +195,8 @@ test("P0.3: SessionStart with source=compact clears repeat-read state so post-co
   assert.equal(after, "", "reads must be cleared on compact SessionStart");
 });
 
-test("P1: SQLite bm25Search ranks matches scoped to dir", () => {
+test("P1: SQLite bm25Search ranks matches scoped to dir", (t) => {
+  if (!indexEnabled()) return t.skip("node:sqlite requires Node >= 22.13");
   const dir = mkdtempSync(join(tmpdir(), "snout-p1-bm25-"));
   const cardsA = join(dir, "a");
   const cardsB = join(dir, "b");
