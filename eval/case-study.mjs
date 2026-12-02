@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -43,6 +43,9 @@ function grade(root, task) {
   try {
     if (!lstatSync(file).isFile()) return false;
     if (task.fixture.symbol) {
+      // Resolve symlinks (macOS /var -> /private/var) so Node --permission matches ESM realpath reads.
+      const realRoot = realpathSync(root);
+      const realFile = realpathSync(file);
       const permission = process.allowedNodeEnvironmentFlags.has("--permission") ? "--permission" : "--experimental-permission";
       const verifier = `
         const [url, name, data] = process.argv.slice(1);
@@ -52,9 +55,9 @@ function grade(root, task) {
         process.stdout.write(JSON.stringify(actual));
       `;
       const cases = task.expected.cases;
-      const run = spawnSync(process.execPath, [permission, `--allow-fs-read=${root}`, "--input-type=module",
-        "-e", verifier, pathToFileURL(file).href, task.fixture.symbol, JSON.stringify(cases.map(([args]) => args))], {
-        cwd: root, env: {}, encoding: "utf8", timeout: 4000, maxBuffer: 64 * 1024, windowsHide: true,
+      const run = spawnSync(process.execPath, [permission, `--allow-fs-read=${realRoot}`, "--input-type=module",
+        "-e", verifier, pathToFileURL(realFile).href, task.fixture.symbol, JSON.stringify(cases.map(([args]) => args))], {
+        cwd: realRoot, env: {}, encoding: "utf8", timeout: 4000, maxBuffer: 64 * 1024, windowsHide: true,
       });
       if (run.status !== 0) return false;
       assert.deepEqual(JSON.parse(run.stdout), cases.map(([, expected]) => expected));
