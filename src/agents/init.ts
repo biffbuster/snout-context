@@ -24,7 +24,7 @@ export function selfCommand(): string {
 const OURS = /snout[\s\S]*\bhook (gemini|cursor|codex)\b/;
 
 /** The Codex events Snout hooks, with their matchers: `snout init codex` and the Codex plugin's codex/hooks.json. */
-export const CODEX_HOOKS: [string, string | undefined][] = [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", undefined], ["UserPromptSubmit", undefined], ["Stop", undefined]];
+export const CODEX_HOOKS: [string, string | undefined][] = [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", undefined], ["UserPromptSubmit", undefined], ["PreCompact", undefined], ["Stop", undefined]];
 
 /** The flag the Codex plugin's hook commands carry, so its copy can tell itself apart from a project's. */
 export const PLUGIN_FLAG = "--plugin";

@@ -9,8 +9,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
+import type { Config } from "../config.js";
 import { writeAtomic } from "../util/atomic.js";
+import { projectTextFile } from "../util/project-file.js";
 import { safeText } from "../util/safe.js";
 
 export interface HandoffFileRef {
@@ -37,6 +40,8 @@ export interface HandoffPacket {
   baseCommit?: string;
   sourceHarness: string;
   sourceModel?: string;
+  auto?: true;
+  sessionId?: string;
   objective: string;
   hardConstraints: string[];
   changedFiles: HandoffFileRef[];
@@ -93,22 +98,44 @@ function gitValue(projectDir: string, args: string[]): string | undefined {
   }
 }
 
-function hashProjectFile(projectDir: string, relPath: string): { exists: boolean; sha256?: string } {
-  const clean = normRel(relPath);
-  if (!clean) return { exists: false };
+function looseGitValue(root: string, path: string): string | undefined {
+  const file = realpathSync(join(root, path));
+  const local = relative(root, file);
+  if (local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) return undefined;
+  const stat = statSync(file);
+  return stat.isFile() && stat.size <= 1024 ? readFileSync(file, "utf8").trim() : undefined;
+}
+
+function checkpointHead(root: string): { branch?: string; commit?: string } {
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
   try {
-    const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
-    const candidate = resolve(isAbsolute(clean) ? clean : join(root, clean));
-    const r0 = relative(root, candidate);
-    if (r0.startsWith("..") || isAbsolute(r0)) return { exists: false };
-    if (!existsSync(candidate)) return { exists: false };
-    const abs = realpathSync(candidate);
-    const r = relative(root, abs);
-    if (r.startsWith("..") || isAbsolute(r)) return { exists: false };
-    const st = statSync(abs);
-    if (!st.isFile()) return { exists: false };
-    if (st.size > MAX_HASH_BYTES) return { exists: true };
-    const sha256 = createHash("sha256").update(readFileSync(abs)).digest("hex").slice(0, 16);
+    // Regular clones with a loose branch ref are the common case. Use Git for worktrees,
+    // packed refs, nested project roots and alternate Git storage formats.
+    const git = join(root, ".git");
+    if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && realpathSync(git) === git) {
+      const head = looseGitValue(git, "HEAD");
+      if (head && oid.test(head)) return { branch: "HEAD", commit: head.slice(0, 12) };
+      const ref = /^ref: (refs\/heads\/[^\x00-\x1f]+)$/.exec(head ?? "")?.[1];
+      const value = ref ? looseGitValue(git, ref) : undefined;
+      if (ref && value && oid.test(value)) return { branch: ref.slice("refs/heads/".length), commit: value.slice(0, 12) };
+    }
+  } catch { /* Git resolves all remaining checkout layouts */ }
+  const format = "%H%x1f%(decorate:prefix=,suffix=,separator=%x1f,pointer=%x1e)";
+  const line = gitValue(root, ["log", "-1", `--format=${format}`, "--decorate=full", "--decorate-refs=HEAD",
+    "--decorate-refs=refs/heads/*", "HEAD"]);
+  const [hash, ...refs] = line?.split("\x1f") ?? [];
+  if (!hash || !oid.test(hash)) return {};
+  const prefix = "HEAD\x1erefs/heads/";
+  const branch = refs.find((ref) => ref.startsWith(prefix))?.slice(prefix.length) ??
+    (refs.includes("HEAD") ? "HEAD" : gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]));
+  return { branch, commit: hash.slice(0, 12) };
+}
+
+function hashProjectFile(root: string, relPath: string, cfg?: Config): { exists: boolean; sha256?: string } {
+  try {
+    const file = projectTextFile(root, normRel(relPath), MAX_HASH_BYTES, cfg);
+    if (!file) return { exists: false };
+    const sha256 = createHash("sha256").update(readFileSync(file.abs)).digest("hex");
     return { exists: true, sha256 };
   } catch {
     return { exists: false };
@@ -138,13 +165,15 @@ function makeId(now = new Date()): string {
 }
 
 /** Writes an atomic, versioned HandoffPacket v2 to `<snoutDir>/handoffs/<id>.json`. */
-export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput): HandoffPacket {
+export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string } = {}): HandoffPacket {
   const objective = safeText(input.objective ?? "", 2000);
   if (!objective) throw new Error("handoff objective is required");
 
   const now = new Date();
-  const branch = input.branch?.trim() || gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const baseCommit = input.baseCommit?.trim() || gitValue(projectDir, ["rev-parse", "--short=12", "HEAD"]);
+  const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
+  const head = input.branch?.trim() && input.baseCommit?.trim() ? {} : checkpointHead(root);
+  const branch = input.branch?.trim() || head.branch;
+  const baseCommit = input.baseCommit?.trim() || head.commit;
 
   const seenFiles = new Set<string>();
   const changedFiles: HandoffFileRef[] = [];
@@ -155,8 +184,10 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     if (!rel || seenFiles.has(rel.toLowerCase())) continue;
     seenFiles.add(rel.toLowerCase());
     const explicitHash = typeof entry === "object" && typeof entry.sha256 === "string" ? entry.sha256 : undefined;
-    const hashed = explicitHash ? { exists: true, sha256: explicitHash } : hashProjectFile(projectDir, rel);
-    changedFiles.push(hashed.sha256 ? { path: rel, sha256: hashed.sha256 } : { path: rel });
+    const hashed = hashProjectFile(root, rel, opts.cfg);
+    if (opts.sessionId && !hashed.exists) continue;
+    const sha256 = hashed.exists ? explicitHash ?? hashed.sha256 : undefined;
+    changedFiles.push(sha256 ? { path: rel, sha256 } : { path: rel });
     if (changedFiles.length >= 40) break;
   }
 
@@ -171,12 +202,13 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
 
   const packet: HandoffPacket = {
     v: 2,
-    id: makeId(now),
+    id: opts.sessionId ? `ho_auto_${createHash("sha256").update(opts.sessionId).digest("hex").slice(0, 32)}` : makeId(now),
     createdAt: now.toISOString(),
     ...(branch ? { branch: safeText(branch, 120) } : {}),
     ...(baseCommit ? { baseCommit: safeText(baseCommit, 40) } : {}),
     sourceHarness: safeText(input.sourceHarness || "unknown", 40) || "unknown",
     ...(input.sourceModel ? { sourceModel: safeText(input.sourceModel, 80) } : {}),
+    ...(opts.sessionId ? { auto: true, sessionId: opts.sessionId } : {}),
     objective,
     hardConstraints: cleanList(input.hardConstraints, 12, 320),
     changedFiles,
@@ -198,8 +230,39 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
 
   const dir = handoffsDir(snoutDir);
   mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, `${packet.id}.json`), JSON.stringify(packet, null, 2) + "\n");
+  const file = join(dir, `${packet.id}.json`);
+  if (packet.auto) {
+    try {
+      const previous = JSON.parse(readFileSync(file, "utf8")) as HandoffPacket;
+      if (JSON.stringify(previous) === JSON.stringify({ ...packet, createdAt: previous.createdAt })) return previous;
+    } catch { /* first checkpoint or an unreadable prior packet */ }
+  }
+  writeAtomic(file, JSON.stringify(packet, null, 2) + "\n");
   return packet;
+}
+
+/** Build one reusable checkpoint from facts already present in the session transcript. */
+export function handoffFromFacts(
+  projectDir: string, snoutDir: string, facts: SessionFacts,
+  meta: { agent: "claude" | "codex"; session: string; model?: string; branch?: string; cfg?: Config },
+): HandoffPacket | null {
+  if (!meta.session || !(facts.changed.length || facts.todos.length || facts.error || (facts.test && !PASSED(facts.test.result)))) return null;
+  const strip = (value: string) => withoutStops(value, false).text.trim();
+  const objective = strip(facts.goal ?? "") || strip(facts.request ?? "");
+  if (!objective) return null;
+  const errorText = (err: { line: string; command: string }) => `${err.line} (from \`${err.command}\`)`;
+  return writeHandoff(projectDir, snoutDir, {
+    objective,
+    sourceHarness: meta.agent,
+    sourceModel: meta.model ?? facts.model,
+    branch: meta.branch,
+    hardConstraints: facts.rules.map(strip).filter(Boolean),
+    changedFiles: facts.changed,
+    ...(facts.test ? { testStatus: { ...facts.test, passed: PASSED(facts.test.result) } } : {}),
+    unresolvedErrors: facts.error ? [errorText(facts.error)] : [],
+    openTasks: facts.todos,
+    triedAndFailed: facts.recovered ? [errorText(facts.recovered)] : [],
+  }, { sessionId: meta.session, cfg: meta.cfg });
 }
 
 /** Lists stored v2 handoffs, newest first. */
@@ -223,9 +286,9 @@ export function listHandoffs(snoutDir: string, opts: { branch?: string; limit?: 
 }
 
 /** Compares a handoff's recorded branch, HEAD, and SHA-256 hashes against the live repository. */
-export function checkHandoffDrift(projectDir: string, packet: HandoffPacket): HandoffDrift {
-  const currentBranch = gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const currentCommit = gitValue(projectDir, ["rev-parse", "--short=12", "HEAD"]);
+export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg?: Config): HandoffDrift {
+  const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
+  const { branch: currentBranch, commit: currentCommit } = checkpointHead(root);
   const branchChanged = !!(packet.branch && currentBranch && packet.branch !== currentBranch);
   const commitChanged = !!(packet.baseCommit && currentCommit && !currentCommit.startsWith(packet.baseCommit) && !packet.baseCommit.startsWith(currentCommit));
   const driftedFiles: { path: string; reason: "modified" | "missing" }[] = [];
@@ -233,11 +296,12 @@ export function checkHandoffDrift(projectDir: string, packet: HandoffPacket): Ha
 
   for (const f of packet.changedFiles) {
     if (!f.sha256) continue;
-    const live = hashProjectFile(projectDir, f.path);
+    const live = hashProjectFile(root, f.path, cfg);
     if (!live.exists) {
       driftedFiles.push({ path: f.path, reason: "missing" });
       driftedSet.add(f.path.toLowerCase());
-    } else if (live.sha256 && live.sha256 !== f.sha256) {
+    } else if (live.sha256 && live.sha256 !== f.sha256 &&
+        !(f.sha256.length === 16 && live.sha256.startsWith(f.sha256))) {
       driftedFiles.push({ path: f.path, reason: "modified" });
       driftedSet.add(f.path.toLowerCase());
     }
@@ -262,7 +326,7 @@ export function checkHandoffDrift(projectDir: string, packet: HandoffPacket): Ha
 export function loadLatestHandoff(
   projectDir: string,
   snoutDir: string,
-  opts: { branch?: string; id?: string } = {},
+  opts: { branch?: string; id?: string; cfg?: Config } = {},
 ): LoadedHandoff | null {
   if (opts.id) {
     if (!SAFE_ID.test(opts.id)) throw new Error(`Invalid handoff id: ${safeText(opts.id, 60)}`);
@@ -270,14 +334,14 @@ export function loadLatestHandoff(
     if (!existsSync(file)) return null;
     const packet = JSON.parse(readFileSync(file, "utf8")) as HandoffPacket;
     if (packet.v !== 2) return null;
-    return { packet, drift: checkHandoffDrift(projectDir, packet) };
+    return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg) };
   }
 
   const all = listHandoffs(snoutDir);
   if (!all.length) return null;
   const targetBranch = opts.branch ?? gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const chosen = (targetBranch ? all.find((p) => p.branch === targetBranch) : undefined) ?? all[0]!;
-  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen) };
+  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen, opts.cfg) };
 }
 
 /**

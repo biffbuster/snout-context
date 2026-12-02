@@ -137,6 +137,7 @@ function projectModule(name: string, projectDir: string): boolean {
 const SAID = 40;
 
 export interface SessionFacts {
+  model?: string;
   /** The session's first request: the task, which a summary paraphrases (arXiv 2609.20804 keeps it verbatim). */
   goal?: string;
   request?: string;
@@ -197,6 +198,17 @@ const STOPS = [
 export const stopsSession = (sentence: string): boolean => STOPS.some((re) => re.test(sentence.trim()));
 /** The same limit inside a longer sentence: "Implement the parser and stop there", "fix it, then stop once tests pass". */
 export const STOP_CLAUSE = /,?\s+(?:and |then |and then )(?:stop|pause|halt)\s+(?:after|at|once|when|before|there|here|as soon as|for (?:now|today|the day))\b[^.!?;]*/i;
+
+export function withoutStops(text: string, keepStopOnly = true): { text: string; stopped: boolean } {
+  let stopped = false;
+  const kept = text.split(/(?<=[.!?])\s+/).flatMap((p) => {
+    if (stopsSession(p)) { stopped = true; return []; }
+    const q = p.replace(STOP_CLAUSE, "");
+    if (q !== p) stopped = true;
+    return [q];
+  });
+  return stopped && (kept.length || !keepStopOnly) ? { text: kept.join(" "), stopped } : { text, stopped: false };
+}
 const MAX_RULES = 12;
 /**
  * The line that names an error: a Python exception (the traceback's last line), a failing test as
@@ -259,6 +271,8 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
     let o: any;
     try { o = JSON.parse(line); } catch { continue; }
     if (o.isSidechain) continue;
+    const model = o.type === "model" ? o.model : o.type === "assistant" ? o.message?.model : undefined;
+    if (typeof model === "string" && model && !model.startsWith("<")) facts.model = model;
     const content = o.message?.content;
     const text = userText(o);
     if (text !== undefined) {

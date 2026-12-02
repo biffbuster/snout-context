@@ -22,6 +22,7 @@ import {
   addObservation,
   buildMap,
   candidates,
+  closeDocIndex,
   closeIndex,
   closeSymbolIndex,
   compareArms,
@@ -34,6 +35,7 @@ import {
   readTrialLog,
   renderCodeSearch,
   renderContextPacket,
+  renderDocSearch,
   renderEconomicsReport,
   renderHandoff,
   searchSymbols,
@@ -105,7 +107,7 @@ function buildCodingFixture() {
     "# Incident Escalation & Refund Policy Runbook",
     "",
     "## Tier 1 Triage",
-    ...Array.from({ length: 40 }, (_, i) => `- Step ${i + 1}: Verify alert metadata and customer account status before escalating.`),
+    ...Array.from({ length: 244 }, (_, i) => `- Step ${i + 1}: Verify alert metadata and customer account status before escalating.`),
     "",
     "## Hard Compliance Constraints",
     "- Never issue refunds above $500 without Finance VP written sign-off.",
@@ -184,6 +186,17 @@ function runAblation() {
       track1["evoi-engine"].tokens += tok(evoiOut, t.file);
       if (evoiOut.includes(t.needle)) track1["evoi-engine"].solved++;
     }
+
+    const runbookPath = "docs/runbooks/incident-policy.md";
+    const excerpt = renderDocSearch(fx.root, "Hard Compliance Constraints", { configDir: fx.cfgDir });
+    const docPacket = queryContext(fx.ctx, { query: "Hard Compliance Constraints", scope: "docs", configDir: fx.cfgDir });
+    const docs = {
+      targetRecall: Number(excerpt.includes("Finance VP written sign-off") && renderContextPacket(docPacket).includes("Finance VP written sign-off")),
+      wholeTokens: tok(fx.runbookFile, runbookPath),
+      excerptTokens: tok(excerpt, runbookPath),
+    };
+    docs.reductionPct = 100 * (1 - docs.excerptTokens / docs.wholeTokens);
+    if (docs.targetRecall !== 1 || docs.reductionPct <= 80) throw new Error("Track 1b failed document recall or reduction.");
 
     // -------------------------------------------------------------------------
     // Track 2: Silence / False-Premise Abstention & Novelty Skipping
@@ -363,6 +376,7 @@ function runAblation() {
       measuredAt: new Date().toISOString().slice(0, 10),
       node: process.version,
       track1_retrieval: track1,
+      track1b_document_retrieval: docs,
       track2_silence: track2,
       track3_handoff: track3,
       track4_modeled_economics: economics,
@@ -371,6 +385,8 @@ function runAblation() {
     if (fx.stores.indexFile) closeIndex(fx.stores.indexFile);
     closeSymbolIndex(fx.root, fx.cfgDir);
     closeSymbolIndex(fx.root);
+    closeDocIndex(fx.root, fx.cfgDir);
+    closeDocIndex(fx.root);
     rmSync(fx.root, { recursive: true, force: true });
   }
 }
@@ -390,6 +406,9 @@ if (asJson) {
   console.log(`  existing-snout (60L trim) solved ${t1["existing-snout"].solved}/${t1["existing-snout"].total}  tokens ${t1["existing-snout"].tokens}  (${pct(t1["existing-snout"].tokens, t1.native.tokens)} vs native — misses deep symbol)`);
   console.log(`  symbol-index (SQLite)     solved ${t1["symbol-index"].solved}/${t1["symbol-index"].total}  tokens ${t1["symbol-index"].tokens}  (${pct(t1["symbol-index"].tokens, t1.native.tokens)} vs native)`);
   console.log(`  evoi-engine (unified)     solved ${t1["evoi-engine"].solved}/${t1["evoi-engine"].total}  tokens ${t1["evoi-engine"].tokens}  (${pct(t1["evoi-engine"].tokens, t1.native.tokens)} vs native)\n`);
+  const docs = result.track1b_document_retrieval;
+  console.log("TRACK 1b — DOCUMENT SECTION RETRIEVAL");
+  console.log(`  target recall ${docs.targetRecall}/1; ${docs.excerptTokens} vs ${docs.wholeTokens} estimated tokens (${docs.reductionPct.toFixed(1)}% reduction)\n`);
 
   console.log("TRACK 2 — SILENCE GATE & NOVELTY SKIPPING");
   console.log(`  false-premise abstention  ${t2.falsePremiseAbstained}/${t2.falsePremiseTotal} abstained (${t2.falsePremiseTokens} wasted tokens)`);

@@ -4,6 +4,11 @@
 
 Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims.md).
 
+- Claude Code and Codex automatically save a reusable local handoff when substantive work stops or
+  compacts. Repeated checkpoints update one packet per session.
+- `snout docs` retrieves cited sections from project runbooks, specs and configuration. MCP clients
+  can opt in to `snout_doc_search`.
+
 - Snout installs as a Codex plugin: `codex plugin marketplace add biffbuster/snout-context`, then
   `codex plugin add snout@snout-context`. It runs the same hooks as `snout init codex`, adds the
   memory skill, and starts Snout's MCP server from npm at the plugin's version. In a project that

@@ -42,6 +42,16 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/dist/snout.mjs\" hook codex PreCompact --plugin"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
