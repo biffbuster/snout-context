@@ -55,7 +55,7 @@ import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
 import { auditCi, renderCi } from "./audit/ci.js";
 import { docWindow, type DocWindow } from "./gate/longdoc.js";
-import { afterCompaction, asksToContinue, captureSession, COMMITS, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
+import { afterCompaction, asksToContinue, captureSession, COMMITS, continuesWork, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, LEFT_OFF_DAYS, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
 import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
 import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, type ImportResult } from "./memory/history.js";
@@ -76,6 +76,7 @@ import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } f
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { handoffFromFacts, listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
@@ -691,6 +692,8 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
   if (cfg.memory === false || replayDir) return "";
   try {
     let left = "";
+    let handoffShown = false;
+    const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4000) : MEMORY_BUDGET;
     if (state.turn === 1) {
       try {
         // A session cut off before its last Stop has no card yet, or an old one (catchUpSession).
@@ -698,8 +701,32 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           try { catchUpSession(paths.projectDir, paths.snoutDir, state.session); } catch (err) { recordError("catchUp", err); }
         }
         const claims = staleClaims(storesFor(paths.projectDir, paths.snoutDir, configDir()), paths.projectDir);
-        // Pass recent working cards so branch-scoped leftOff() can recover unfinished work on the active branch.
-        left = leftOff(workCards(paths.snoutDir, 10).filter((c) => c.session !== state.session).map((c) => withoutStaleClaims(c, claims)), { ...workingState(paths.projectDir), prompt });
+        const cards = workCards(paths.snoutDir, 10).filter((c) => c.session !== state.session);
+        const ws = workingState(paths.projectDir);
+        const now = Date.now();
+        const newest = Date.parse(cards[0]?.updated ?? "");
+        const handoff = (asksToContinue(prompt) || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
+          branch: ws.branch, cfg,
+          select(packet) {
+            const at = Date.parse(packet.createdAt);
+            if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
+                now - at > LEFT_OFF_DAYS * 86_400_000 || at < newest) return false;
+            const files = packet.changedFiles.map((f) => f.path);
+            const dirty = files.some((path) => ws.dirty.has(path));
+            const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+            return (branchMatches || dirty) &&
+              !!(dirty || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+              continuesWork(prompt, files);
+          },
+        }) : null;
+        if (handoff) {
+          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty });
+          if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
+            left = rendered;
+            handoffShown = true;
+          }
+        }
+        if (!left) left = leftOff(cards.map((c) => withoutStaleClaims(c, claims)), { ...ws, prompt });
       } catch (err) {
         recordError("leftOff", err);
       }
@@ -707,7 +734,6 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
     const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
     const shown = new Set(state.notesShown ?? []);
     const admitted = recallable(stores, [sessionViewer(paths.projectDir, stores.project)]).filter((o) => !shown.has(factKey(o)) && !heldBack(o, paths.projectDir));
-    const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4000) : MEMORY_BUDGET;
     // One budget for everything this prompt gets: where the last session left off comes first, the notes get the rest.
     const leftTokens = left ? estimateTokens(Buffer.byteLength(left), "x.md") : 0;
     if (leftTokens > budget) left = "";
@@ -725,7 +751,7 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
       appendRow(join(paths.snoutDir, "recall.jsonl"), {
         ts: new Date().toISOString(), session: state.session, turn: state.turn, kind: "inject", items: block.items, dropped: block.dropped,
         tokensEst: block.tokensEst + (left ? estimateTokens(Buffer.byteLength(left), "x.md") : 0), budget, injected,
-        ...(left ? { leftOff: estimateTokens(Buffer.byteLength(left), "x.md"), leftShown } : {}),
+        ...(left ? { leftOff: estimateTokens(Buffer.byteLength(left), "x.md"), leftShown, ...(handoffShown ? { handoff: true } : {}) } : {}),
       });
     }
     if (!injected) return leftShown ? left : "";

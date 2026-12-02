@@ -104,19 +104,28 @@ that fail.
 
 ## Case study
 
-`npm run eval:case-study` runs offline and checks all 12 authored tasks. Each
-starting fixture fails verification and each reference answer passes. The
-handoff tasks also exercise both sides of the source hook with saved transcripts.
+`npm run eval:case-study` runs offline and checks all 12 tasks. Each
+starting fixture fails verification and each reference answer passes. Document
+answers accept the exact line or a cited range of up to 25 lines containing the
+answer. Handoff tasks replay both source hooks and verify first-prompt delivery,
+including a fixture whose live limits change after the source checkpoint.
 
-A live study requires an explicit `--live --agent codex|claude --max-usd <cap>`
-and the selected provider's API key in the parent process. The CLI uses a
-disposable loopback token. The runner checks the pinned model and budgets each
-request before dispatch. It interleaves the native and Snout arms with identical
+A live study requires `--live --agent codex|claude --max-usd <threshold>`. API
+mode uses a provider key in the parent process, a loopback token for the CLI,
+and checks the pinned model and budget per request. `--plan` uses the CLI's
+subscription login and checks an API-equivalent estimate between trials.
+Plan mode can cross that threshold on the last trial. Codex retains its
+subscription login while ignoring its user configuration, including global
+MCP servers. The runner refuses to start with standalone Codex hooks that
+could affect either arm. It interleaves the native and Snout arms with identical
 user prompts and writes the build hashes, trials, reservations and report next to
-the selected `--out` path. Resume with the same path and frozen inputs. On
+the selected `--out` path. Trial rows and reports include observed Snout MCP calls.
+Resume with the same path and frozen inputs. On
 Windows, set `CODEX_CLI_JS` or `CLAUDE_BIN` if the harness is outside the standard
 npm path.
 
-The tasks are synthetic. Handoff receivers use identical upstream facts from a
-fixture. Live outcomes would measure those receivers on this set. A public
+The tasks are synthetic. Both arms get the same raw prior transcript. The Snout
+arm also gets a checkpoint produced by replaying the source Stop hook. Handoff
+trials check that the receiver got it on the first prompt. The latency comparison
+uses cold hooks in the Snout arm. A public
 cost-per-solved-task claim needs a separate held-out run on real tasks.
