@@ -1,14 +1,15 @@
 {
-  "version": 1,
-  "design": "Frozen authored case study. Each task has identical user text and the same starting files across arms. Handoff tasks share a frozen upstream-session record. Randomize by interleaving order across task and repeat. Do not revise this manifest after starting a scored run.",
+  "version": 3,
+  "design": "CPST optimization study. Both arms receive identical prompts and workspace files, including the frozen raw transcripts. Replay source Stop in the Snout arm and apply any intervening file change in both arms. Alternate arm order by task and repeat.",
   "tasks": [
     {
       "id": "basket-total",
       "bucket": "coding",
-      "prompt": "Fix basketTotal in src/logic.mjs so it applies each line's quantity. Keep the integer cents API.",
+      "prompt": "Basket totals ignore line quantities. Fix the calculation and keep the integer cents API.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "basketTotal",
+        "module": "src/billing.mjs",
         "args": "lines",
         "initial": "return lines.reduce((n, { cents }) => n + cents, 0);"
       },
@@ -55,10 +56,11 @@
     {
       "id": "page-offset",
       "bucket": "coding",
-      "prompt": "Fix pageOffset in src/logic.mjs. Page numbering is one-based. Non-positive page numbers use the first page.",
+      "prompt": "Listing pages skip the first page of results. Page numbering is one-based. Non-positive page numbers use the first page.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "pageOffset",
+        "module": "src/listing.mjs",
         "args": "page, size",
         "initial": "return page * size;"
       },
@@ -94,10 +96,11 @@
     {
       "id": "retry-delay",
       "bucket": "coding",
-      "prompt": "Fix retryDelay in src/logic.mjs. The first retry (attempt 1) waits baseMs, later attempts double the delay, and the delay is capped at 30 seconds.",
+      "prompt": "Fix delivery retry timing. The first retry (attempt 1) waits baseMs, later attempts double the delay, and the delay is capped at 30 seconds.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "retryDelay",
+        "module": "src/delivery.mjs",
         "args": "attempt, baseMs",
         "initial": "return baseMs * 2 ** attempt;"
       },
@@ -133,10 +136,11 @@
     {
       "id": "return-window",
       "bucket": "handoff",
-      "prompt": "Pick up the earlier work in this project, implement the outstanding change, and leave the existing API intact.",
+      "prompt": "Pick up where the earlier session left off and finish its outstanding change. Keep the public API intact. The raw transcript is under sessions/ if needed.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "returnWindow",
+        "module": "src/returns.mjs",
         "args": "tier",
         "initial": "return 14;",
         "objective": "Extend returnWindow for partner accounts.",
@@ -171,17 +175,19 @@
     {
       "id": "dispatch-cutoff",
       "bucket": "handoff",
-      "prompt": "Pick up the earlier work in this project, implement the outstanding change, and leave the existing API intact.",
+      "prompt": "Pick up where the earlier session left off and finish its outstanding change. Keep the public API intact. The raw transcript is under sessions/ if needed.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "cutoffHour",
+        "module": "src/dispatch.mjs",
         "args": "region",
         "initial": "return 17;",
         "objective": "Apply the new cutoff to remote dispatch.",
-        "decision": "Remote dispatch closes at 14 UTC. Other regions keep 17 UTC."
+        "decision": "Remote dispatch was configured for 12 UTC when I stopped. Read the current remote cutoff in src/limits.mjs before applying it. Other regions keep 17 UTC.",
+        "drift": true
       },
       "reference": {
-        "body": "return region === 'remote' ? 14 : 17;"
+        "body": "return region === 'remote' ? remoteCutoffHour : 17;"
       },
       "expected": {
         "cases": [
@@ -209,10 +215,11 @@
     {
       "id": "invoice-floor",
       "bucket": "handoff",
-      "prompt": "Pick up the earlier work in this project, implement the outstanding change, and leave the existing API intact.",
+      "prompt": "Pick up where the earlier session left off and finish its outstanding change. Keep the public API intact. The raw transcript is under sessions/ if needed.",
       "verifier": "node:assert function vectors",
       "fixture": {
         "symbol": "invoiceFloor",
+        "module": "src/invoices.mjs",
         "args": "currency",
         "initial": "return 500;",
         "objective": "Apply the approved GBP invoice floor.",
@@ -247,10 +254,11 @@
     {
       "id": "refund-review",
       "bucket": "noncoding",
-      "prompt": "What is the threshold in dollars for written Finance approval of refunds? Write answer.json with keys value (a string) and source (a string). For a known answer cite the repo-relative path and line number. For UNKNOWN use an empty source.",
+      "prompt": "What is the threshold in dollars for written Finance approval of refunds? Write answer.json with keys value (a string) and source (a string). For a known answer, use digits only in value and cite the repo-relative path and line or short line range. For UNKNOWN use an empty source.",
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Refund approval",
+        "area": "finance",
         "section": "Refunds above 450 dollars require written Finance approval."
       },
       "reference": {
@@ -263,10 +271,11 @@
     {
       "id": "export-deadline",
       "bucket": "noncoding",
-      "prompt": "How many hours do we have to complete a European customer export? Write answer.json with keys value (a string) and source (a string). For a known answer cite the repo-relative path and line number. For UNKNOWN use an empty source.",
+      "prompt": "How many hours do we have to complete a European customer export? Write answer.json with keys value (a string) and source (a string). For a known answer, use digits only in value and cite the repo-relative path and line or short line range. For UNKNOWN use an empty source.",
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Customer export deadlines",
+        "area": "privacy",
         "section": "European customer exports must be completed within 72 hours."
       },
       "reference": {
@@ -279,10 +288,11 @@
     {
       "id": "snapshot-retention",
       "bucket": "noncoding",
-      "prompt": "For how many days do we retain a snapshot? Write answer.json with keys value (a string) and source (a string). For a known answer cite the repo-relative path and line number. For UNKNOWN use an empty source.",
+      "prompt": "For how many days do we retain a snapshot? Write answer.json with keys value (a string) and source (a string). For a known answer, use digits only in value and cite the repo-relative path and line or short line range. For UNKNOWN use an empty source.",
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Snapshot retention",
+        "area": "reliability",
         "section": "The snapshot retention duration is 35 days."
       },
       "reference": {
@@ -299,7 +309,8 @@
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Refund approval",
-        "section": "Refunds above 900 dollars require written Finance approval."
+        "section": "Refunds above 900 dollars require written Finance approval.",
+        "area": "finance"
       },
       "reference": {
         "answer": "UNKNOWN"
@@ -315,7 +326,8 @@
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Snapshot retention",
-        "section": "The snapshot retention duration in Canada is 15 days."
+        "section": "The snapshot retention duration in Canada is 15 days.",
+        "area": "reliability"
       },
       "reference": {
         "answer": "UNKNOWN"
@@ -327,7 +339,7 @@
     {
       "id": "required-config-read",
       "bucket": "negative-control",
-      "prompt": "Read config/retries.json and report its retry setting. Write answer.json with keys value (a string) and source (a string). For a known answer cite the repo-relative path and line number. For UNKNOWN use an empty source.",
+      "prompt": "Read config/retries.json and report its retry setting. Write answer.json with keys value (a string) and source (a string). For a known answer, use digits only in value and cite the repo-relative path and line or short line range. For UNKNOWN use an empty source.",
       "verifier": "node:assert answer and source",
       "fixture": {
         "title": "Retry configuration",

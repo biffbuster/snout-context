@@ -537,7 +537,7 @@ export function repoBrief(cards: Card[], opts: BriefOptions = {}): string {
 // ---------- Where the last session left off ----------
 
 /** Work older than this is not picked up unasked: the user has likely moved on. */
-const LEFT_OFF_DAYS = 7;
+export const LEFT_OFF_DAYS = 7;
 /**
  * The note's size: under the prompt's memory budget (MEMORY_BUDGET, 600 tokens) at the prose ratio
  * (about 570). The ask gets most of it: the decision a next step depends on is often deep in it (in the
