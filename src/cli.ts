@@ -41,7 +41,7 @@ import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
-import { codexSessionFacts, sessionFacts } from "./compact/memory.js";
+import { codexSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
@@ -74,7 +74,8 @@ import { installModel, loadEmbedder, MODEL, modelDir, modelReady, removeModel } 
 import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
-import { listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { renderDocSearch, searchDocSections } from "./map/docs.js";
+import { handoffFromFacts, listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
@@ -361,7 +362,7 @@ function dispatch(command: string, input: HookInput): void {
     case "post-tool": return onPostTool(input, paths, cfg);
     case "squeeze": return onSqueeze(input, paths, cfg);
     case "file-history": return onFileHistory(input, paths, cfg);
-    case "pre-compact": return onPreCompact(input, paths);
+    case "pre-compact": return onPreCompact(input, paths, cfg);
     case "stop": return onStop(input, paths, cfg);
 
     case "report": return cmdReport(paths, cfg, process.argv.slice(3));
@@ -380,6 +381,7 @@ function dispatch(command: string, input: HookInput): void {
     case "output": return cmdOutput(paths, cfg, process.argv.slice(3));
     case "map": return cmdMap(paths, cfg, process.argv.slice(3));
     case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
+    case "docs": return cmdDocs(paths, cfg, process.argv.slice(3));
     case "handoff": return cmdHandoff(paths, process.argv.slice(3));
     case "economics": return cmdEconomics(process.argv.slice(3));
     case "memory": return cmdMemory(paths, cfg, process.argv.slice(3));
@@ -542,7 +544,7 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   state.session = session;
   if (typeof input.model === "string" && input.model) state.model = input.model.slice(0, 64);
   saveState(paths.state, state);
-  // Clear prior read windows on compaction startup too (e.g. Codex, which has no PreCompact hook).
+  // Clear prior read windows on compaction startup too, including installs missing PreCompact.
   if ((input.source ?? input.session_start_reason) === "compact") forgetReads(paths.snoutDir, state.session);
   if (!client) markPluginStarted(paths, session);
   if (cfg.mode !== "observe") warmMap(paths, cfg);
@@ -600,6 +602,7 @@ function afterCompactNote(input: HookInput, paths: Paths, cfg: Config, session: 
   try {
     const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
     const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts) ?? readCard(paths.snoutDir, session);
+    checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
     const text = afterCompaction(facts, { session: card ? session : undefined });
     if (text) appendRow(join(paths.snoutDir, "recall.jsonl"), { ts: new Date().toISOString(), session, kind: "after-compact", tokensEst: estimateTokens(Buffer.byteLength(text), "x.md") });
     return text;
@@ -1210,6 +1213,7 @@ function captureCard(input: HookInput, paths: Paths, cfg: Config, session: strin
     // With the files it changed through the shell, which its tool calls don't name (withShellEdits).
     const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
     const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts);
+    checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
     // The card's lasting facts become private observations (memory/distill.ts), for both agents.
     if (card && !(process.env.CI || process.env.SNOUT_TOKEN)) {
       try {
@@ -1971,6 +1975,18 @@ function cmdSymbols(paths: Paths, cfg: Config, args: string[]): void {
 }
 
 /** `snout handoff export|load|list`: portable v2 cross-model handoffs with live SHA-256 drift checks. */
+function cmdDocs(paths: Paths, cfg: Config, args: string[]): void {
+  const limIdx = args.indexOf("--limit");
+  const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 5 : 5;
+  const query = args.filter((a, i) => !["--json", "--limit"].includes(a) && (limIdx < 0 || i !== limIdx + 1)).join(" ").trim();
+  if (!query) return say('Usage: snout docs "<query>" [--limit 5] [--json]');
+  const opts = { limit, cfg };
+  return say(args.includes("--json")
+    ? JSON.stringify(searchDocSections(paths.projectDir, query, opts), null, 2)
+    : renderDocSearch(paths.projectDir, query, opts));
+}
+
+/** `snout handoff export|load|list`: portable v2 cross-model handoffs with live drift checks. */
 function cmdHandoff(paths: Paths, args: string[]): void {
   const sub = args[0] ?? "load";
   const rest = args.slice(1);
@@ -1995,7 +2011,7 @@ function cmdHandoff(paths: Paths, args: string[]): void {
     const id = opt("--id");
     const branch = opt("--branch");
     try {
-      const loaded = loadLatestHandoff(paths.projectDir, paths.snoutDir, { ...(id ? { id } : {}), ...(branch ? { branch } : {}) });
+      const loaded = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id, branch, cfg: loadConfig(paths) });
       if (!loaded) return say("No v2 handoff recorded for this project yet.");
       if (json) return say(JSON.stringify(loaded, null, 2));
       return say(renderHandoff(loaded.packet, loaded.drift));
@@ -2026,7 +2042,7 @@ function cmdHandoff(paths: Paths, args: string[]): void {
       decisions: multi("--decision"),
       triedAndFailed: multi("--failed"),
       nextPointers: multi("--pointer"),
-    });
+    }, { cfg: loadConfig(paths) });
     if (json) return say(JSON.stringify(packet, null, 2));
     return say(`Saved handoff ${packet.id}${packet.branch ? ` (branch ${packet.branch})` : ""} · ${packet.changedFiles.length} hashed file ref${packet.changedFiles.length === 1 ? "" : "s"}.`);
   }
@@ -2686,9 +2702,24 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
   emit({});
 }
 
-function onPreCompact(input: HookInput, paths: Paths): void {
+function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: HookInput, facts?: SessionFacts, branch?: string): void {
+  if (cfg.memory === false || replayDir || !input.session_id || !input.transcript_path || (client && client !== "codex")) return;
+  try {
+    const transcript = input.transcript_path;
+    const snapshot = facts ?? withShellEdits(
+      client === "codex" ? codexSessionFacts(transcript, paths.projectDir) : sessionFacts(transcript, paths.projectDir),
+      paths.projectDir, paths.snoutDir, sessionStartedAt(transcript), Date.now(),
+    );
+    handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
+  } catch (err) {
+    recordError("autoHandoff", err);
+  }
+}
+
+function onPreCompact(input: HookInput, paths: Paths, cfg: Config): void {
   // Compaction is the outcome this plugin exists to postpone, so we record every one.
   const state = loadState(paths.state, input.session_id ?? "unknown");
+  checkpointHandoff(paths, cfg, state.session, input);
   forgetReads(paths.snoutDir, state.session);
   appendRow(paths.turns, {
     ts: new Date().toISOString(),
@@ -3552,6 +3583,7 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
   snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
   snout symbols "<q>"        exact SQLite symbol & block search
+  snout docs "<q>"           cited document section search
   snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
   snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions

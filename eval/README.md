@@ -101,3 +101,22 @@ anything:
 
 Adding a case that the rules already pass teaches nothing. The useful cases are the ones
 that fail.
+
+## Case study
+
+`npm run eval:case-study` runs offline and checks all 12 authored tasks. Each
+starting fixture fails verification and each reference answer passes. The
+handoff tasks also exercise both sides of the source hook with saved transcripts.
+
+A live study requires an explicit `--live --agent codex|claude --max-usd <cap>`
+and the selected provider's API key in the parent process. The CLI uses a
+disposable loopback token. The runner checks the pinned model and budgets each
+request before dispatch. It interleaves the native and Snout arms with identical
+user prompts and writes the build hashes, trials, reservations and report next to
+the selected `--out` path. Resume with the same path and frozen inputs. On
+Windows, set `CODEX_CLI_JS` or `CLAUDE_BIN` if the harness is outside the standard
+npm path.
+
+The tasks are synthetic. Handoff receivers use identical upstream facts from a
+fixture. Live outcomes would measure those receivers on this set. A public
+cost-per-solved-task claim needs a separate held-out run on real tasks.

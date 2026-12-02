@@ -42,6 +42,7 @@ export function codexRows(lines: Iterable<string>): string[] {
     if (!p || typeof p !== "object") continue;
     if (row.type === "session_meta" || row.type === "turn_context") {
       if (typeof p.cwd === "string") cwd = p.cwd;
+      if (typeof p.model === "string") push({ type: "model", model: p.model });
       continue;
     }
     if (row.type === "event_msg") {

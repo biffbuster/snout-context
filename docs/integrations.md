@@ -7,7 +7,7 @@ it do.
 | --- | --- | --- | --- |
 | Claude Code | Plugin hooks | Trims bulk reads, attaches an outline | Tested live |
 | Gemini CLI | `BeforeTool` / `AfterTool` hooks | Trims bulk reads by rewriting offset and limit | Tested against the documented hook format |
-| Codex CLI | `PreToolUse` / `PostToolUse` / `SessionStart` / `UserPromptSubmit` / `Stop` hooks | Denies ambiguous bulk prints; trims a single literal PowerShell generated/vendored read; session memory | Deny, 60-line trim and manual compaction tested live on Windows |
+| Codex CLI | `PreToolUse` / `PostToolUse` / `SessionStart` / `UserPromptSubmit` / `PreCompact` / `Stop` hooks | Denies ambiguous bulk prints; trims a single literal PowerShell generated/vendored read; session memory | Deny, 60-line trim and manual compaction tested live on Windows |
 | Cursor | `beforeReadFile` / `beforeShellExecution` hooks | Denies bulk reads (Cursor hooks can't trim) | Tested against the documented hook format |
 | Copilot, Windsurf, Cline, Zed and other MCP clients | MCP server | Offers `snout_read`, which returns bulk files as head plus outline | Tested with a scripted MCP session |
 
@@ -38,7 +38,7 @@ codex plugin marketplace add biffbuster/snout-context
 codex plugin add snout@snout-context
 ```
 
-The plugin runs the same five hooks as `snout init codex` from its own copy of Snout, gives Codex the
+The plugin runs the same six hooks as `snout init codex` from its own copy of Snout, gives Codex the
 memory skill, and starts Snout's MCP server with `npx usesnout@<plugin version>`, so the first
 session needs Node and a network connection. (Codex fills in the plugin's folder in hook commands
 but not in a plugin's MCP server command, so the server can't run from the plugin's copy.) Codex
@@ -55,13 +55,14 @@ cd your-project
 snout init codex         # writes .codex/hooks.json
 ```
 
-`snout init codex` installs PreToolUse, PostToolUse, SessionStart, UserPromptSubmit and Stop.
-Stop writes the session's record from its transcript. SessionStart adds one line when earlier
+`snout init codex` installs PreToolUse, PostToolUse, SessionStart, UserPromptSubmit, PreCompact and Stop.
+Stop writes the session's record from its transcript. Stop and PreCompact save a handoff when
+the transcript contains substantive work. SessionStart adds one line when earlier
 sessions are on record, and Snout's MCP server (`snout_memory_search` and `snout_memory_fetch`) lets
 Codex search and open them ([memory](memory.md)). Re-running it
 replaces Snout's own entries and keeps other tools' hooks. Codex loads project hooks only in a
 trusted folder, and runs a new hook only after you approve it. Open Codex in the project once,
-trust the folder, and approve the five Snout hooks with `/hooks`. Until then the hooks are skipped
+trust the folder, and approve the six Snout hooks with `/hooks`. Until then the hooks are skipped
 without any error. A `codex exec --ephemeral` session has no transcript, so it leaves no record.
 
 Codex reads files through shell commands, so Snout gates whole-file prints such as

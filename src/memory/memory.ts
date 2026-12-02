@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync 
 import { isAbsolute, join, relative, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { GOAL_CHARS, PASSED, STOP_CLAUSE, stopsSession, type SessionFacts } from "../compact/memory.js";
+import { GOAL_CHARS, PASSED, stopsSession, withoutStops, type SessionFacts } from "../compact/memory.js";
 import { writeAtomic } from "../util/atomic.js";
 import { safeText } from "../util/safe.js";
 import { adjacent, closestInMeaning, distinctWords, identsIn, indexForms, MEANING_ALONE, nameForms, namesFile, namesTopic, TOPIC_WORDS, pathsIn, sharedWords, variants, wordForms } from "./retrieve.js";
@@ -619,18 +619,6 @@ export function leftOff(cards: Card[], opts: LeftOffOptions = {}): string {
   let text = lines.join("\n");
   while (text.length > limit && lines.length > 2) { lines.pop(); cut = true; text = lines.join("\n"); }
   return cut ? text + pointer : text;
-}
-
-/** A request without where it said that session should stop: those sentences (stopsSession), and the clause inside a longer one. */
-function withoutStops(text: string): { text: string; stopped: boolean } {
-  let stopped = false;
-  const kept = text.split(/(?<=[.!?])\s+/).flatMap((p) => {
-    if (stopsSession(p)) { stopped = true; return []; }
-    const q = p.replace(STOP_CLAUSE, "");
-    if (q !== p) stopped = true;
-    return [q];
-  });
-  return stopped && kept.length ? { text: kept.join(" "), stopped } : { text, stopped: false };
 }
 
 // ---------- After a compaction ----------

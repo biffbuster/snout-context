@@ -21,7 +21,7 @@ export interface Price {
   /** Fast mode input and output; cache multipliers apply on top. */
   fast?: { input: number; output: number };
   /** Long-context tier multipliers applied when total prompt input tokens exceed aboveTokens. */
-  tiers?: { aboveTokens: number; multiplier: number }[];
+  tiers?: { aboveTokens: number; multiplier: number; outputMultiplier?: number }[];
 }
 
 const claude = (input: number, cacheRead: number, output: number, fast?: Price["fast"], tiers?: Price["tiers"]): Price => ({
@@ -35,7 +35,7 @@ const claude = (input: number, cacheRead: number, output: number, fast?: Price["
 });
 const openai = (input: number, cacheRead: number, output: number, cacheWrite = 0): Price => ({ input, cacheWrite5m: cacheWrite, cacheWrite1h: cacheWrite, cacheRead, output });
 
-export const PRICES_AS_OF = "2026-11-30";
+export const PRICES_AS_OF = "2026-12-01";
 
 export const PRICES: Record<string, Price> = {
   "claude-fable-5-1": claude(10, 0.25, 50),
@@ -60,6 +60,10 @@ export const PRICES: Record<string, Price> = {
   "claude-haiku-5-5": claude(0.1, 0.01, 0.5, undefined, [{ aboveTokens: 100_000, multiplier: 5 }]),
   "claude-haiku-4-5": claude(1, 0.1, 5),
   "claude-3-5-haiku": claude(0.8, 0.08, 4),
+  "gpt-6.2-sol": {
+    ...openai(2, 0.1, 10, 2.5), cacheWrite1h: 5, fast: { input: 4, output: 20 },
+    tiers: [{ aboveTokens: 272_000, multiplier: 2, outputMultiplier: 1.5 }],
+  },
   "gpt-6.1-sol": openai(2, 0.1, 10, 2.5),
   "gpt-6-astra": openai(10, 1, 50, 12.5),
   "gpt-6-sol": openai(2, 0.2, 10, 2.5),
@@ -117,14 +121,18 @@ export function costOf(model: string, u: Usage, configDir?: string): number | nu
   // Long-context tier multiplier applies when a single request's prompt exceeds aboveTokens.
   const promptTokens = u.input + u.cacheWrite5m + u.cacheWrite1h + u.cacheRead;
   let tierMult = 1;
+  let outputMult = 1;
   if (p.tiers) {
     for (const t of p.tiers) {
-      if (promptTokens > t.aboveTokens && t.multiplier > tierMult) tierMult = t.multiplier;
+      if (promptTokens > t.aboveTokens && t.multiplier > tierMult) {
+        tierMult = t.multiplier;
+        outputMult = t.outputMultiplier ?? t.multiplier;
+      }
     }
   }
   // Fast mode raises the base rates; cache writes and reads keep their multiples of input.
   const scale = (u.fast && p.fast ? p.fast.input / p.input : 1) * tierMult;
-  const output = (u.fast && p.fast ? p.fast.output : p.output) * tierMult;
+  const output = (u.fast && p.fast ? p.fast.output : p.output) * outputMult;
   return (
     (u.input * p.input * scale + u.cacheWrite5m * p.cacheWrite5m * scale + u.cacheWrite1h * p.cacheWrite1h * scale + u.cacheRead * p.cacheRead * scale + u.output * output) /
     1_000_000
