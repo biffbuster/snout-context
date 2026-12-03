@@ -37,6 +37,9 @@ test("renderHandoff keeps immutable prefix byte-identical when files drift on di
 
     const before = loadLatestHandoff(root, snoutDir, { id: pkt.id });
     const mdBefore = renderHandoff(before.packet, before.drift);
+    const asPrompt = renderHandoff(before.packet, before.drift, 1550, { dirty: new Set() });
+    assert.match(asPrompt, /Verify the named live files and proceed if the decision and next step are clear\. Open the memory skill or prior session only for a missing detail/);
+    assert.doesNotMatch(mdBefore, /Open the memory skill/);
 
     // Mutate file on disk -> live drift happens
     writeFileSync(join(root, "src/pay.ts"), "export const FEE = 250;\n");

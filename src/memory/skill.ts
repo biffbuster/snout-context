@@ -19,20 +19,21 @@ import { approved, lessonCite } from "./review.js";
 import { listObservations, type Observation, type Stores } from "./store.js";
 
 export const MEMORY_SKILL_NAME = "snout-memory";
+const PREVIOUS_MEMORY_SKILL_HASH = "5188bbc85d3fbe63b85b6d13f44d3b6e1d0d2bd4128cab0043fbcbffcd7bd3af";
 
 export const MEMORY_SKILL = `---
 name: snout-memory
-description: When to search Snout's memory of this project (earlier sessions, approved lessons, its commit, PR and CI history), when to skip it, and when to propose a lesson. Use at the start of a task that continues earlier work, depends on how something was run, set up or decided here, or fixes something that used to work; and after a test passes or the user gives a decision or correction.
+description: Search Snout project memory for details missing from the prompt and its handoff, or propose a verified lesson when that tool is available. If the handoff gives the decision and next step, check the live files and continue without opening this skill.
 ---
 
 # Snout memory
 
-Snout keeps records of earlier sessions here, lessons the user approved, and
-the project's imported history: commits, PRs and failed CI runs. You get them only when you ask:
+Snout keeps earlier sessions, approved lessons, and imported commits, PRs and CI runs.
+A handoff may already cover what you need. Check the named files and search only for a missing detail:
 \`snout_memory_search\` with a few words, then \`snout_memory_fetch\` to open one.
 
 Search when the task:
-- continues earlier work here, or the session's first line names a session that left work unfinished;
+- continues earlier work and needs a detail the prompt and its handoff did not supply;
 - depends on a decision, format, rule or setting that the prompt refers to but doesn't give
   ("in the format finance gave us", "payroll's new rule");
 - runs, tests or sets up something new to you here, or hits an error that may have been met before;
@@ -40,7 +41,7 @@ Search when the task:
   that changed it, naming its file in the query ("what changed in src/x.go").
 
 Skip memory when:
-- the prompt and code give everything the task needs and nothing changed recently;
+- the prompt or its handoff gives what you need after checking the live files;
 - the task is self-contained: a typo, a question about code in front of you;
 - you already searched for it this session;
 - the memory tools are missing or say memory is off: don't look for records.
@@ -79,7 +80,9 @@ export function installMemorySkill(projectDir: string): string | null {
 /** `snout init codex --remove`: takes the memory skill out, only if it is still Snout's text. */
 export function removeMemorySkill(projectDir: string): string | null {
   const file = codexSkillFile(projectDir);
-  if (!existsSync(file) || readFileSync(file, "utf8") !== MEMORY_SKILL) return null;
+  if (!existsSync(file)) return null;
+  const content = readFileSync(file, "utf8");
+  if (content !== MEMORY_SKILL && createHash("sha256").update(content).digest("hex") !== PREVIOUS_MEMORY_SKILL_HASH) return null;
   rmSync(dirname(file), { recursive: true, force: true });
   return file;
 }

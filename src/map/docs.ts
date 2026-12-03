@@ -31,9 +31,17 @@ const DOC = /\.(?:mdx?|txt|rst|ya?ml|toml|json)$/i;
 const MAX_BYTES = 512 * 1024;
 const SKIP_WORDS = new Set(["is", "of", "in", "to", "on", "it", "at", "by", "as", "or", "do", "an", "be", "we", "me", "doc", "docs", "document", "section", "policy", "runbook", "find", "locate", "tell", "describe", "explain", "configured", "defined"]);
 
+function normWord(w: string): string {
+  if (w.length < 4 || !/^[a-z]+$/.test(w)) return w;
+  if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+  if (w.length > 4 && /(?:ch|sh|x|z|s)es$/.test(w)) return w.slice(0, -2);
+  if (w.endsWith("s") && !/(?:ss|us|is)$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
 function words(text: string): string[] {
   const split = text.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase();
-  return [...new Set(split.match(/[\p{L}\p{N}]+/gu) ?? [])];
+  return [...new Set((split.match(/[\p{L}\p{N}]+/gu) ?? []).map(normWord))];
 }
 
 function jsonHeadings(text: string): Heading[] {
@@ -144,6 +152,10 @@ function openDocs(file: string): DatabaseSync | null {
       CREATE INDEX IF NOT EXISTS doc_sections_path ON doc_sections(path);
       CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(heading, body);
     `);
+    const version = (db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version ?? 0;
+    if (version !== 2) {
+      db.exec("DELETE FROM doc_fts; DELETE FROM doc_sections; DELETE FROM doc_files; PRAGMA user_version = 2;");
+    }
     databases.set(file, db);
     return db;
   } catch {
@@ -222,36 +234,57 @@ export function searchDocSections(projectDir: string, query: string, opts: Searc
     return file ? [{ path, abs: file.abs, mtime: file.stat.mtimeMs, size: file.stat.size }] : [];
   });
   const db = openDocs(docIndexFile(root, opts.configDir));
-  let sections: IndexedSection[] | undefined;
-  if (db) {
+  const ftsQuery = (op: "AND" | "OR"): IndexedSection[] | undefined => {
+    if (!db) return undefined;
     try {
       syncDocs(db, files);
-      sections = db.prepare(`
+      return db.prepare(`
         WITH hits AS MATERIALIZED (
           SELECT rowid, body, bm25(doc_fts, 4, 1) AS rank
           FROM doc_fts WHERE doc_fts MATCH ? ORDER BY rank LIMIT 100
         )
         SELECT d.path, d.title, d.startLine, d.endLine, h.body, h.rank
         FROM hits h JOIN doc_sections d ON d.id = h.rowid
-      `).all(tokens.map((token) => `"${token}"`).join(" AND ")) as unknown as IndexedSection[];
+      `).all(tokens.map((token) => `"${token}"`).join(` ${op} `)) as unknown as IndexedSection[];
     } catch {
       closeDocIndex(root, opts.configDir);
+      return undefined;
     }
+  };
+  let allSections: IndexedSection[] | undefined;
+  const loadFallback = () => (allSections ??= files.flatMap((file) => readSections(file) ?? []));
+  const scoreSections = (candidates: IndexedSection[], minMatches: number) =>
+    candidates.flatMap(({ body, rank, ...section }) => {
+      const heading = new Set(words(section.title));
+      const content = new Set(body.split(" "));
+      const matched = tokens.filter((token) => heading.has(token) || content.has(token)).length;
+      if (matched < minMatches) return [];
+      const titleMatches = tokens.filter((token) => heading.has(token)).length;
+      const exact = matched === tokens.length && titleMatches === tokens.length && tokens.length === heading.size;
+      const score = exact
+        ? 1
+        : matched === tokens.length
+          ? 0.72 + 0.22 * titleMatches / tokens.length
+          : 0.58 + 0.14 * (matched / tokens.length) + 0.14 * (titleMatches / tokens.length);
+      return [{ ...section, exact, score, matched, rank: rank ?? 0 }];
+    });
+  let hits = scoreSections(ftsQuery("AND") ?? loadFallback(), tokens.length);
+  if (!hits.length && tokens.length >= 4) {
+    const quorum = Math.max(3, Math.ceil(tokens.length * 0.75));
+    hits = scoreSections(ftsQuery("OR") ?? loadFallback(), quorum);
   }
-  sections ??= files.flatMap((file) => readSections(file) ?? []);
-  const hits = sections.flatMap(({ body, rank, ...section }) => {
-    const heading = new Set(words(section.title));
-    const content = new Set(body.split(" "));
-    if (!tokens.every((token) => heading.has(token) || content.has(token))) return [];
-    const titleMatches = tokens.filter((token) => heading.has(token)).length;
-    const exact = titleMatches === tokens.length && tokens.length === heading.size;
-    return [{ ...section, exact, score: exact ? 1 : 0.72 + 0.22 * titleMatches / tokens.length, rank: rank ?? 0 }];
-  });
-  hits.sort((a, b) => b.score - a.score || a.rank - b.rank || a.path.localeCompare(b.path) || a.startLine - b.startLine);
+  // Drop enclosing ancestor sections whenever a narrower child section matches at least as many query terms.
+  const specific = hits.filter((p) => !hits.some((c) =>
+    c.path === p.path && c.matched >= p.matched &&
+    c.startLine >= p.startLine && c.endLine <= p.endLine &&
+    (c.startLine > p.startLine || c.endLine < p.endLine)));
+  specific.sort((a, b) =>
+    b.matched - a.matched || b.score - a.score ||
+    (a.endLine - a.startLine) - (b.endLine - b.startLine) ||
+    a.rank - b.rank || a.path.localeCompare(b.path) || a.startLine - b.startLine);
   const limit = Math.max(1, Math.min(20, opts.limit ?? 5));
   const picked: DocHit[] = [];
-  for (const { rank: _rank, ...hit } of hits) {
-    // A matching child heading is usually more precise than the ancestor which contains it.
+  for (const { rank: _rank, matched: _matched, ...hit } of specific) {
     if (picked.some((p) => p.path === hit.path && hit.startLine <= p.endLine && hit.endLine >= p.startLine)) continue;
     picked.push(hit);
     if (picked.length >= limit) break;

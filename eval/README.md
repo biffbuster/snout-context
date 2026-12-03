@@ -114,13 +114,23 @@ A live study requires `--live --agent codex|claude --max-usd <threshold>`. API
 mode uses a provider key in the parent process, a loopback token for the CLI,
 and checks the pinned model and budget per request. `--plan` uses the CLI's
 subscription login and checks an API-equivalent estimate between trials.
-Plan mode can cross that threshold on the last trial. Codex retains its
+Codex plan mode prices each model request in the completed rollout for the
+CLI's exact thread and reconciles usage against the CLI turn totals. Missing,
+ambiguous or inconsistent receipts invalidate the trial. Plan mode can cross
+the threshold on the last trial. Codex retains its
 subscription login while ignoring its user configuration, including global
 MCP servers. The runner refuses to start with standalone Codex hooks that
-could affect either arm. It interleaves the native and Snout arms with identical
-user prompts and writes the build hashes, trials, reservations and report next to
-the selected `--out` path. Trial rows and reports include observed Snout MCP calls.
-Resume with the same path and frozen inputs. On
+could affect either arm or with enabled inherited system MCP servers. The Codex
+`snout-full` arm preapproves its five fixture-scoped read tools in the generated
+project config. With Codex, `--arms native,snout-hooks` compares the native arm
+against the same Snout hooks, skill and handoff checks with MCP servers absent.
+The runner interleaves the native
+and Snout arms with identical user prompts and writes the build hashes, trials,
+reservations and report next to the selected `--out` path. The frozen design
+includes the Codex CLI version. Trial rows and
+reports include observed Snout MCP calls and their success and failure counts
+in Codex. A Snout MCP approval-policy denial invalidates the trial and preserves
+its recorded usage. Resume with the same path and frozen inputs. On
 Windows, set `CODEX_CLI_JS` or `CLAUDE_BIN` if the harness is outside the standard
 npm path.
 

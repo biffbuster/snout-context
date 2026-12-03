@@ -322,7 +322,7 @@ test("after an import, the session-start line says the project's history can be 
   for (let i = 0; i < 18; i++) commit(f.proj, `docs/page${i}.md`, `# Page ${i}\n`, `Docs: page ${i}`, 8 - i * 0.1);
   assert.equal(snout(f, ["import"], env).status, 0);
   const line = start();
-  assert.match(line, /and so is its history \(20 commits, 1 PR, 1 failed CI run\)\. If this task .* or fixes something that used to work, search before you start: snout_memory_search/);
+  assert.match(line, /and so is its history \(20 commits, 1 PR, 1 failed CI run\)\. For details missing from the prompt or its handoff, use snout_memory_search/);
   assert.doesNotMatch(line, /Shard|timeout|token/i, "counts, nothing from the records");
 });
 

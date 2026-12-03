@@ -445,7 +445,7 @@ test("the session-start hint names, by id only, an earlier session whose work is
   hook(dir, "stop", { session_id: "s1", transcript_path: transcript });
   writeFileSync(join(dir, "src", "billing.js"), "export const total = (o) => Math.round(o.sum * 100) / 100;\n");
   const open = start("s2");
-  assert.match(open, /The session session:s1 left work unfinished here; to continue it, fetch that id\./);
+  assert.match(open, /The session session:s1 left work unfinished here\. Fetch that id if you still need a detail from it\./);
   assert.doesNotMatch(open, /invoice|rounding|billing/i, "nothing from the record");
   git(dir, "commit", "-qam", "Round invoice totals");
   assert.doesNotMatch(start("s3"), /unfinished/, "committed work is finished");
