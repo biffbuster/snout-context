@@ -14,6 +14,10 @@ next step with both of the earlier session's decisions in 38 of 40 runs with Sno
 40 without. A new Codex session picking up Claude Code's work did it in 36 of 40, and in 0 of 40
 without ([details](docs/archive/0.3.5/claims.md)). Those tasks were built to need the earlier session.
 
+In the [0.4.0 case study](docs/case-study-0.4.md) (144 valid trials across 12 fixed tasks, plus a
+separate real-repository handoff replay), estimated cost per solved handoff fell 31.2% on Claude
+Code and 38.5% on Codex, with zero denials on required reads ([current release claims](docs/claims.md)).
+
 ## Install
 
 Claude Code:
