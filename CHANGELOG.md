@@ -1,19 +1,22 @@
 # Changelog
 
-## Unreleased
-
-Not measured on agents. Nothing below is covered by [docs/claims.md](docs/claims.md).
+## 0.4.0 (2026-12-03)
 
 - Claude Code and Codex automatically save a reusable local handoff when substantive work stops or
-  compacts. Repeated checkpoints update one packet per session.
+  compacts. Repeated checkpoints update one packet per session. When you ask to resume, the first
+  prompt can include the earlier decision and next step, with a warning if the referenced files
+  changed. The agent checks the live files and looks up earlier work only for missing details.
 - `snout docs` retrieves cited sections from project runbooks, specs and configuration. MCP clients
-  can opt in to `snout_doc_search`.
+  can opt in to `snout_doc_search`. Search recognizes common plurals and prefers the narrower
+  section when it covers the same terms.
+- Snout's MCP tool descriptions are shorter. Benchmark reporting can now compare Codex with
+  Snout hooks alone and prices each model request separately.
 
 - Snout installs as a Codex plugin: `codex plugin marketplace add biffbuster/snout-context`, then
   `codex plugin add snout@snout-context`. It runs the same hooks as `snout init codex`, adds the
   memory skill, and starts Snout's MCP server from npm at the plugin's version. In a project that
-  also has `snout init codex`, the plugin's hooks stand down, so Snout runs once. Install and loading
-  were checked on Codex 0.163 and 0.171; a live session has not been run yet.
+  also has `snout init codex`, the plugin's hooks stand down, so Snout runs once. See
+  [Codex integration](docs/integrations.md#codex-cli) for account and hook setup.
 
 - After a compaction, the agent gets the session's exact facts back: the task as first asked, the
   latest request, your instructions as typed, the test command and how it last ended, files

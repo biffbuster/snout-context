@@ -1,6 +1,6 @@
 {
   "name": "snout",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "Better context for coding agents, carried across sessions: a local record of each session that the next one picks up, in Claude Code or Codex, the exact facts put back after a compaction, and what each session spent.",
   "author": {
     "name": "Snout contributors",

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { estimateTokens, writeHandoff } from "../dist/lib.mjs";
-import { grade, observations } from "../eval/case-study.mjs";
+import { closeDocIndex, estimateTokens, searchDocSections, writeHandoff } from "../dist/lib.mjs";
+import { codexPlanEntries, grade, install, observations } from "../eval/case-study.mjs";
 
 const cli = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 const ask = "Pick up where the earlier session left off.";
@@ -133,6 +133,89 @@ test("the grader accepts a cited span containing the answer", (t) => {
   check("docs/archive.md:176", false);
 });
 
+test("the Codex case study approves only the five exposed fixture tools", (t) => {
+  const { root } = fixture(t);
+  const { mcpFile } = install(root, root, process.env, "codex", "snout-full");
+  const tools = ["snout_read", "snout_code_search", "snout_doc_search", "snout_context_query", "snout_handoff_read"];
+  const config = readFileSync(join(root, ".codex", "config.toml"), "utf8");
+  const [server, ...toolConfig] = config.trimEnd().split("\n\n");
+  assert.match(server, /\nrequired = true$/);
+  assert.doesNotMatch(server, /approval_mode/);
+  assert.deepEqual(toolConfig, tools.map((tool) => `[mcp_servers.snout.tools.${tool}]\napproval_mode = "approve"`));
+  assert.deepEqual(JSON.parse(readFileSync(mcpFile, "utf8")).mcpServers.snout.args.slice(-2), ["--tools", tools.join(",")]);
+});
+
+test("the Codex hooks arm keeps the hooks and skill with an empty MCP registry", (t) => {
+  const hooks = fixture(t);
+  const full = fixture(t);
+  const { mcpFile } = install(hooks.root, hooks.root, process.env, "codex", "snout-hooks");
+  install(full.root, full.root, process.env, "codex", "snout-full");
+  assert.equal(readFileSync(join(hooks.root, ".codex", "config.toml"), "utf8"), "[mcp_servers]\n");
+  assert.deepEqual(JSON.parse(readFileSync(mcpFile, "utf8")), { mcpServers: {} });
+  for (const path of [".codex/hooks.json", ".agents/skills/snout-memory/SKILL.md"]) {
+    const installed = readFileSync(join(hooks.root, path), "utf8");
+    assert.ok(installed.length > 0);
+    assert.equal(installed, readFileSync(join(full.root, path), "utf8"));
+  }
+  assert.throws(() => install(hooks.root, hooks.root, process.env, "claude", "snout-hooks"), /only for Codex/);
+});
+
+test("Codex plan reconciles and prices each request below the long-context tier", async (t) => {
+  const { root, put } = fixture(t);
+  const threadId = "00000000-0000-4000-8000-000000000123";
+  const turnId = "fixture-turn";
+  const model = "gpt-6.2-sol";
+  const timestamp = "2026-11-01T12:00:00.000Z";
+  const usage = [
+    { input_tokens: 150000, cached_input_tokens: 100000, cache_write_input_tokens: 0, output_tokens: 1001, reasoning_output_tokens: 400, total_tokens: 151001 },
+    { input_tokens: 140000, cached_input_tokens: 130000, cache_write_input_tokens: 0, output_tokens: 751, reasoning_output_tokens: 301, total_tokens: 140751 },
+  ];
+  const total = Object.fromEntries(Object.keys(usage[0]).map((key) => [key, usage[0][key] + usage[1][key]]));
+  const encode = (rows) => rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+  const event = (type, payload) => ({ timestamp, type, payload });
+  const rollout = [
+    event("session_meta", { id: threadId, cwd: root }),
+    event("turn_context", { turn_id: turnId, model }),
+    ...usage.map((receipt, index) => event("token_usage_record", {
+      thread_id: threadId, turn_id: turnId, response_id: `fixture-response-${index}`,
+      usage: receipt, turn_token_usage: index === 0 ? receipt : total,
+    })),
+    event("event_msg", { type: "task_complete", turn_id: turnId }),
+  ];
+  const home = join(root, "codex-home");
+  const emit = (turn) => put("events.jsonl", encode([{ type: "thread.started", thread_id: threadId }, turn]));
+  const completed = { type: "turn.completed", usage: total };
+  const entries = () => codexPlanEntries(emit(completed), home, { waitMs: 0 });
+  const relativeRollout = `codex-home/sessions/2026/11/01/rollout-2026-11-01T12-00-00-${threadId}.jsonl`;
+  await assert.rejects(entries, /Missing matching Codex rollout/);
+  put(relativeRollout, encode(rollout.slice(0, -1)));
+  await assert.rejects(entries, /rollout did not finish/);
+  put(relativeRollout, encode(rollout));
+  const priced = await entries();
+  assert.equal(priced.error, undefined);
+  assert.deepEqual(priced.entries.map((entry) => [entry.model, entry.input, entry.cacheRead, entry.output, entry.reasoning]),
+    [[model, 50000, 100000, 601, 400], [model, 10000, 130000, 450, 301]]);
+  assert.ok(Math.abs(priced.entries.reduce((sum, entry) => sum + entry.costUsd, 0) - 0.16052) < 1e-12);
+  const modelMismatch = await codexPlanEntries(emit(completed), home, { waitMs: 0, expectedModel: "gpt-6.1-sol" });
+  assert.deepEqual(modelMismatch.entries, priced.entries);
+  assert.match(modelMismatch.error, /model differs from the requested model/);
+
+  const mismatch = { ...completed, usage: { ...total, cached_input_tokens: total.cached_input_tokens - 1 } };
+  await assert.rejects(codexPlanEntries(emit(mismatch), home, { waitMs: 0 }), /usage mismatch for cached_input_tokens/);
+  put(relativeRollout, encode([...rollout.slice(0, -1), event("event_msg", { type: "turn_aborted", turn_id: turnId })]));
+  const failed = await codexPlanEntries(emit({ type: "turn.failed" }), home, { waitMs: 0 });
+  assert.deepEqual(failed.entries, priced.entries);
+  assert.match(failed.error, /did not emit turn.completed/);
+
+  const legacy = usage.map((last, i) => event("event_msg", { type: "token_count",
+    info: { last_token_usage: last, total_token_usage: i === 0 ? last : total } }));
+  put(relativeRollout, encode([...rollout.slice(0, 2), legacy[0], ...legacy, rollout.at(-1)]));
+  assert.deepEqual(await entries(), priced);
+
+  put(relativeRollout.replace("/01/", "/02/"), encode(rollout));
+  await assert.rejects(entries, /Ambiguous matching Codex rollout/);
+});
+
 test("trial telemetry counts only Snout MCP calls within the total", (t) => {
   const { put } = fixture(t);
   const log = (rows) => put("events.jsonl", rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
@@ -142,9 +225,73 @@ test("trial telemetry counts only Snout MCP calls within the total", (t) => {
     { id: "b", type: "tool_use", name: "Read" },
   ] } }]);
   assert.deepEqual(observations("claude", claude), { toolCalls: 2, snoutToolCalls: 1 });
-  const codex = log([
-    { type: "item.completed", item: { id: "a", type: "mcp_tool_call", server: "snout" } },
-    { type: "item.completed", item: { id: "b", type: "mcp_tool_call", server: "other" } },
-  ]);
-  assert.deepEqual(observations("codex", codex), { toolCalls: 2, snoutToolCalls: 1 });
+});
+
+test("Codex counts Snout outcomes and reports an approval-policy denial as a trial error", (t) => {
+  const { put } = fixture(t);
+  const log = (rows) => put("events.jsonl", rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const tool = { id: "item_3", type: "mcp_tool_call", server: "snout", tool: "snout_doc_search",
+    arguments: { query: "lunar relay calibration identifier", limit: 1 } };
+  const started = { type: "item.started", item: { ...tool, result: null, error: null, status: "in_progress" } };
+  const complete = (fields) => ({ type: "item.completed", item: { ...tool, ...fields } });
+  const found = complete({ result: { content: [{ type: "text", text: "VIOLET-SATURN-3817" }] },
+    error: null, status: "completed" });
+  const message = "MCP tool call requires approval, but approval policy is never";
+  const denied = { result: null, error: { message }, status: "failed" };
+  const other = complete({ ...denied, id: "item_4", server: "other", tool: "search" });
+  const failed = complete({ ...denied, id: "item_5", error: { message: "Search timed out" } });
+  const counts = { toolCalls: 3, snoutToolCalls: 2, snoutToolSuccesses: 1, snoutToolFailures: 1 };
+  assert.deepEqual(observations("codex", log([started, found, found, other, failed])), counts);
+  assert.deepEqual(observations("codex", log([started, found, other, failed, complete({ ...denied, id: "item_6" })])),
+    { ...counts, toolCalls: 4, snoutToolCalls: 3, snoutToolFailures: 2, error: message });
+});
+
+test("doc search handles plurals, 75% quorum fallback, child-section preference, and silence", (t) => {
+  const { root, put } = fixture(t);
+  const cfg = join(dirname(root), "snout-doc-cfg");
+  put("docs/billing-policy.md", [
+    "# finance operational guide",
+    "General finance operations overview.",
+    "",
+    "## Refund approval",
+    "Refunds above 450 dollars require written Finance approval.",
+  ].join("\n") + "\n");
+  put("docs/compliance-eu.md", [
+    "# privacy operational guide",
+    "General privacy operations overview.",
+    "",
+    "## Customer export deadlines",
+    "European customer exports must be completed within 72 hours.",
+  ].join("\n") + "\n");
+
+  const checkAll = (label) => {
+    const plural = searchDocSections(root, "customer export deadline hours", { configDir: cfg });
+    assert.equal(plural[0]?.path, "docs/compliance-eu.md", `${label}: plural path`);
+    assert.deepEqual([plural[0]?.startLine, plural[0]?.endLine], [4, 5], `${label}: plural range`);
+
+    const quorum = searchDocSections(root, "refund approval threshold dollars", { configDir: cfg });
+    assert.equal(quorum[0]?.path, "docs/billing-policy.md", `${label}: quorum path`);
+    assert.deepEqual([quorum[0]?.startLine, quorum[0]?.endLine], [4, 5], `${label}: quorum range`);
+
+    const child = searchDocSections(root, "written Finance approval refunds", { configDir: cfg });
+    assert.equal(child[0]?.path, "docs/billing-policy.md", `${label}: child path`);
+    assert.deepEqual([child[0]?.startLine, child[0]?.endLine], [4, 5], `${label}: child beats H1 parent`);
+
+    assert.equal(searchDocSections(root, "refund approval Zorbinia", { configDir: cfg }).length, 0, `${label}: unknown entity`);
+    assert.equal(searchDocSections(root, "refund approval orbital greenhouse target", { configDir: cfg }).length, 0, `${label}: weak match`);
+  };
+
+  try {
+    checkAll("fts");
+    const prev = process.env.SNOUT_INDEX;
+    process.env.SNOUT_INDEX = "off";
+    try {
+      checkAll("fallback");
+    } finally {
+      if (prev === undefined) delete process.env.SNOUT_INDEX;
+      else process.env.SNOUT_INDEX = prev;
+    }
+  } finally {
+    closeDocIndex(root, cfg);
+  }
 });
