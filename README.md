@@ -4,10 +4,14 @@
 [![CI](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml/badge.svg)](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Better context for coding agents, carried across sessions. Snout keeps the work going where an
-agent's context runs out: in a new session, after a compaction, and when you switch between Claude
-Code and Codex. It records what each session did, puts the session's exact facts back after a
-compaction, and shows what each session spent.
+Smarter context for coding agents, carried across sessions. Snout saves your project's decisions,
+failed approaches, and changed files so a new session can pick up the work. Handoffs work in the
+same local project across Claude Code, Codex, Antigravity, and Gemini CLI. Snout flags files that
+changed since the handoff so the receiver knows what to check.
+
+Compaction recovery is available in Claude Code, Codex, and Gemini CLI. Spend reporting uses
+the usage records from Claude Code and Codex. See the [integration guide](docs/integrations.md)
+for setup and verification details.
 
 Runs locally, no account. On 20 handoffs written for Snout, a new Claude Code session finished the
 next step with both of the earlier session's decisions in 38 of 40 runs with Snout 0.3.5 and in 0 of
@@ -16,7 +20,8 @@ without ([details](docs/archive/0.3.5/claims.md)). Those tasks were built to nee
 
 In the [0.4.0 case study](docs/case-study-0.4.md) (144 valid trials across 12 fixed tasks, plus a
 separate real-repository handoff replay), estimated cost per solved handoff fell 31.2% on Claude
-Code and 38.5% on Codex, with zero denials on required reads ([current release claims](docs/claims.md)).
+Code and 38.5% on Codex. These results apply to the 0.4.0 handoff fixtures and tested model settings.
+See [release claims](docs/claims.md) for the current release's evidence.
 
 ## Install
 
@@ -35,11 +40,11 @@ codex plugin marketplace add biffbuster/snout-context
 codex plugin add snout@snout-context
 ```
 
-Codex per project, Cursor or Gemini CLI:
+Codex per project, Antigravity, Gemini CLI or Cursor:
 
 ```bash
 npm install -g usesnout
-snout init codex        # or cursor, gemini
+snout init antigravity  # or agy, codex, gemini, cursor
 ```
 
 **Memory carries the work from one session to the next.** On this machine, Snout records each session: what was

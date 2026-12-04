@@ -294,7 +294,7 @@ function failedRuns(projectDir: string, since: Date, known: Set<string>, env: No
 
 // ---------------------------------------------------------------- sessions
 
-interface Transcript { file: string; agent: Card["agent"]; key: string }
+interface Transcript { file: string; agent: "claude" | "codex"; key: string }
 
 /** A folder with symlinks resolved, for comparison: on macOS /var/folders/… is /private/var/folders/…. */
 function realDir(dir: string): string {

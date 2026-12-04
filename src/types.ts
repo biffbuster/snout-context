@@ -2,6 +2,7 @@
 
 export type Mode = "observe" | "advise" | "enforce";
 export type Verdict = "allow" | "ask" | "deny";
+export type SessionAgent = "claude" | "codex" | "gemini" | "antigravity";
 
 /** 0 = nothing usable, 1 = marginal, 2 = useful, 3 = essential. Matches the Jev Score levels. */
 export type ContextValue = 0 | 1 | 2 | 3;
@@ -36,6 +37,7 @@ export interface HookInput {
   tool_input?: Record<string, unknown>;
   /** What the tool returned. Shape varies by tool; read it through `responseText`. */
   tool_response?: unknown;
+  tool_error?: string;
   prompt?: string;
   session_start_reason?: string;
   /** SessionStart: "startup", "resume", "clear", "compact" or "fork". */
@@ -43,6 +45,8 @@ export interface HookInput {
   /** The model the session runs on; Claude Code sends it with SessionStart. */
   model?: string;
   compaction_reason?: string;
+  /** Antigravity Stop: the execution ended and no continuation or background work is active. */
+  antigravityIdle?: boolean;
 }
 
 export interface DecisionRow {
@@ -97,7 +101,7 @@ export interface TurnRow {
   ts: string;
   session: string;
   /** The agent whose turn it was. Rows from before 2026-10-16 have none (Claude Code). */
-  agent?: "claude" | "codex";
+  agent?: SessionAgent;
   turn: number;
   goalHash: string;
   decisions: Record<Verdict, number>;

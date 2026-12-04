@@ -38,8 +38,9 @@ if (shebangs !== 1 || !cli.startsWith("#!")) {
 
 // Prove the artifact actually loads and speaks the protocol before we ship it.
 const smoke = spawnSync(process.execPath, ["dist/snout.mjs", "version"], { encoding: "utf8" });
-if (smoke.status !== 0 || !/snout/.test(smoke.stdout)) {
-  throw new Error(`dist/snout.mjs failed to run: ${smoke.stderr || smoke.stdout}`);
+const { version } = JSON.parse(readFileSync("package.json", "utf8"));
+if (smoke.status !== 0 || smoke.stdout.trim() !== `snout ${version}`) {
+  throw new Error(`Expected the built CLI to report snout ${version}: ${smoke.stderr || smoke.stdout}`);
 }
 
 for (const f of ["dist/snout.mjs", "dist/lib.mjs"]) {

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+- First-class **Antigravity** continuity (`snout init antigravity` / `snout init agy`): installs the
+  `snout` hook group in `.agents/hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`,
+  `PostToolUse`, `Stop`) and the shared `.agents/skills/snout-memory/SKILL.md` skill without
+  touching other hook groups. Isolates per-conversation state, deduplicates `PreInvocation`
+  handoff injection across tool-loop calls, abstains cleanly on `PreToolUse` so Antigravity's
+  native permission policy is preserved, and parses Antigravity `transcript.jsonl` recordings
+  (including `<USER_REQUEST>` extraction, JSON-encoded tool arguments, exit-code pairing, and
+  strict `realpathSync` / 16 MB bounds). Verified live on Antigravity CLI on Windows.
+- Full six-hook **Gemini CLI** continuity (`snout init gemini`): wires `BeforeTool`, `AfterTool`,
+  `SessionStart`, `BeforeAgent`, `AfterAgent`, and `PreCompress` in `.gemini/settings.json` plus
+  `.gemini/skills/snout-memory/SKILL.md`, with atomic pre-compression checkpointing restored on the
+  next prompt and a hardened JSON / JSONL (`$set`, `$rewindTo`, `$patch`) session parser.
+- Four-way local cross-agent handoffs across **Claude Code, Codex, Antigravity, and Gemini CLI**
+  in the same repository, carrying verbatim constraints, prior failures, and live SHA-256 drift
+  warnings with zero cloud requirement.
+
 ## 0.4.0 (2026-12-03)
 
 - Claude Code and Codex automatically save a reusable local handoff when substantive work stops or

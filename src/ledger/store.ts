@@ -149,6 +149,10 @@ export interface SessionState {
   notesShown?: string[];
   /** Repo-map file paths already suggested in this session, so follow-up turns never repeat them. */
   mapShown?: string[];
+  /** Antigravity invocation receipt and local tool edits belong to this conversation. */
+  antigravityIdle?: boolean;
+  antigravityInvocation?: string;
+  antigravityEdits?: string[];
 }
 
 export function loadState(path: string, session: string): SessionState {

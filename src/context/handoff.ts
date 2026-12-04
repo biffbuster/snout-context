@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
 import type { Config } from "../config.js";
+import type { SessionAgent } from "../types.js";
 import { writeAtomic } from "../util/atomic.js";
 import { projectTextFile } from "../util/project-file.js";
 import { safeText } from "../util/safe.js";
@@ -244,7 +245,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
 /** Build one reusable checkpoint from facts already present in the session transcript. */
 export function handoffFromFacts(
   projectDir: string, snoutDir: string, facts: SessionFacts,
-  meta: { agent: "claude" | "codex"; session: string; model?: string; branch?: string; cfg?: Config },
+  meta: { agent: SessionAgent; session: string; model?: string; branch?: string; cfg?: Config },
 ): HandoffPacket | null {
   if (!meta.session || !(facts.changed.length || facts.todos.length || facts.error || (facts.test && !PASSED(facts.test.result)))) return null;
   const strip = (value: string) => withoutStops(value, false).text.trim();

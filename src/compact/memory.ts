@@ -12,6 +12,8 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { codexRows } from "./codex.js";
+import { readAntigravityTranscript } from "./antigravity.js";
+import { readGeminiTranscript } from "./gemini.js";
 import { minisweRows } from "./miniswe.js";
 
 const TAIL_BYTES = 16 * 1024 * 1024;
@@ -236,8 +238,9 @@ const OUTCOME_CHARS = 600;
  */
 export const GOAL_CHARS = 2000;
 
-function instructions(request: string): string[] {
-  return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) => x.length >= 15 && x.length <= 300 && !x.endsWith("?") && INSTRUCTION.test(x) && !stopsSession(x));
+function instructions(request: string, additionalRule?: RegExp): string[] {
+  return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
+    x.length >= 15 && x.length <= 300 && !x.endsWith("?") && (INSTRUCTION.test(x) || additionalRule?.test(x)) && !stopsSession(x));
 }
 
 /** What the user typed in this entry, or undefined when it isn't the user's message. */
@@ -255,7 +258,7 @@ export function sessionFacts(transcriptPath: string, projectDir: string): Sessio
   return factsFromClaudeRows(tail(transcriptPath).split("\n"), projectDir, first);
 }
 
-function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?: string): SessionFacts {
+function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?: string, additionalRule?: RegExp): SessionFacts {
   const rel = (p: string) => {
     if (!isAbsolute(p)) return p;
     const r = relative(projectDir, p);
@@ -282,7 +285,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         facts.goal ??= oneLine(request, GOAL_CHARS);
         facts.request = oneLine(request, 400);
         facts.said = [...(facts.said ?? []), oneLine(request, 2000)].slice(-SAID);
-        for (const r of instructions(request)) {
+        for (const r of instructions(request, additionalRule)) {
           const key = r.toLowerCase();
           facts.rules = [...facts.rules.filter((x) => x.toLowerCase() !== key), r];
         }
@@ -407,6 +410,23 @@ export function codexSessionFacts(transcriptPath: string, projectDir: string, ta
   const tailText = start ? raw.slice(raw.indexOf("\n") + 1) : raw;
   const lines = head.metaLine ? [head.metaLine, ...tailText.split(/\n/)] : tailText.split(/\n/);
   return factsFromClaudeRows(codexRows(lines), projectDir, head.first);
+}
+
+/** Gemini CLI JSON and JSONL recordings use the same fact extraction rules as the other agents. */
+const DECISIONS = /^(?:we (?:have )?decided\b|(?:the|our) decision is\b)/i;
+
+export function geminiSessionFacts(transcriptPath: string, projectDir: string, session?: string): { facts: SessionFacts; startedAt?: number } | null {
+  const transcript = readGeminiTranscript(transcriptPath, projectDir, session);
+  if (!transcript) return null;
+  return { facts: factsFromClaudeRows(transcript.rows, projectDir, undefined, DECISIONS), startedAt: transcript.startedAt };
+}
+
+/** Antigravity reads stay separate from edited files and never count as handoff changes. */
+export function antigravitySessionFacts(transcriptPath: string, projectDir: string, session?: string, cwd = projectDir) {
+  const transcript = readAntigravityTranscript(transcriptPath, projectDir, session, cwd);
+  if (!transcript) return null;
+  const { rows, ...metadata } = transcript;
+  return { ...metadata, facts: factsFromClaudeRows(rows, projectDir, undefined, DECISIONS) };
 }
 
 /** mini-swe-agent facts, by the same rules: its trajectory's messages read as Claude rows (compact/miniswe.ts). */

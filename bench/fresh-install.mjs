@@ -2,7 +2,8 @@
 /**
  * Gate 2, fresh install (docs/memory-gates.md), as a script. Installs this checkout the way the
  * README says, into an empty home and config folder, then runs stand-in sessions in a new Node
- * project for Claude Code and for Codex and records every piece of text Snout adds.
+ * project for Claude Code and Codex and records every piece of text Snout adds. The packed
+ * installation also runs the Antigravity and Gemini continuity suites.
  *
  *   Claude Code   the plugin as `claude plugin install` unpacks it (the package's own files, with
  *                 hooks/hooks.json), its hooks fired the way Claude Code fires them
@@ -23,14 +24,17 @@
  *                                                   with the build, for docs/claims.md to cite
  */
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stamp } from "./stamp.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const LABEL = process.argv.includes("--label") ? process.argv[process.argv.indexOf("--label") + 1] : "run";
+const outFlag = process.argv.indexOf("--out");
+const outFile = outFlag < 0 ? join(ROOT, "bench", "fresh-install", "results-" + LABEL + ".json") : resolve(process.argv[outFlag + 1]);
 const work = mkdtempSync(join(tmpdir(), "snout-fresh-"));
 const home = join(work, "home");
 const appData = join(home, "AppData", "Roaming");
@@ -40,20 +44,33 @@ for (const d of [home, appData, prefix]) mkdirSync(d, { recursive: true });
 // The user's environment, minus anything Snout reads, with an empty home and config folder.
 const ENV = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: appData, XDG_CONFIG_HOME: join(home, ".config"), npm_config_prefix: prefix, npm_config_cache: join(work, "npm-cache") };
 for (const k of Object.keys(ENV)) if (/^(SNOUT_|CLAUDE_|CODEX_)/.test(k)) delete ENV[k];
+delete ENV.CI; // These stand-in sessions exercise the normal local memory path.
+ENV.SNOUT_IMPORT = "off";
 const configDir = process.platform === "win32" ? join(appData, "snout") : join(home, ".config", "snout");
 
 const sh = (cmd, args, opts = {}) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, env: ENV, shell: process.platform === "win32" && !cmd.endsWith(".exe") && cmd !== process.execPath, ...opts });
+  const r = spawnSync(cmd, args, { encoding: "utf8", windowsHide: true, env: ENV, ...opts });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} exited ${r.status}: ${r.stderr}`);
   return r.stdout;
 };
 const tree = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map(String).sort() : []);
 
+function npmRunner() {
+  if (process.platform !== "win32") return (args, cwd) => sh("npm", args, { cwd });
+  // Invoke npm's JS entry point so Windows keeps arguments separate.
+  const where = spawnSync("where.exe", ["npm.cmd"], { encoding: "utf8", windowsHide: true });
+  const dirs = [dirname(process.execPath), ...(where.stdout ?? "").split(/\r?\n/).filter(Boolean).map(dirname)];
+  const cli = dirs.map((dir) => join(dir, "node_modules", "npm", "bin", "npm-cli.js")).find(existsSync);
+  if (!cli) throw new Error("Could not locate npm-cli.js for the Windows installation test");
+  return (args, cwd) => sh(process.execPath, [cli, ...args], { cwd });
+}
+const npm = npmRunner();
+
 // ---------------------------------------------------------------- install
 
-const tarball = join(work, sh("npm", ["pack", "--silent", "--pack-destination", work], { cwd: ROOT }).trim().split(/\r?\n/).pop());
+const tarball = join(work, npm(["pack", "--silent", "--pack-destination", work], ROOT).trim().split(/\r?\n/).pop());
 const homeBefore = tree(home);
-sh("npm", ["install", "-g", "--offline", "--no-audit", "--no-fund", "--prefix", prefix, tarball], { cwd: work });
+npm(["install", "-g", "--offline", "--no-audit", "--no-fund", "--prefix", prefix, tarball], work);
 const installed = join(prefix, process.platform === "win32" ? "" : "lib", "node_modules", "usesnout");
 const SNOUT = join(installed, "dist", "snout.mjs");
 const plugin = join(work, "plugin");
@@ -66,14 +83,9 @@ const pluginRoot = join(plugin, "package");
 function newProject(name) {
   const dir = join(work, name);
   mkdirSync(dir);
-  sh("git", ["init", "-q"], { cwd: dir });
-  sh("git", ["config", "user.email", "fresh@example.com"], { cwd: dir });
-  sh("git", ["config", "user.name", "Fresh Install"], { cwd: dir });
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fresh", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2));
   writeFileSync(join(dir, "add.js"), "export const add = (a, b) => a + b;\n");
   writeFileSync(join(dir, "add.test.js"), 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { add } from "./add.js";\ntest("add", () => assert.equal(add(1, 2), 3));\n');
-  sh("git", ["add", "-A"], { cwd: dir });
-  sh("git", ["commit", "-q", "-m", "Start"], { cwd: dir });
   return dir;
 }
 const PROJECTS = { claude: newProject("project-claude"), codex: newProject("project-codex") };
@@ -81,6 +93,20 @@ let project = PROJECTS.codex;
 const snout = (...args) => sh(process.execPath, [SNOUT, ...args], { cwd: project });
 snout("init", "codex");
 const homeAfterInstall = tree(home);
+
+/** Run the existing fixtures against the npm install by placing them beside its shipped dist. */
+function packedSuite(filename) {
+  const testDir = join(installed, "test");
+  mkdirSync(testDir, { recursive: true });
+  const file = join(testDir, filename);
+  copyFileSync(join(ROOT, "test", filename), file);
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], {
+    cwd: installed, env: ENV, encoding: "utf8", windowsHide: true, timeout: 90_000,
+  });
+  const count = (field) => Number(new RegExp("^# " + field + " (\\d+)\\r?$", "m").exec(run.stdout ?? "")?.[1] ?? 0);
+  if (run.status !== 0) console.error(run.error?.message ?? ((run.stderr ?? "") + (run.stdout ?? "")));
+  return { tests: count("tests"), passed: count("pass"), failed: count("fail"), skipped: count("skipped"), exitCode: run.status };
+}
 
 // ---------------------------------------------------------------- the stand-in agents
 
@@ -120,8 +146,7 @@ function session(agent, prompt, { runTests = false, final = "Done." } = {}) {
   fire(agent, "UserPromptSubmit", id, transcript, { prompt });
   if (agent === "claude") claude("user", prompt); else rollout("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] });
   if (runTests) {
-    const out = spawnSync("npm", ["test"], { cwd: project, encoding: "utf8", shell: process.platform === "win32", env: ENV, windowsHide: true });
-    const text = `${out.stdout}${out.stderr}`;
+    const text = npm(["test"], project);
     const call = `call_${uid()}`;
     if (agent === "claude") { claude("assistant", [{ type: "tool_use", id: call, name: "Bash", input: { command: "npm test" } }]); claude("user", [{ type: "tool_result", tool_use_id: call, content: text }]); }
     else { rollout("response_item", { type: "function_call", name: "shell_command", arguments: JSON.stringify({ command: "npm test" }), call_id: call }); rollout("response_item", { type: "function_call_output", call_id: call, output: text }); }
@@ -138,9 +163,21 @@ const userText = (rows) => rows.flatMap((r) => [r.out?.systemMessage].filter(Boo
 
 const FIX = "The add tests fail after my change. Run the tests and fix it.";
 const result = { label: LABEL, ranAt: new Date().toISOString(), measuredAt: new Date().toISOString(), ...stamp(), node: process.version, agents: {} };
+const defaultMode = snout("mode").match(/mode is "([^"]+)"/)?.[1];
+result.installVersion = snout("version").trim();
+const packaged = (path) => JSON.parse(readFileSync(join(installed, path), "utf8"));
+result.packedVersions = {
+  npm: packaged("package.json").version,
+  claude: packaged(".claude-plugin/plugin.json").version,
+  codex: packaged(".codex-plugin/plugin.json").version,
+  codexMcp: packaged("codex/mcp.json").mcpServers.snout.args.find((arg) => arg.startsWith("usesnout@")),
+};
+result.installedBundleSha256 = createHash("sha256").update(readFileSync(SNOUT)).digest("hex");
 for (const agent of ["claude", "codex"]) {
   project = PROJECTS[agent];
   snout("mode", "observe");
+  // This fixture checks context delivery with command hooks. The server has its own regression suite.
+  snout("fast", "off");
   const first = session(agent, "Add a subtract function to add.js and make sure the tests pass.", { runTests: true, final: "Added subtract; npm test passes." });
   const observe = session(agent, FIX);
   snout("mode", "enforce");
@@ -163,7 +200,7 @@ const indexFiles = tree(join(configDir, "index")).filter((f) => f.endsWith(".sql
 result.install = {
   homeWrittenAtInstall: homeAfterInstall.filter((f) => !homeBefore.includes(f) && !f.startsWith(".npm") && !f.includes("npm-cache")),
   codexFiles: tree(join(PROJECTS.codex, ".codex")),
-  defaultMode: "observe",
+  defaultMode,
 };
 result.index = { inConfig: indexFiles, inProject: Object.values(PROJECTS).flatMap((p) => tree(p)).filter((f) => /\.sqlite/.test(f)) };
 result.errors = said.filter((r) => r.error);
@@ -171,6 +208,12 @@ result.errors = said.filter((r) => r.error);
 const checks = [];
 const check = (name, ok) => checks.push({ name, ok: !!ok });
 check("nothing written to the home or config folder at install", result.install.homeWrittenAtInstall.length === 0);
+check("a fresh installation starts in observe mode", result.install.defaultMode === "observe");
+check("installed CLI, npm package, plugin versions and Codex MCP pin agree",
+  result.installVersion === "snout " + result.snoutVersion &&
+  ["npm", "claude", "codex"].every((name) => result.packedVersions[name] === result.snoutVersion) &&
+  result.packedVersions.codexMcp === "usesnout@" + result.snoutVersion);
+check("installed bundle is byte-identical to the candidate", result.installedBundleSha256 === result.bundleSha256);
 for (const agent of ["claude", "codex"]) {
   const a = result.agents[agent];
   check(`${agent}: in observe the agent gets the session-start line and no automatic note`, /1 earlier session is on record/.test(a.observe.agent) && !/Snout memory/.test(a.first.agent + a.observe.agent));
@@ -182,19 +225,31 @@ check("no hook failed or wrote to stderr", result.errors.length === 0);
 const sqlite = Number(process.versions.node.split(".")[0]) > 22 || (process.versions.node.startsWith("22.") && Number(process.versions.node.split(".")[1]) >= 13);
 if (sqlite) check("the local index is in the config folder, one per project", indexFiles.length === 2);
 check("no index file in the project", result.index.inProject.length === 0);
+for (const [agent, suite] of Object.entries({ antigravity: "v05-antigravity", gemini: "v05-gemini-parity" })) {
+  const resultOfSuite = packedSuite(suite + ".test.mjs");
+  result.agents[agent] = resultOfSuite;
+  const { tests, passed, failed, skipped, exitCode } = resultOfSuite;
+  check(agent + ": packed install passes continuity fixtures (" + passed + "/" + tests + ")",
+    exitCode === 0 && tests > 0 && passed === tests && failed === 0 && skipped === 0);
+}
 result.checks = checks;
 result.pass = checks.every((c) => c.ok);
 
-const outDir = join(ROOT, "bench", "fresh-install");
-mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, `results-${LABEL}.json`), `${JSON.stringify(result, null, 1)}\n`);
+mkdirSync(dirname(outFile), { recursive: true });
+writeFileSync(outFile, JSON.stringify(result, null, 1) + "\n");
 for (const c of checks) console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}`);
-console.log(`${result.pass ? "PASS" : "FAIL"}: bench/fresh-install/results-${LABEL}.json`);
+console.log((result.pass ? "PASS: " : "FAIL: ") + outFile);
 if (process.argv.includes("--record")) {
   const recorded = `fresh-install-${Date.now()}.json`;
   writeFileSync(join(ROOT, "bench", "ab-results", recorded), `${JSON.stringify(result, null, 1)}
 `);
   console.log(`Recorded for docs/claims.md: bench/ab-results/${recorded}${result.dirty ? " (src or dist uncommitted: stale for claims)" : ""}`);
 }
-try { rmSync(work, { recursive: true, force: true }); } catch { console.error(`left ${work} behind`); }
+try {
+  const scratch = relative(realpathSync(tmpdir()), realpathSync(work));
+  if (!/^snout-fresh-[^\\/]+$/.test(scratch)) throw new Error("unexpected scratch path");
+  rmSync(work, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+} catch (error) {
+  console.error("Could not clean up install scratch directory: " + error.message);
+}
 process.exitCode = result.pass ? 0 : 1;
