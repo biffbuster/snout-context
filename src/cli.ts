@@ -11,7 +11,7 @@
  * User-facing text goes in `systemMessage`, which the user reads and the model never sees.
  * We deliberately emit no `additionalContext` in Phase 0.
  */
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -31,17 +31,19 @@ import { estimateTokens, fmtTokens, readTranscriptUsage } from "./ledger/tokens.
 import { percentile, renderReport, totalsOf, JEV_USD_PER_MTOK } from "./ledger/report.js";
 import { claudeMdLine, tipsOf, type Tip } from "./ledger/tips.js";
 import { renderStatusline } from "./ledger/statusline.js";
-import type { Decision, DecisionRow, HookInput, TurnRow, Verdict } from "./types.js";
+import type { Decision, DecisionRow, HookInput, SessionAgent, TurnRow, Verdict } from "./types.js";
 import { debug, recordError } from "./util/log.js";
 import { safePath, safeText } from "./util/safe.js";
 import { writeAtomic } from "./util/atomic.js";
-import { AGENTS, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
-import { codexHooksBesidePlugin, initAgent, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
+import { AGENTS, canonicalAgent, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
+import { version as VERSION } from "../package.json";
+import { codexHooksBesidePlugin, initAgent, needsSharedSkill, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
 import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
-import { codexSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { editPath } from "./compact/recording.js";
 import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
@@ -80,7 +82,6 @@ import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
-const VERSION = "0.4.0";
 /** This bundle, by absolute path: what the gate hook runs. */
 const BIN = resolve(process.argv[1] ?? "dist/snout.mjs");
 
@@ -135,9 +136,12 @@ function main(): void {
   if (command === "init") return cmdInit(process.argv[3], input.cwd);
   const run = () => (command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>) : dispatch(command, input));
   // With meaning on (memory/semantic.ts), a prompt waits for its vectors first; the hook itself stays synchronous.
-  if ((command === "prompt-submit" || (command === "hook" && process.argv[4] === "UserPromptSubmit")) && meaningWanted(input)) {
+  const promptInput = command === "hook" && process.argv[3] === "gemini" && process.argv[4] === "BeforeAgent" && input
+    ? toInternal("gemini", "BeforeAgent", input as Record<string, unknown>)?.input : undefined;
+  const meaningInput = promptInput ?? input;
+  if ((promptInput || command === "prompt-submit" || (command === "hook" && process.argv[4] === "UserPromptSubmit")) && meaningWanted(meaningInput)) {
     pending = true;
-    void prepareMeaningFor(input).catch((err) => recordError("meaning", err)).finally(() => { run(); process.exit(0); });
+    void prepareMeaningFor(meaningInput).catch((err) => recordError("meaning", err)).finally(() => { run(); process.exit(0); });
     return;
   }
   run();
@@ -167,7 +171,12 @@ async function prepareMeaningFor(input: HookInput): Promise<void> {
  * instead of printed, so exactly one response reaches the agent.
  */
 function onAgentHook(agent: string | undefined, event: string, raw: Record<string, unknown>): void {
+  agent = canonicalAgent(agent);
   if (!isAgent(agent)) return say(`snout hook: unknown agent "${safeText(agent ?? "", 20)}". Supported: ${AGENTS.join(", ")}.`);
+  if ((agent === "gemini" || agent === "antigravity") && (!raw || typeof raw !== "object" || Array.isArray(raw))) {
+    if (!(agent === "antigravity" && event === "PreToolUse")) writeOut("{}");
+    return;
+  }
   // Codex runs a plugin's hooks and a project's side by side: where `snout init codex` set Snout
   // up, the plugin's copy does nothing, so Snout sees each event once.
   if (agent === "codex" && process.argv.includes(PLUGIN_FLAG) && codexHooksBesidePlugin(typeof raw.cwd === "string" ? raw.cwd : process.cwd())) return;
@@ -273,6 +282,7 @@ function cmdSpend(paths: Paths, args: string[]): void {
 }
 
 function cmdInit(agent: string | undefined, cwd?: string): void {
+  agent = canonicalAgent(agent);
   if (process.argv.includes("--remove")) return cmdRemove(agent, cwd);
   if (agent === "claude" || agent === "claude-code") {
     if (process.argv.includes("--mcp")) return initMcpOnly("claude", cwd, "Claude Code asks once before it starts a project's MCP server; approve snout. The plugin already gives it memory search and fetch; this is for Claude Code without the plugin.");
@@ -284,12 +294,23 @@ function cmdInit(agent: string | undefined, cwd?: string): void {
   try {
     const { file, events } = initAgent(agent, paths.projectDir);
     say(`snout init ${agent}: wrote ${toRel(file, paths.projectDir)} (${events.join(", ")}).`);
-    const mcp = addMcp(agent, paths.projectDir);
-    say(`MCP: registered snout in ${toRel(mcp, paths.projectDir)} (snout_read and shared memory: index, search, fetch, save).`);
+    if (agent === "antigravity") {
+      const skill = installMemorySkill(paths.projectDir, agent);
+      if (skill) say("Skill: wrote " + toRel(skill, paths.projectDir) + ".");
+      say("Open Antigravity in this workspace and review Snout's hooks with /hooks.");
+    } else {
+      const mcp = addMcp(agent, paths.projectDir);
+      say(`MCP: registered snout in ${toRel(mcp, paths.projectDir)} (snout_read and shared memory: index, search, fetch, save).`);
+    }
     if (agent === "codex") {
       const skill = installMemorySkill(paths.projectDir);
       if (skill) say(`Skill: wrote ${toRel(skill, paths.projectDir)}, which tells Codex when to search memory and when to skip it.`);
       say("Codex loads project hooks only in a trusted folder: open Codex here, trust the folder, then approve Snout's hooks with /hooks. If Snout's Codex plugin is installed too, its hooks stand down in this project, so Snout runs once.");
+    }
+    if (agent === "gemini") {
+      const skill = installMemorySkill(paths.projectDir, agent);
+      if (skill) say("Skill: wrote " + toRel(skill, paths.projectDir) + ".");
+      say("Gemini CLI loads project hooks in a trusted folder. Open Gemini here and review Snout's hooks with /hooks.");
     }
     const mode = loadConfig(paths).mode;
     say(mode === "observe" ? "Mode: observe (records reads and trims nothing; memory still shows). `snout mode enforce` makes it trim; `snout report` shows what it saw." : `Mode: ${mode}. \`snout report\` shows what it saw.`);
@@ -319,6 +340,7 @@ function removeMcpEntry(client: McpClient, projectDir: string): string {
 
 /** `snout init <agent> --remove`: undoes `snout init` for that agent in this project. */
 function cmdRemove(agent: string | undefined, cwd?: string): void {
+  agent = canonicalAgent(agent);
   const rest = "Snout's records stay in .snout/ until you delete that folder; the local fast-hook server, if running, stops after 30 idle minutes once no project still sends it gated calls.";
   if (agent === "claude" || agent === "claude-code") {
     const mcp = removeMcpEntry("claude", resolvePaths(cwd).projectDir);
@@ -329,8 +351,9 @@ function cmdRemove(agent: string | undefined, cwd?: string): void {
   const paths = resolvePaths(cwd);
   try {
     const { file, removed } = removeAgent(agent, paths.projectDir);
-    const mcp = removeMcpEntry(agent, paths.projectDir);
-    const skill = agent === "codex" ? removeMemorySkill(paths.projectDir) : null;
+    const mcp = agent === "antigravity" ? "" : removeMcpEntry(agent, paths.projectDir);
+    const skill = agent === "gemini" || ((agent === "codex" || agent === "antigravity") && !needsSharedSkill(agent, paths.projectDir))
+      ? removeMemorySkill(paths.projectDir, agent) : null;
     if (skill) say(`Removed ${toRel(skill, paths.projectDir)}.`);
     say(`${removed ? `Removed Snout's ${removed} hook entr${removed === 1 ? "y" : "ies"} from ${toRel(file, paths.projectDir)}; other hooks are untouched.` : `No Snout hooks in ${toRel(file, paths.projectDir)}.`}${mcp ? ` ${mcp}` : ""} ${rest}`);
   } catch (err) {
@@ -350,6 +373,7 @@ function dispatch(command: string, input: HookInput): void {
 
   // `snout replay` runs the real handlers against a temporary .snout directory, always enforcing.
   const paths = replayDir ? rebase(resolvePaths(input.cwd), replayDir) : resolvePaths(input.cwd);
+  if (client === "antigravity" && input.session_id) paths.state = antigravityState(paths.snoutDir, input.session_id);
   attach(paths);
   const cfg: Config = replayDir ? { ...loadConfig(paths), mode: "enforce" } : loadConfig(paths);
 
@@ -601,7 +625,8 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
 function afterCompactNote(input: HookInput, paths: Paths, cfg: Config, session: string): string {
   if ((input.source ?? input.session_start_reason) !== "compact" || cfg.memory === false || cfg.memoryCompact === false || !input.transcript_path || replayDir) return "";
   try {
-    const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
+    if (client === "gemini") return restoreGeminiCompaction(paths, cfg, session);
+    const facts = readHookFacts(input.transcript_path, paths)!;
     const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts) ?? readCard(paths.snoutDir, session);
     checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
     const text = afterCompaction(facts, { session: card ? session : undefined });
@@ -709,8 +734,11 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           branch: ws.branch, cfg,
           select(packet) {
             const at = Date.parse(packet.createdAt);
+            // These adapters refresh their card at the end of each turn. A byte-identical checkpoint
+            // keeps its original timestamp, so its own card is not evidence of newer work.
+            const sameWork = (packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
             if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
-                now - at > LEFT_OFF_DAYS * 86_400_000 || at < newest) return false;
+                now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
             const files = packet.changedFiles.map((f) => f.path);
             const dirty = files.some((path) => ws.dirty.has(path));
             const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
@@ -1211,16 +1239,25 @@ function withNote(response: unknown, text: string): unknown {
 }
 
 function onPromptSubmit(input: HookInput, paths: Paths, cfg: Config): void {
-  reviveServer(paths, cfg);
   const session = input.session_id ?? "unknown";
   const state = loadState(paths.state, session);
+  const hash = promptHash(input.prompt ?? "");
+  if (client === "antigravity") {
+    if (state.turn && state.goalHash === hash &&
+        (!state.antigravityIdle || (input.prompt_id !== undefined && input.prompt_id === state.antigravityInvocation))) return emit({});
+    state.antigravityIdle = false;
+    state.antigravityInvocation = input.prompt_id;
+    if (input.model) state.model = input.model.slice(0, 64);
+  }
+  reviveServer(paths, cfg);
   state.turn += 1;
-  state.goalHash = createHash("sha256").update(input.prompt ?? "").digest("hex").slice(0, 12);
+  state.goalHash = hash;
   const tip = coachPrompt(input.prompt ?? "", paths, cfg, state);
   const files = cfg.repoMap ? suggestFiles(input.prompt ?? "", paths, cfg, state) : "";
   // Only verified notes that fit (promptNotes). Earlier sessions' summaries are not added on their
   // own: they are records, not verified facts; `snout recall` and snout_memory_search find them on request.
-  const notes = promptNotes(input.prompt ?? "", paths, cfg, state);
+  const restored = client === "gemini" ? restoreGeminiCompaction(paths, cfg, session) : "";
+  const notes = restored || promptNotes(input.prompt ?? "", paths, cfg, state);
   saveState(paths.state, state);
   const context = [notes, files].filter(Boolean).join("\n\n");
   emit({
@@ -1229,7 +1266,24 @@ function onPromptSubmit(input: HookInput, paths: Paths, cfg: Config): void {
   });
 }
 
-const agentName = (): "claude" | "codex" => (client === "codex" ? "codex" : "claude");
+const promptHash = (prompt: string) => createHash("sha256").update(prompt).digest("hex").slice(0, 12);
+const antigravityState = (dir: string, session: string) => join(dir, "antigravity", createHash("sha256").update(session).digest("hex") + ".json");
+const agentName = (): SessionAgent => client === "gemini" || client === "codex" || client === "antigravity" ? client : "claude";
+
+function readHookFacts(transcript: string, paths: Paths, session?: string, cwd?: string): SessionFacts | null {
+  if (client === "gemini" || client === "antigravity") {
+    const parsed = client === "antigravity" ? antigravitySessionFacts(transcript, paths.projectDir, session, cwd)
+      : geminiSessionFacts(transcript, paths.projectDir, session);
+    if (!parsed) return null;
+    if (client === "antigravity" && session) {
+      const edits = loadState(paths.state, session).antigravityEdits ?? [];
+      parsed.facts.changed = [...new Set([...parsed.facts.changed, ...edits])].slice(0, 20);
+    }
+    return withShellEdits(parsed.facts, paths.projectDir, paths.snoutDir, parsed.startedAt, Date.now());
+  }
+  return withShellEdits(client === "codex" ? codexSessionFacts(transcript, paths.projectDir) : sessionFacts(transcript, paths.projectDir),
+    paths.projectDir, paths.snoutDir, sessionStartedAt(transcript), Date.now());
+}
 
 
 /** This session's memory card, refreshed from its transcript at each Stop. */
@@ -1237,7 +1291,8 @@ function captureCard(input: HookInput, paths: Paths, cfg: Config, session: strin
   if (cfg.memory === false || !input.transcript_path || replayDir) return;
   try {
     // With the files it changed through the shell, which its tool calls don't name (withShellEdits).
-    const facts = withShellEdits(client === "codex" ? codexSessionFacts(input.transcript_path, paths.projectDir) : sessionFacts(input.transcript_path, paths.projectDir), paths.projectDir, paths.snoutDir, sessionStartedAt(input.transcript_path), Date.now());
+    const facts = readHookFacts(input.transcript_path, paths, session, input.cwd);
+    if (!facts) return;
     const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts);
     checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
     // The card's lasting facts become private observations (memory/distill.ts), for both agents.
@@ -1256,7 +1311,7 @@ function captureCard(input: HookInput, paths: Paths, cfg: Config, session: strin
     }
     // Opt-in: one Jev call for the sentences not judged before. Stop is the turn's end, so the
     // agent waits on nothing, and the call has a hard 5 s timeout.
-    if (cfg.memoryJudge === "jev" && process.env.TYPESAFE_API_KEY) {
+    if (client !== "gemini" && client !== "antigravity" && cfg.memoryJudge === "jev" && process.env.TYPESAFE_API_KEY) {
       try {
         judgeAndSave(paths.snoutDir, session, prefCandidates([...facts.rules, facts.request, facts.goal]));
       } catch (err) {
@@ -2158,11 +2213,12 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
   // dumpTargets); targeted reads — grep, head, jq, a pipe — are what the deny points to.
   if (tool === "Bash") {
     const command = stringField(input.tool_input, "command");
-    const targets = command ? shellDumpTargets(command, paths.projectDir) : [];
+    const cwd = client === "antigravity" ? input.cwd ?? paths.projectDir : paths.projectDir;
+    const targets = command ? shellDumpTargets(command, cwd) : [];
     const state = loadState(paths.state, input.session_id ?? "unknown");
     // A ranged print (`sed -n '40,80p' f`, `head -n 40 f`, Get-Content -TotalCount) of lines
     // already in this agent's context, the file unchanged since: no agent answers that itself.
-    const range = command && cfg.repeatReads !== false && cfg.mode === "enforce" ? shellRangeRead(command, paths.projectDir) : null;
+    const range = command && cfg.repeatReads !== false && cfg.mode === "enforce" ? shellRangeRead(command, cwd) : null;
     if (range) {
       const rel = toRel(range.abs, paths.projectDir);
       const prior = repeatOf(paths.snoutDir, state.session, agentOf(input).agentId, range.abs, rel, range.window);
@@ -2177,9 +2233,9 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
       const g = classifyForGate(input, paths, cfg, state, absPath);
       // Allowed files are recorded by PostToolUse from what the command actually printed.
       if (g.d.verdict === "allow") continue;
-      if (client === "codex" && cfg.mode === "enforce" && g.d.verdict === "deny" && (g.d.rule === "generated" || g.d.rule === "vendored") && targets.length === 1 && command) {
+      if (nativePowerShell() && cfg.mode === "enforce" && g.d.verdict === "deny" && (g.d.rule === "generated" || g.d.rule === "vendored") && targets.length === 1 && command) {
         const head = headWindow(absPath);
-        const bounded = head && boundedPowerShellRead(command, paths.projectDir, absPath, head.lines);
+        const bounded = head && boundedPowerShellRead(command, cwd, absPath, head.lines);
         if (head && bounded) return trimShellResponse(input, paths, g, head, bounded);
       }
       recordRow(paths.ledger, g.row);
@@ -2250,20 +2306,21 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
 
 /** The gated read was a PowerShell command, so the agent's search hint is PowerShell too, on any OS. */
 let powerShellRead = false;
+const nativePowerShell = () => client === "codex" || client === "antigravity";
 
 function shellDumpTargets(command: string, cwd: string): string[] {
   const bash = dumpTargets(command, cwd);
-  return client === "codex" && bash.length === 0 ? powerShellTargets(command, cwd) : bash;
+  return nativePowerShell() && bash.length === 0 ? powerShellTargets(command, cwd) : bash;
 }
 
 /** A ranged print of one file's lines, in Bash or (for Codex on Windows) PowerShell. */
 function shellRangeRead(command: string, cwd: string): { abs: string; window: string } | null {
-  return rangeRead(command, cwd) ?? (client === "codex" ? powerShellRangeRead(command, cwd) : null);
+  return rangeRead(command, cwd) ?? (nativePowerShell() ? powerShellRangeRead(command, cwd) : null);
 }
 
 function shellReadTargets(command: string, cwd: string): string[] {
   const bash = readTargets(command, cwd);
-  return client === "codex" && bash.length === 0 ? powerShellTargets(command, cwd) : bash;
+  return nativePowerShell() && bash.length === 0 ? powerShellTargets(command, cwd) : bash;
 }
 
 function powerShellTargets(command: string, cwd: string): string[] {
@@ -2632,7 +2689,7 @@ function withAgentOverride(reason: string, rel: string): string {
 
 function agentSearchHint(rule: string, rel: string, oneLine: boolean): string {
   const hint = searchHint(rule, rel, { oneLine });
-  return client === "codex" && powerShellRead && hint ? powerShellSearchHint(rel) : hint;
+  return nativePowerShell() && powerShellRead && hint ? powerShellSearchHint(rel) : hint;
 }
 
 /**
@@ -2655,6 +2712,24 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
 
   const filePath = stringField(input.tool_input, "file_path") ?? stringField(input.tool_input, "notebook_path");
   const alreadyGated = Boolean(id && pending.pending?.[id]);
+  if (client === "antigravity") {
+    if (input.tool_error) {
+      // A failed execution is neither a read nor evidence that the user overrode a denial.
+      if (id && alreadyGated) {
+        delete pending.pending![id];
+        saveState(paths.state, pending);
+      }
+      return emit({});
+    }
+    if (input.tool_name === "Edit" || input.tool_name === "Write") {
+      const path = cfg.memory !== false && editPath(filePath, realpathSync(paths.projectDir));
+      if (path) {
+        state.antigravityEdits = [path, ...(state.antigravityEdits ?? []).filter((prior) => prior !== path)].slice(0, 20);
+        saveState(paths.state, state);
+      }
+      return emit({});
+    }
+  }
 
   // Remember what a completed Read returned, for the repeat-read skip.
   if (input.tool_name === "Read" && filePath) {
@@ -2672,10 +2747,11 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
     }
     // An output Claude Code saved to a file reached the agent as a 2 KB preview: nothing it printed counts as read.
     if (command && resp && typeof resp.stdout === "string" && resp.interrupted !== true && !outputSavedAside(resp)) {
-      for (const abs of shellDumpTargets(command, paths.projectDir)) {
+      const cwd = client === "antigravity" ? input.cwd ?? paths.projectDir : paths.projectDir;
+      for (const abs of shellDumpTargets(command, cwd)) {
         rememberRead(paths.snoutDir, state.session, agentOf(input).agentId, abs, toRel(abs, paths.projectDir), "full", state.turn, true);
       }
-      const range = shellRangeRead(command, paths.projectDir);
+      const range = shellRangeRead(command, cwd);
       if (range) rememberRead(paths.snoutDir, state.session, agentOf(input).agentId, range.abs, toRel(range.abs, paths.projectDir), range.window, state.turn, true);
     }
   }
@@ -2729,23 +2805,74 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
 }
 
 function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: HookInput, facts?: SessionFacts, branch?: string): void {
-  if (cfg.memory === false || replayDir || !input.session_id || !input.transcript_path || (client && client !== "codex")) return;
+  if (cfg.memory === false || replayDir || !input.session_id || !input.transcript_path || client === "cursor") return;
   try {
     const transcript = input.transcript_path;
-    const snapshot = facts ?? withShellEdits(
-      client === "codex" ? codexSessionFacts(transcript, paths.projectDir) : sessionFacts(transcript, paths.projectDir),
-      paths.projectDir, paths.snoutDir, sessionStartedAt(transcript), Date.now(),
-    );
-    handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
+    const snapshot = facts ?? readHookFacts(transcript, paths, session, input.cwd);
+    if (snapshot) handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
   } catch (err) {
     recordError("autoHandoff", err);
+  }
+}
+
+function geminiCompactFile(paths: Paths, session: string): string {
+  const id = createHash("sha256").update(session).digest("hex");
+  return join(paths.snoutDir, "gemini-compact", id + ".txt");
+}
+
+/** Gemini offers PreCompress, then the next prompt is the first of these hooks that can inject. */
+function saveGeminiCompaction(input: HookInput, paths: Paths, cfg: Config): void {
+  const session = input.session_id;
+  if (cfg.memory === false || !session || !input.transcript_path || replayDir) return;
+  try {
+    const facts = readHookFacts(input.transcript_path, paths, session);
+    if (!facts) return;
+    const card = captureSession(paths.snoutDir, paths.projectDir, session, "gemini", facts);
+    checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
+    if (cfg.memoryCompact === false) return;
+    const context = afterCompaction(facts, { session: card ? session : undefined });
+    const file = geminiCompactFile(paths, session);
+    if (context) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeAtomic(file, context);
+    } else rmSync(file, { force: true });
+  } catch (err) {
+    recordError("geminiPreCompress", err);
+  }
+}
+
+function restoreGeminiCompaction(paths: Paths, cfg: Config, session: string): string {
+  if (cfg.memory === false || cfg.memoryCompact === false || replayDir || session === "unknown") return "";
+  const file = geminiCompactFile(paths, session);
+  if (!existsSync(file)) return "";
+  const claimed = file + "." + process.pid;
+  try {
+    renameSync(file, claimed);
+  } catch {
+    return ""; // Another prompt hook already claimed it.
+  }
+  try {
+    const stat = lstatSync(claimed);
+    if (!stat.isFile() || stat.size > 12_000) return "";
+    const context = readFileSync(claimed, "utf8");
+    const tokensEst = estimateTokens(Buffer.byteLength(context), "x.md");
+    const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4000) : MEMORY_BUDGET;
+    if (!context || tokensEst > budget) return "";
+    appendRow(join(paths.snoutDir, "recall.jsonl"), { ts: new Date().toISOString(), session, kind: "after-compact", tokensEst });
+    return context;
+  } catch (err) {
+    recordError("geminiAfterCompress", err);
+    return "";
+  } finally {
+    try { rmSync(claimed, { force: true }); } catch (err) { recordError("geminiAfterCompressCleanup", err); }
   }
 }
 
 function onPreCompact(input: HookInput, paths: Paths, cfg: Config): void {
   // Compaction is the outcome this plugin exists to postpone, so we record every one.
   const state = loadState(paths.state, input.session_id ?? "unknown");
-  checkpointHandoff(paths, cfg, state.session, input);
+  if (client === "gemini") saveGeminiCompaction(input, paths, cfg);
+  else checkpointHandoff(paths, cfg, state.session, input);
   forgetReads(paths.snoutDir, state.session);
   appendRow(paths.turns, {
     ts: new Date().toISOString(),
@@ -2804,8 +2931,12 @@ function lessonStep(paths: Paths, cfg: Config, session: string): Record<string, 
 
 function onStop(input: HookInput, paths: Paths, cfg: Config): void {
   const state = loadState(paths.state, input.session_id ?? "unknown");
+  if (client === "antigravity" && input.antigravityIdle && (!input.prompt || state.goalHash === promptHash(input.prompt))) {
+    state.antigravityIdle = true;
+    saveState(paths.state, state);
+  }
   captureCard(input, paths, cfg, input.session_id ?? state.session);
-  const ask = lessonStep(paths, cfg, input.session_id ?? state.session);
+  const ask = client === "gemini" || client === "antigravity" ? null : lessonStep(paths, cfg, input.session_id ?? state.session);
   if (ask) {
     emit(ask);
     return;
@@ -2863,7 +2994,8 @@ function recordBashReads(input: HookInput, paths: Paths, cfg: Config, state: Ses
   if (!command) return;
   // A file PreToolUse gated and the user then let through already has its row, plus the
   // override row below; recording it again would count it twice.
-  const targets = shellReadTargets(command, paths.projectDir).filter((p) => toRel(p, paths.projectDir) !== gatedRel);
+  const cwd = client === "antigravity" ? input.cwd ?? paths.projectDir : paths.projectDir;
+  const targets = shellReadTargets(command, cwd).filter((p) => toRel(p, paths.projectDir) !== gatedRel);
   if (targets.length === 0) return;
 
   // The result is the concatenation of everything the command printed, so no single file's
@@ -3687,7 +3819,8 @@ function recordRow(path: string, row: object): void {
   let model = r.model;
   if (!model) {
     try {
-      const st = JSON.parse(readFileSync(join(dirname(path), "state.json"), "utf8")) as Partial<SessionState>;
+      const stateFile = client === "antigravity" && r.session ? antigravityState(dirname(path), r.session) : join(dirname(path), "state.json");
+      const st = JSON.parse(readFileSync(stateFile, "utf8")) as Partial<SessionState>;
       if (st.model && st.session === r.session) model = st.model;
     } catch {
       // no state yet: the row goes out without a model

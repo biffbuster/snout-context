@@ -67,23 +67,30 @@ message that you made one.
 /** Where Codex finds a project's skills. */
 export const codexSkillFile = (projectDir: string, name = MEMORY_SKILL_NAME) => join(projectDir, ".agents", "skills", name, "SKILL.md");
 const claudeSkillFile = (projectDir: string, name: string) => join(projectDir, ".claude", "skills", name, "SKILL.md");
+const geminiSkillFile = (projectDir: string) => join(projectDir, ".gemini", "skills", MEMORY_SKILL_NAME, "SKILL.md");
 
-/** `snout init codex`: writes the memory skill where Codex reads it. Returns the file, or null when it was already there. */
-export function installMemorySkill(projectDir: string): string | null {
-  const file = codexSkillFile(projectDir);
-  if (existsSync(file) && readFileSync(file, "utf8") === MEMORY_SKILL) return null;
+/** Installs the memory skill for the selected harness. */
+export function installMemorySkill(projectDir: string, agent: "codex" | "gemini" | "antigravity" = "codex"): string | null {
+  const file = agent === "gemini" ? geminiSkillFile(projectDir) : codexSkillFile(projectDir);
+  if (existsSync(file)) {
+    const content = readFileSync(file, "utf8");
+    if (content === MEMORY_SKILL || (agent !== "codex" && !previousMemorySkill(content))) return null;
+  }
   mkdirSync(dirname(file), { recursive: true });
   writeAtomic(file, MEMORY_SKILL);
   return file;
 }
 
-/** `snout init codex --remove`: takes the memory skill out, only if it is still Snout's text. */
-export function removeMemorySkill(projectDir: string): string | null {
-  const file = codexSkillFile(projectDir);
+const previousMemorySkill = (content: string) => createHash("sha256").update(content).digest("hex") === PREVIOUS_MEMORY_SKILL_HASH;
+
+/** Removes the bundled skill only if it still contains Snout's text. */
+export function removeMemorySkill(projectDir: string, agent: "codex" | "gemini" | "antigravity" = "codex"): string | null {
+  const file = agent === "gemini" ? geminiSkillFile(projectDir) : codexSkillFile(projectDir);
   if (!existsSync(file)) return null;
   const content = readFileSync(file, "utf8");
-  if (content !== MEMORY_SKILL && createHash("sha256").update(content).digest("hex") !== PREVIOUS_MEMORY_SKILL_HASH) return null;
-  rmSync(dirname(file), { recursive: true, force: true });
+  if (content !== MEMORY_SKILL && !previousMemorySkill(content)) return null;
+  if (agent !== "codex") rmSync(file, { force: true });
+  else rmSync(dirname(file), { recursive: true, force: true });
   return file;
 }
 

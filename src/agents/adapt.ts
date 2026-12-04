@@ -12,13 +12,16 @@
  *               Translate responses so unsupported Claude fields never reach Codex.
  */
 import type { HookInput } from "../types.js";
+import { resolve } from "node:path";
 
-export const AGENTS = ["gemini", "cursor", "codex"] as const;
+export const AGENTS = ["gemini", "cursor", "codex", "antigravity"] as const;
 export type Agent = (typeof AGENTS)[number];
 
 export function isAgent(a: unknown): a is Agent {
   return typeof a === "string" && (AGENTS as readonly string[]).includes(a);
 }
+
+export const canonicalAgent = (name: string | undefined) => name === "agy" ? "antigravity" : name;
 
 type Raw = Record<string, unknown>;
 type Out = Record<string, unknown> | null;
@@ -30,6 +33,7 @@ export function toInternal(agent: Agent, event: string, raw: Raw): { command: st
     return command ? { command, input: raw as HookInput } : null;
   }
   if (agent === "gemini") return geminiIn(event, raw);
+  if (agent === "antigravity") return antigravityIn(event, raw);
   return cursorIn(event, raw);
 }
 
@@ -39,7 +43,11 @@ export function fromInternal(agent: Agent, event: string, out: Out): string {
     const result = codexOut(event, out);
     return result ? JSON.stringify(result) : "";
   }
-  if (agent === "gemini") return JSON.stringify(geminiOut(out));
+  if (agent === "gemini") return JSON.stringify(geminiOut(event, out));
+  if (agent === "antigravity") {
+    const result = antigravityOut(event, out);
+    return result ? JSON.stringify(result) : "";
+  }
   return JSON.stringify(cursorOut(event, out));
 }
 
@@ -103,11 +111,29 @@ const GEMINI_TOOLS: Record<string, string> = {
   google_web_search: "WebSearch",
 };
 
+export const GEMINI_TOOL_MATCHER = "^(" + Object.keys(GEMINI_TOOLS).join("|") + ")$";
+
+const GEMINI_EVENTS: Record<string, string> = {
+  BeforeTool: "pre-tool",
+  AfterTool: "post-tool",
+  SessionStart: "session-start",
+  BeforeAgent: "prompt-submit",
+  AfterAgent: "stop",
+  PreCompress: "pre-compact",
+};
+
 function geminiIn(event: string, raw: Raw): { command: string; input: HookInput } | null {
-  const command = event === "BeforeTool" ? "pre-tool" : event === "AfterTool" ? "post-tool" : event === "SessionStart" ? "session-start" : null;
-  if (!command) return null;
+  if (!Object.hasOwn(GEMINI_EVENTS, event) || !str(raw.cwd)) return null;
+  const command = GEMINI_EVENTS[event]!;
   const base: HookInput = { session_id: str(raw.session_id), cwd: str(raw.cwd), transcript_path: str(raw.transcript_path), hook_event_name: event };
-  if (command === "session-start") return { command, input: base };
+  const model = str(raw.model);
+  if (command === "session-start") return { command, input: { ...base, model, source: str(raw.source) ?? str(raw.reason) } };
+  if (command === "prompt-submit") {
+    const prompt = str(raw.prompt) ?? (geminiText(raw.user_message) || undefined);
+    return prompt?.trim() ? { command, input: { ...base, prompt, prompt_id: str(raw.prompt_id) } } : null;
+  }
+  if (command === "stop") return { command, input: { ...base, model } };
+  if (command === "pre-compact") return { command, input: { ...base, model, compaction_reason: str(raw.trigger) } };
   const name = str(raw.tool_name) ?? "";
   const ti = (raw.tool_input as Raw) ?? {};
   let toolInput: Raw = ti;
@@ -132,9 +158,15 @@ function geminiText(content: unknown): string {
   return "";
 }
 
-function geminiOut(out: Out): Record<string, unknown> {
+function geminiOut(event: string, out: Out): Record<string, unknown> {
+  if (event === "AfterAgent" || event === "PreCompress") return {};
   const h = hso(out);
   const note = str(out?.systemMessage);
+  if (event === "SessionStart" || event === "BeforeAgent") {
+    const context = str(h?.additionalContext);
+    return { ...(note ? { systemMessage: note } : {}),
+      ...(context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : {}) };
+  }
   if (!h?.permissionDecision) return note ? { systemMessage: note } : {};
   const reason = str(h.permissionDecisionReason) ?? str(h.additionalContext) ?? "";
   if (h.permissionDecision === "deny") return { decision: "deny", reason, ...(note ? { systemMessage: note } : {}) };
@@ -145,6 +177,76 @@ function geminiOut(out: Out): Record<string, unknown> {
     return { decision: "allow", hookSpecificOutput: { tool_input: { offset, limit: u.limit } }, ...(note ? { systemMessage: note } : {}) };
   }
   return { decision: "allow", ...(note ? { systemMessage: note } : {}) };
+}
+
+// ---------- Antigravity ----------
+
+const ANTIGRAVITY_EVENTS: Record<string, string> = {
+  SessionStart: "session-start",
+  PreInvocation: "prompt-submit",
+  PreToolUse: "pre-tool",
+  PostToolUse: "post-tool",
+  Stop: "stop",
+};
+
+function antigravityIn(event: string, raw: Raw): { command: string; input: HookInput } | null {
+  const session = str(raw.conversationId);
+  if (!Object.hasOwn(ANTIGRAVITY_EVENTS, event) || !session || !/^[\w-]{1,128}$/.test(session)) return null;
+  const workspace = Array.isArray(raw.workspacePaths) ? str(raw.workspacePaths[0]) : undefined;
+  const cwd = str(raw.cwd) ?? workspace ?? process.cwd();
+  const base: HookInput = { session_id: session, cwd, transcript_path: str(raw.transcriptPath),
+    hook_event_name: event, model: str(raw.modelName) };
+  const command = ANTIGRAVITY_EVENTS[event]!;
+  const prompt = str(raw.lastUserInput);
+  if (event === "SessionStart") return { command, input: { ...base, source: "startup" } };
+  if (event === "Stop") return { command, input: { ...base, prompt, antigravityIdle: raw.fullyIdle === true && raw.continuationActive !== true } };
+  if (event === "PreInvocation") {
+    if (!prompt?.trim()) return null;
+    const prompt_id = Number.isSafeInteger(raw.invocationNum) && Number.isSafeInteger(raw.initialNumSteps)
+      ? String(raw.invocationNum) + ":" + String(raw.initialNumSteps) : undefined;
+    return { command, input: { ...base, prompt, prompt_id } };
+  }
+  const call = raw.toolCall as Raw | undefined;
+  const args = call?.args as Raw | undefined;
+  const path = str(args?.Path);
+  const file_path = path && resolve(cwd, path);
+  const start = positiveLine(args?.StartLine);
+  const end = positiveLine(args?.EndLine);
+  const tool = str(call?.name);
+  const mapped = tool === "run_command" ? "Bash" : tool === "read_file" ? "Read" : tool === "edit_file" ? "Edit" : tool === "write_file" ? "Write" : undefined;
+  if (!mapped) return null;
+  const tool_input = mapped === "Bash" ? { command: str(args?.CommandLine) } : {
+    file_path, ...(mapped === "Read" ? { offset: start, limit: end && (!start || end >= start) ? end - (start ?? 1) + 1 : undefined } : {}),
+  };
+  return { command, input: { ...base, tool_name: mapped, tool_use_id: str(call?.id), tool_input,
+    ...(event === "PostToolUse" ? { tool_response: raw.toolResult ?? raw.toolResponse, tool_error: str(raw.error) } : {}) } };
+}
+
+const positiveLine = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+
+function antigravityOut(event: string, out: Out): Raw | null {
+  const h = hso(out);
+  if (event === "SessionStart" || event === "PreInvocation") {
+    const context = str(h?.additionalContext);
+    return context ? { injectSteps: [{ systemMessage: { systemMessage: context } }] } : {};
+  }
+  if (event !== "PreToolUse") return {};
+  // Antigravity rejects `{}` on PreToolUse as a denial; empty stdout abstains so Antigravity
+  // applies its own permission checks instead of force-allowing or denying unrelated calls.
+  if (!h) return null;
+  const decision = h.permissionDecision;
+  if (decision === "deny" || decision === "ask") {
+    const reason = str(h.permissionDecisionReason) ?? str(h.additionalContext);
+    return { decision, ...(reason ? { reason } : {}) };
+  }
+  if (decision !== "allow") return null;
+  const input = h.updatedInput as Raw | undefined;
+  const command = str(input?.command);
+  if (command) return { decision: "allow", overwrite: { CommandLine: command } };
+  const limit = positiveLine(input?.limit);
+  const start = positiveLine(input?.offset) ?? 1;
+  const end = limit === undefined ? undefined : positiveLine(start + limit - 1);
+  return end ? { decision: "allow", overwrite: { StartLine: start, EndLine: end } } : null;
 }
 
 // ---------- Cursor ----------

@@ -374,7 +374,7 @@ export const HINT_HISTORY_MIN = 20;
  * is named without its server prefix, which depends on the install (`mcp__snout__` from `snout init`,
  * `mcp__plugin_snout_snout__` from the plugin). Empty when there is nothing to point at.
  */
-export function memoryHint(cards: Pick<Card, "session" | "agent" | "updated">[], session: string | null, agent: "claude" | "codex", unfinished?: string | null, lessons = 0, index: { id: string; applies: string }[] = [], history?: { commit: number; pr: number; run: number } | null): string {
+export function memoryHint(cards: Pick<Card, "session" | "agent" | "updated">[], session: string | null, agent: Card["agent"], unfinished?: string | null, lessons = 0, index: { id: string; applies: string }[] = [], history?: { commit: number; pr: number; run: number } | null): string {
   const others = cards.filter((c) => c.session !== session);
   const listed = index.slice(0, LESSON_INDEX).map((l) => `${l.id} (when ${safeText(l.applies.replace(/^when\s+/i, ""), 90)})`);
   const lessonList = listed.length ? ` Lessons the user approved here, by where they apply: ${listed.join("; ")}${index.length > listed.length ? `; ${index.length - listed.length} more` : ""}. If this task is one of them, open it with snout_memory_fetch.` : "";

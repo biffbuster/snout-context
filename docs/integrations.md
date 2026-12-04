@@ -6,7 +6,8 @@ it do.
 | Agent | How Snout connects | What it can do | Status |
 | --- | --- | --- | --- |
 | Claude Code | Plugin hooks | Trims bulk reads, attaches an outline | Tested live |
-| Gemini CLI | `BeforeTool` / `AfterTool` hooks | Trims bulk reads by rewriting offset and limit | Tested against the documented hook format |
+| Gemini CLI | Six project hooks | Bounded reads, cross-agent handoffs and recovery after compression | Verified with local hook fixtures |
+| Antigravity | Five project hooks | Bounded reads, session capture and cross-agent handoffs | Tested live on Windows (all five hooks and cross-agent handoff) |
 | Codex CLI | `PreToolUse` / `PostToolUse` / `SessionStart` / `UserPromptSubmit` / `PreCompact` / `Stop` hooks | Denies ambiguous bulk prints; trims a single literal PowerShell generated/vendored read; session memory | Deny, 60-line trim and manual compaction tested live on Windows |
 | Cursor | `beforeReadFile` / `beforeShellExecution` hooks | Denies bulk reads (Cursor hooks can't trim) | Tested against the documented hook format |
 | Copilot, Windsurf, Cline, Zed and other MCP clients | MCP server | Offers `snout_read`, which returns bulk files as head plus outline | Tested with a scripted MCP session |
@@ -28,6 +29,56 @@ keeps them valid. Every agent starts in observe mode; `snout mode enforce` turns
 cd your-project
 snout init gemini        # writes .gemini/settings.json
 ```
+
+Trust the project in Gemini CLI and review the commands in `/hooks`. Re-running
+setup replaces Snout's entries while preserving other hooks. It also installs
+the workspace skill at `.gemini/skills/snout-memory/SKILL.md` and registers
+Snout's MCP tools. `snout init gemini --remove` removes the integration and
+keeps existing session records.
+
+- `BeforeTool` and `AfterTool` apply the read gate and record tool use.
+- `SessionStart` handles startup, resume and `/clear`. `BeforeAgent` gives a
+  new session a short handoff when its first prompt continues the earlier work.
+- `AfterAgent` saves a session card and checkpoints substantive work locally.
+  `PreCompress` checkpoints before manual or automatic compression. The next
+  prompt in the same session restores the saved facts once. Gemini exposes no
+  post-compression hook among these six, so recovery waits for that prompt.
+
+Claude Code, Codex and Gemini CLI can pick up one another's handoffs in the same
+project. Snout carries forward the prior task, constraints and failed approaches
+and checks the saved file hashes against the live checkout before presenting the
+handoff. For example, after Gemini updates a retry policy, open Claude Code or
+Codex in the project and ask “Pick up where the earlier session left off.” See
+the [Gemini CLI hook reference](https://geminicli.com/docs/hooks/reference/).
+
+## Antigravity
+
+```bash
+cd your-project
+snout init antigravity  # snout init agy also works
+```
+
+Open the workspace in Antigravity and check `/hooks`. Setup writes the
+`snout` group in `.agents/hooks.json` and the shared skill in
+`.agents/skills/snout-memory/SKILL.md`. Re-running it preserves other hook
+groups. `snout init agy --remove` preserves the skill while Codex uses it.
+
+`SessionStart` loads memory discovery context. `PreInvocation` checks the
+first user prompt for a handoff and skips repeated calls during the tool loop.
+`PreToolUse` gates reads and shell commands. `PostToolUse` records reads
+and successful edits. `Stop` saves the card and handoff locally from the
+conversation transcript, without requesting another model turn.
+
+A handoff can move between Antigravity, Claude Code, Codex and Gemini CLI in
+the same project. Start a new conversation and ask to pick up where the
+previous session left off. Snout checks the recorded file hashes against
+the live workspace before showing the handoff.
+
+For on-demand memory tools, configure `snout mcp <workspace>` in the
+workspace `.agents/mcp_config.json` or the global
+`~/.gemini/config/mcp_config.json`. Hook setup leaves MCP settings alone.
+See the [hook reference](https://antigravity.google/docs/hooks) and
+the [MCP configuration guide](https://antigravity.google/docs/cli/mcp/).
 
 ## Codex CLI
 

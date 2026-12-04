@@ -303,7 +303,7 @@ test("init writes each agent's config, is safe to re-run, and keeps other hooks"
 
   const gemini = json(readFileSync(join(root, ".gemini", "settings.json"), "utf8"));
   assert.equal(gemini.hooks.BeforeTool.length, 1);
-  assert.equal(gemini.hooks.BeforeTool[0].matcher, "read_file|run_shell_command");
+  assert.equal(gemini.hooks.BeforeTool[0].matcher, "^(read_file|run_shell_command|glob|web_fetch|google_web_search)$");
 
   const codex = json(readFileSync(join(root, ".codex", "hooks.json"), "utf8"));
   assert.equal(codex.hooks.PreToolUse.length, 1);

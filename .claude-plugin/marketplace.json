@@ -1,14 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "snout-context",
-  "description": "Snout: better context for coding agents, carried across sessions.",
+  "description": "Snout: smarter context for coding agents, carried across sessions.",
   "owner": {
     "name": "Snout contributors"
   },
   "plugins": [
     {
       "name": "snout",
-      "description": "Better context for coding agents, carried across sessions: a local record of each session that the next one picks up, in Claude Code or Codex, the exact facts put back after a compaction, and what each session spent.",
+      "description": "Smarter context for coding agents, carried across sessions. Save and resume local project handoffs across Claude Code, Codex, Antigravity, and Gemini CLI, with file change checks.",
       "category": "productivity",
       "source": "./"
     }

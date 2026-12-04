@@ -8,6 +8,7 @@ import { safeText } from "../util/safe.js";
 import { adjacent, closestInMeaning, distinctWords, identsIn, indexForms, MEANING_ALONE, nameForms, namesFile, namesTopic, TOPIC_WORDS, pathsIn, sharedWords, variants, wordForms } from "./retrieve.js";
 import { folderChanged, indexedRecords, indexFileFor, latestWork, type RecordKind } from "./sqlite.js";
 import { configDir } from "../config.js";
+import type { SessionAgent } from "../types.js";
 
 /**
  * Cross-session memory: one card per agent session, written locally at each Stop from the session's
@@ -19,7 +20,7 @@ export interface Card {
   v: 1;
   id: string;
   session: string;
-  agent: "claude" | "codex";
+  agent: SessionAgent;
   started: string;
   updated: string;
   branch?: string;
