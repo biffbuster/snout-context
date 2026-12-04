@@ -10,18 +10,21 @@ const object = (x: unknown): Row => x && typeof x === "object" && !Array.isArray
 const string = (x: unknown): string | undefined => typeof x === "string" ? x : undefined;
 const array = (x: unknown): unknown[] => Array.isArray(x) ? x : [];
 
-function sessionPath(file: string, root: string): string | undefined {
+function sessionPath(file: string, root: string, projectDir: string): string | undefined {
   if (!/\.(?:json|jsonl)$/i.test(file)) return;
+  const logicalRoot = resolve(projectDir);
   const requested = resolve(root, file);
   const actual = realpathSync(requested);
-  if (inside(relative(root, requested)) && inside(relative(root, actual))) return actual;
+  if ((inside(relative(root, requested)) || inside(relative(logicalRoot, requested))) && inside(relative(root, actual))) return actual;
   // Gemini CLI stores its session transcripts in <home>/.gemini/tmp/<project>/chats.
-  const temp = join(realpathSync(process.env.GEMINI_CLI_HOME || homedir()), ".gemini", "tmp");
+  const logicalHome = resolve(process.env.GEMINI_CLI_HOME || homedir());
+  const logicalTemp = join(logicalHome, ".gemini", "tmp");
+  const realTemp = join(realpathSync(logicalHome), ".gemini", "tmp");
   const chatPath = (path: string, base: string) => {
     const rel = relative(base, path);
     return inside(rel) && /^[^\\/]+[\\/]chats[\\/]session-[^\\/]+\.(?:json|jsonl)$/i.test(rel);
   };
-  if (chatPath(requested, temp) && chatPath(actual, realpathSync(temp))) return actual;
+  if ((chatPath(requested, logicalTemp) || chatPath(requested, realTemp)) && chatPath(actual, realpathSync(realTemp))) return actual;
 }
 
 function recording(text: string): { metadata: Row; messages: Row[] } | undefined {
@@ -131,7 +134,7 @@ function toolResult(value: unknown): { output: string; failed: boolean } {
 export function readGeminiTranscript(file: string, projectDir: string, session?: string) {
   try {
     const root = realpathSync(projectDir);
-    const path = sessionPath(file, root);
+    const path = sessionPath(file, root, projectDir);
     const text = path && boundedRead(path);
     const log = text ? recording(text) : undefined;
     if (!log || log.metadata.kind === "subagent") return null;
@@ -142,13 +145,13 @@ export function readGeminiTranscript(file: string, projectDir: string, session?:
     const started = string(log.metadata.startTime ?? log.metadata.timestamp) ??
       log.messages.map((message) => string(message.timestamp)).find(Boolean);
     const since = started ? Date.parse(started) : NaN;
-    return { rows: geminiRows(log.messages, root, string(log.metadata.model)), startedAt: Number.isFinite(since) ? since : undefined };
+    return { rows: geminiRows(log.messages, root, projectDir, string(log.metadata.model)), startedAt: Number.isFinite(since) ? since : undefined };
   } catch {
     return null;
   }
 }
 
-function* geminiRows(messages: Row[], root: string, model?: string): Iterable<string> {
+function* geminiRows(messages: Row[], root: string, projectDir: string, model?: string): Iterable<string> {
   const emit = (type: string, content: unknown, model?: string) => JSON.stringify({ type, message: { content, model } });
   const streamResults = new Map(messages.filter((entry) => entry.type === "tool_result")
     .map((entry) => [entry.tool_id ?? entry.tool_call_id, entry]));
@@ -183,12 +186,17 @@ function* geminiRows(messages: Row[], root: string, model?: string): Iterable<st
       const result = toolResult(call.result);
       const streamStatus = streamResults.get(call.tool_id ?? call.id)?.status;
       if (EDITS.has(name) && (type === "tool_use" ? streamStatus === "success" : call.status !== "error" && !result.failed)) {
-        const file = editPath(args.file_path ?? args.absolute_path ?? args.path, root);
+        const file = editPath(args.file_path ?? args.absolute_path ?? args.path, root, projectDir, projectDir);
         if (file) content.push({ type: "tool_use", id, name: "Edit", input: { file_path: file } });
       } else if (name === "run_shell_command" && typeof args.command === "string") {
         const directory = string(args.dir_path);
-        const cwd = directory ? relative(root, resolve(root, directory)) : "";
-        if (!inside(cwd)) continue;
+        let cwd = "";
+        if (directory) {
+          const resolvedDir = resolve(projectDir, directory);
+          const relDir = inside(relative(root, resolvedDir)) ? relative(root, resolvedDir) : relative(resolve(projectDir), resolvedDir);
+          if (!inside(relDir)) continue;
+          cwd = relDir;
+        }
         const command = cwd ? "cd " + JSON.stringify(cwd.split(sep).join("/")) + " && " + args.command : args.command;
         content.push({ type: "tool_use", id, name: "Bash", input: { command } });
         if (call.result != null || call.status === "error") {

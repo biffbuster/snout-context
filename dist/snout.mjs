@@ -4294,12 +4294,15 @@ import { closeSync as closeSync3, fstatSync, openSync as openSync3, readSync as 
 import { isAbsolute as isAbsolute8, relative as relative4, resolve as resolve9, sep as sep2 } from "node:path";
 var MAX_BYTES = 16 * 1024 * 1024;
 var inside = (path) => path !== ".." && !path.startsWith(".." + sep2) && !isAbsolute8(path);
-function editPath(path, root, cwd = root) {
+function editPath(path, root, cwd = root, projectDir) {
   if (typeof path !== "string" || !path.trim()) return;
   try {
     const resolved = resolve9(cwd, path);
-    const rel = relative4(root, resolved);
-    if (rel && inside(rel) && inside(relative4(root, realpathSync4(resolved)))) return rel.split(sep2).join("/");
+    const actual = realpathSync4(resolved);
+    const realRel = relative4(root, actual);
+    if (!realRel || !inside(realRel)) return;
+    const requestedOk = inside(relative4(root, resolved)) || inside(relative4(resolve9(cwd), resolved)) || (projectDir ? inside(relative4(resolve9(projectDir), resolved)) : false);
+    if (requestedOk) return realRel.split(sep2).join("/");
   } catch {
   }
 }
@@ -4326,19 +4329,20 @@ function boundedRead(file3) {
 var APP_DIRS = ["antigravity-cli", "antigravity", "antigravity-ide"];
 var object = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 var string = (value) => typeof value === "string" ? value : void 0;
-function sessionPath(file3, root, session) {
+function sessionPath(file3, root, projectDir, session) {
   if (!/\.jsonl$/i.test(file3)) return;
   const override = process.env.ANTIGRAVITY_HOME;
   const home = resolve10(override || process.env.HOME || process.env.USERPROFILE || homedir3());
+  const logicalRoot = resolve10(projectDir);
   const requested = file3.startsWith("~/") ? resolve10(home, file3.slice(2)) : resolve10(root, file3);
   const actual = realpathSync5(requested);
-  if (inside(relative5(root, requested)) && inside(relative5(root, actual))) return actual;
+  if ((inside(relative5(root, requested)) || inside(relative5(logicalRoot, requested))) && inside(relative5(root, actual))) return actual;
   if (!session || !/^[\w-]{1,128}$/.test(session) || !/^transcript[^\\/]*\.jsonl$/i.test(basename3(file3))) return;
   const locations2 = APP_DIRS.map((app) => join12(".gemini", app));
   if (override) locations2.push("");
   const realHome = realpathSync5(home);
   const logs = join12("brain", session, ".system_generated", "logs");
-  if (locations2.some((dir) => !relative5(join12(home, dir, logs), dirname8(requested)) && !relative5(join12(realHome, dir, logs), dirname8(actual)))) return actual;
+  if (locations2.some((dir) => (!relative5(join12(home, dir, logs), dirname8(requested)) || !relative5(join12(realHome, dir, logs), dirname8(requested))) && !relative5(join12(realHome, dir, logs), dirname8(actual)))) return actual;
 }
 function userRequest(content) {
   const stripped = content.replace(/<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/g, "");
@@ -4374,7 +4378,7 @@ function commandResult(row, pending2) {
 function readAntigravityTranscript(file3, projectDir, session, cwd = projectDir) {
   try {
     const root = realpathSync5(projectDir);
-    const path = sessionPath(file3, root, session);
+    const path = sessionPath(file3, root, projectDir, session);
     const text = path && boundedRead(path);
     if (!text) return null;
     const steps = [];
@@ -4421,7 +4425,7 @@ function readAntigravityTranscript(file3, projectDir, session, cwd = projectDir)
               content.push({ type: "tool_use", name: "Bash", id, input: { command } });
             }
           } else if (call.name === "read_file" || call.name === "edit_file" || call.name === "write_file") {
-            const file_path = editPath(decode2(args.Path), root, cwd);
+            const file_path = editPath(decode2(args.Path), root, cwd, projectDir);
             if (!file_path) continue;
             if (call.name === "read_file") {
               if (readFiles.size < 40) readFiles.add(file_path);
@@ -4453,17 +4457,20 @@ var EDITS = /* @__PURE__ */ new Set(["write_file", "replace", "edit_file"]);
 var object2 = (x) => x && typeof x === "object" && !Array.isArray(x) ? x : {};
 var string2 = (x) => typeof x === "string" ? x : void 0;
 var array = (x) => Array.isArray(x) ? x : [];
-function sessionPath2(file3, root) {
+function sessionPath2(file3, root, projectDir) {
   if (!/\.(?:json|jsonl)$/i.test(file3)) return;
+  const logicalRoot = resolve11(projectDir);
   const requested = resolve11(root, file3);
   const actual = realpathSync6(requested);
-  if (inside(relative6(root, requested)) && inside(relative6(root, actual))) return actual;
-  const temp = join13(realpathSync6(process.env.GEMINI_CLI_HOME || homedir4()), ".gemini", "tmp");
+  if ((inside(relative6(root, requested)) || inside(relative6(logicalRoot, requested))) && inside(relative6(root, actual))) return actual;
+  const logicalHome = resolve11(process.env.GEMINI_CLI_HOME || homedir4());
+  const logicalTemp = join13(logicalHome, ".gemini", "tmp");
+  const realTemp = join13(realpathSync6(logicalHome), ".gemini", "tmp");
   const chatPath = (path, base) => {
     const rel = relative6(base, path);
     return inside(rel) && /^[^\\/]+[\\/]chats[\\/]session-[^\\/]+\.(?:json|jsonl)$/i.test(rel);
   };
-  if (chatPath(requested, temp) && chatPath(actual, realpathSync6(temp))) return actual;
+  if ((chatPath(requested, logicalTemp) || chatPath(requested, realTemp)) && chatPath(actual, realpathSync6(realTemp))) return actual;
 }
 function recording(text) {
   try {
@@ -4565,7 +4572,7 @@ function toolResult(value) {
 function readGeminiTranscript(file3, projectDir, session) {
   try {
     const root = realpathSync6(projectDir);
-    const path = sessionPath2(file3, root);
+    const path = sessionPath2(file3, root, projectDir);
     const text = path && boundedRead(path);
     const log = text ? recording(text) : void 0;
     if (!log || log.metadata.kind === "subagent") return null;
@@ -4574,12 +4581,12 @@ function readGeminiTranscript(file3, projectDir, session) {
     if (!inside(relative6(root, path)) && (!session || recordedSession !== session)) return null;
     const started = string2(log.metadata.startTime ?? log.metadata.timestamp) ?? log.messages.map((message) => string2(message.timestamp)).find(Boolean);
     const since = started ? Date.parse(started) : NaN;
-    return { rows: geminiRows(log.messages, root, string2(log.metadata.model)), startedAt: Number.isFinite(since) ? since : void 0 };
+    return { rows: geminiRows(log.messages, root, projectDir, string2(log.metadata.model)), startedAt: Number.isFinite(since) ? since : void 0 };
   } catch {
     return null;
   }
 }
-function* geminiRows(messages, root, model) {
+function* geminiRows(messages, root, projectDir, model) {
   const emit2 = (type, content, model2) => JSON.stringify({ type, message: { content, model: model2 } });
   const streamResults = new Map(messages.filter((entry2) => entry2.type === "tool_result").map((entry2) => [entry2.tool_id ?? entry2.tool_call_id, entry2]));
   let nextId = 0;
@@ -4617,12 +4624,17 @@ function* geminiRows(messages, root, model) {
       const result = toolResult(call.result);
       const streamStatus = streamResults.get(call.tool_id ?? call.id)?.status;
       if (EDITS.has(name) && (type === "tool_use" ? streamStatus === "success" : call.status !== "error" && !result.failed)) {
-        const file3 = editPath(args.file_path ?? args.absolute_path ?? args.path, root);
+        const file3 = editPath(args.file_path ?? args.absolute_path ?? args.path, root, projectDir, projectDir);
         if (file3) content.push({ type: "tool_use", id, name: "Edit", input: { file_path: file3 } });
       } else if (name === "run_shell_command" && typeof args.command === "string") {
         const directory = string2(args.dir_path);
-        const cwd = directory ? relative6(root, resolve11(root, directory)) : "";
-        if (!inside(cwd)) continue;
+        let cwd = "";
+        if (directory) {
+          const resolvedDir = resolve11(projectDir, directory);
+          const relDir = inside(relative6(root, resolvedDir)) ? relative6(root, resolvedDir) : relative6(resolve11(projectDir), resolvedDir);
+          if (!inside(relDir)) continue;
+          cwd = relDir;
+        }
         const command = cwd ? "cd " + JSON.stringify(cwd.split(sep3).join("/")) + " && " + args.command : args.command;
         content.push({ type: "tool_use", id, name: "Bash", input: { command } });
         if (call.result != null || call.status === "error") {

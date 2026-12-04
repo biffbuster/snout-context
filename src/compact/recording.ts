@@ -6,12 +6,17 @@ const MAX_BYTES = 16 * 1024 * 1024;
 export const inside = (path: string) => path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
 
 /** Both the requested edit path and its canonical target must stay in the project. */
-export function editPath(path: unknown, root: string, cwd = root): string | undefined {
+export function editPath(path: unknown, root: string, cwd = root, projectDir?: string): string | undefined {
   if (typeof path !== "string" || !path.trim()) return;
   try {
     const resolved = resolve(cwd, path);
-    const rel = relative(root, resolved);
-    if (rel && inside(rel) && inside(relative(root, realpathSync(resolved)))) return rel.split(sep).join("/");
+    const actual = realpathSync(resolved);
+    const realRel = relative(root, actual);
+    if (!realRel || !inside(realRel)) return;
+    const requestedOk = inside(relative(root, resolved)) ||
+      inside(relative(resolve(cwd), resolved)) ||
+      (projectDir ? inside(relative(resolve(projectDir), resolved)) : false);
+    if (requestedOk) return realRel.split(sep).join("/");
   } catch { /* a missing file has no snapshot */ }
 }
 

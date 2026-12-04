@@ -9,19 +9,21 @@ type Row = Record<string, unknown>;
 const object = (value: unknown): Row => value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 const string = (value: unknown) => typeof value === "string" ? value : undefined;
 
-function sessionPath(file: string, root: string, session?: string): string | undefined {
+function sessionPath(file: string, root: string, projectDir: string, session?: string): string | undefined {
   if (!/\.jsonl$/i.test(file)) return;
   const override = process.env.ANTIGRAVITY_HOME;
   const home = resolve(override || process.env.HOME || process.env.USERPROFILE || homedir());
+  const logicalRoot = resolve(projectDir);
   const requested = file.startsWith("~/") ? resolve(home, file.slice(2)) : resolve(root, file);
   const actual = realpathSync(requested);
-  if (inside(relative(root, requested)) && inside(relative(root, actual))) return actual;
+  if ((inside(relative(root, requested)) || inside(relative(logicalRoot, requested))) && inside(relative(root, actual))) return actual;
   if (!session || !/^[\w-]{1,128}$/.test(session) || !/^transcript[^\\/]*\.jsonl$/i.test(basename(file))) return;
   const locations = APP_DIRS.map((app) => join(".gemini", app));
   if (override) locations.push("");
   const realHome = realpathSync(home);
   const logs = join("brain", session, ".system_generated", "logs");
-  if (locations.some((dir) => !relative(join(home, dir, logs), dirname(requested)) &&
+  if (locations.some((dir) =>
+    (!relative(join(home, dir, logs), dirname(requested)) || !relative(join(realHome, dir, logs), dirname(requested))) &&
     !relative(join(realHome, dir, logs), dirname(actual)))) return actual;
 }
 
@@ -64,7 +66,7 @@ function commandResult(row: Row, pending: Command[]): { command: Command; conten
 export function readAntigravityTranscript(file: string, projectDir: string, session?: string, cwd = projectDir) {
   try {
     const root = realpathSync(projectDir);
-    const path = sessionPath(file, root, session);
+    const path = sessionPath(file, root, projectDir, session);
     const text = path && boundedRead(path);
     if (!text) return null;
     const steps: Row[] = [];
@@ -107,7 +109,7 @@ export function readAntigravityTranscript(file: string, projectDir: string, sess
               content.push({ type: "tool_use", name: "Bash", id, input: { command } });
             }
           } else if (call.name === "read_file" || call.name === "edit_file" || call.name === "write_file") {
-            const file_path = editPath(decode(args.Path), root, cwd);
+            const file_path = editPath(decode(args.Path), root, cwd, projectDir);
             if (!file_path) continue;
             if (call.name === "read_file") {
               if (readFiles.size < 40) readFiles.add(file_path);
