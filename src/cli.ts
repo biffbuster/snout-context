@@ -3254,12 +3254,15 @@ function cmdAllow(paths: Paths, cfg: Config, target?: string): void {
     say("Usage: /snout:allow <path-or-glob>");
     return;
   }
-  if (cfg.alwaysAllow.includes(target)) {
-    say(`${target} is already on the always-allow list.`);
-    return;
+  const alreadyAllowed = cfg.alwaysAllow.includes(target);
+  if (!alreadyAllowed) {
+    setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
   }
-  setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
-  say(`Added ${target} to always-allow. It will never be flagged again.`);
+  const label = safePath(target);
+  say(alreadyAllowed ? `${label} is already on the always-allow list.` : `Added ${label} to always-allow.`);
+  if (target.includes("**")) {
+    say("Warning: this recursive glob can allow reads across many directories. Credential and crafted-path checks still apply.");
+  }
 }
 
 // ---------------------------------------------------------------- apply

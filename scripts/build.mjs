@@ -16,6 +16,7 @@ const common = {
   format: "esm",
   minify: false, // a user should be able to read the code that gates their files
   legalComments: "none",
+  loader: { ".md": "text" },
   logLevel: "warning",
 };
 

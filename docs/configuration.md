@@ -239,9 +239,9 @@ They are evaluated in this order, and the order is the policy:
    source and docs you then got prompted about on every read — and because this rule ignores
    mode, there was no way to switch it off. A substring cannot tell a key from an essay
    about keys.
-2. **`alwaysAllow`** — outranks every built-in rule, including the size cap. A broad
-   pattern here silently un-classifies large parts of your repository, so keep it short.
-   `/snout:allow <path>` appends to it.
+2. **`alwaysAllow`** — skips low-value rules, including the size cap. Credential and
+   crafted-path checks still apply. `/snout:allow <path>` appends an entry and warns about
+   recursive globs.
 3. **`alwaysDeny`** — for things the built-in rules do not already cover. Adding something
    the rules handle is how two policies end up disagreeing, since the list runs first and
    overrides the rule's more nuanced verdict.
