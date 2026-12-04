@@ -2722,7 +2722,7 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
       return emit({});
     }
     if (input.tool_name === "Edit" || input.tool_name === "Write") {
-      const path = cfg.memory !== false && editPath(filePath, realpathSync(paths.projectDir));
+      const path = cfg.memory !== false && editPath(filePath, realpathSync(paths.projectDir), input.cwd ?? paths.projectDir, paths.projectDir);
       if (path) {
         state.antigravityEdits = [path, ...(state.antigravityEdits ?? []).filter((prior) => prior !== path)].slice(0, 20);
         saveState(paths.state, state);
