@@ -1,6 +1,6 @@
 # Snout 0.5.0 release claims
 
-The install check below used the clean 0.5.0 bundle at `b967656`. The strict claims check verifies its build stamp and bundle hash.
+The install check below used the clean 0.5.0 bundle at `b385bb6`. The strict claims check verifies its build stamp and bundle hash.
 
 Snout 0.5.0 adds local project handoffs for Antigravity and Gemini CLI. The
 [integration guide](integrations.md) describes the hooks and verification for each harness.
@@ -14,7 +14,7 @@ All 17 checks passed with Node 24 on Windows. The test packs `usesnout@0.5.0`, i
 - Antigravity (13/13) and Gemini CLI (10/10) pass all packed continuity fixtures with zero failures or skips.
 - No hook failed or wrote to stderr. The local index stayed in the config folder.
 
-Rows are in `fresh-install-1796402030685.json`. This test checks the installation, manifest alignment, and hook behavior.
+Rows are in `fresh-install-1796403042832.json`. This test checks the installation, manifest alignment, and hook behavior.
 
 ## Earlier releases
 
