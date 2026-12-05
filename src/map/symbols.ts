@@ -9,10 +9,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { configDir, DEFAULTS, type Config } from "../config.js";
-import { tier0 } from "../gate/tier0.js";
+import { inside, projectTextFile } from "../util/project-file.js";
 import { estimateTokens } from "../ledger/tokens.js";
 import { listFiles } from "./map.js";
 
@@ -223,27 +223,27 @@ const splitIdent = (s: string): string =>
   s.split(/[^A-Za-z0-9_]+/).flatMap((w) => [w, ...w.split(/_|(?<=[a-z0-9])(?=[A-Z])/)])
     .map((x) => x.toLowerCase()).filter((x) => x.length >= 2).join(" ");
 
-function shouldSkip(absPath: string, projectDir: string, cfg: Config): boolean {
-  const d = tier0({ absPath, projectDir, cfg });
-  return !!d && d.value <= 1;
-}
-
 /** Syncs the project's symbol index incrementally by (mtime, size). */
-function syncSymbols(db: DatabaseSync, projectDir: string, cfg: Config): void {
+function syncSymbols(db: DatabaseSync, projectDir: string, root: string, cfg: Config): void {
   const rels = listFiles(projectDir).filter((r) => CODE_FILE.test(r));
   const present = new Set(rels);
   const known = new Map((db.prepare("SELECT path, mtime, size FROM files").all() as { path: string; mtime: number; size: number }[]).map((r) => [r.path, r]));
   const gone = [...known.keys()].filter((p) => !present.has(p));
   const changed: { rel: string; abs: string; mtime: number; size: number }[] = [];
   for (const rel of rels) {
-    const abs = join(projectDir, rel);
     let st;
-    try { st = statSync(abs); } catch { continue; }
+    const path = resolve(root, rel);
+    if (!inside(root, path)) continue;
+    try {
+      const real = realpathSync(path);
+      if (!inside(root, real)) continue;
+      st = statSync(real);
+    } catch { continue; }
     if (!st.isFile() || st.size > MAX_FILE_BYTES) continue;
     const k = known.get(rel);
     if (k && k.mtime === st.mtimeMs && k.size === st.size) continue;
-    if (shouldSkip(abs, projectDir, cfg)) continue;
-    changed.push({ rel, abs, mtime: st.mtimeMs, size: st.size });
+    const file = projectTextFile(root, rel, MAX_FILE_BYTES, cfg);
+    if (file) changed.push({ rel, abs: file.abs, mtime: st.mtimeMs, size: st.size });
   }
   if (!gone.length && !changed.length) return;
   const delFts = db.prepare("DELETE FROM sym_fts WHERE sym_id IN (SELECT id FROM symbols WHERE path = ?)");
@@ -283,14 +283,21 @@ export function searchSymbols(projectDir: string, query: string, opts: { limit?:
   if (!trimmed) return [];
   const limit = Math.max(1, Math.min(30, opts.limit ?? 8));
   const cfg = opts.cfg ?? DEFAULTS;
+  let root: string;
+  try { root = realpathSync(projectDir); } catch { return []; }
   const pathSub = opts.pathFilter?.replace(/\\/g, "/").toLowerCase();
   const matchesPath = (p: string) => !pathSub || p.toLowerCase().includes(pathSub);
 
   const db = openSymDb(symbolIndexFile(projectDir, opts.configDir));
   const raw: SymbolHit[] = [];
   const seen = new Set<string>();
+  const checked = new Map<string, boolean>();
+  const allowed = (path: string) => {
+    if (!checked.has(path)) checked.set(path, !!projectTextFile(root, path, MAX_FILE_BYTES, cfg));
+    return checked.get(path);
+  };
   const add = (row: SymbolEntry, score: number, matchKind: SymbolHit["matchKind"]) => {
-    if (!matchesPath(row.path)) return;
+    if (!matchesPath(row.path) || !allowed(row.path)) return;
     const k = `${row.path}:${row.startLine}:${row.symbol}`;
     if (seen.has(k)) return;
     seen.add(k);
@@ -299,7 +306,7 @@ export function searchSymbols(projectDir: string, query: string, opts: { limit?:
 
   if (db) {
     try {
-      syncSymbols(db, projectDir, cfg);
+      syncSymbols(db, projectDir, root, cfg);
       const qLc = trimmed.toLowerCase();
       // 1. Exact symbol match (or single token exact match)
       const exactRows = db.prepare("SELECT path, symbol, kind, start_line, end_line, signature FROM symbols WHERE symbol_lc = ? LIMIT 20").all(qLc) as any[];
@@ -337,10 +344,11 @@ export function searchSymbols(projectDir: string, query: string, opts: { limit?:
     const qLc = trimmed.toLowerCase();
     for (const rel of listFiles(projectDir)) {
       if (!CODE_FILE.test(rel) || !matchesPath(rel)) continue;
-      const abs = join(projectDir, rel);
       try {
-        if (statSync(abs).size > MAX_FILE_BYTES || shouldSkip(abs, projectDir, cfg)) continue;
-        for (const s of extractFileSymbols(rel, readFileSync(abs, "utf8"))) {
+        const file = projectTextFile(root, rel, MAX_FILE_BYTES, cfg);
+        if (!file) continue;
+        checked.set(rel, true);
+        for (const s of extractFileSymbols(rel, readFileSync(file.abs, "utf8"))) {
           const sLc = s.symbol.toLowerCase();
           if (s.symbol === trimmed) add(s, 100, "exact");
           else if (sLc === qLc) add(s, 90, "exact-ci");
@@ -363,16 +371,10 @@ export function searchSymbols(projectDir: string, query: string, opts: { limit?:
 export function extractSymbolBlock(projectDir: string, hit: Pick<SymbolEntry, "path" | "startLine" | "endLine" | "symbol" | "kind">, opts: { maxLines?: number; cfg?: Config } = {}): string | null {
   const maxLines = Math.max(5, Math.min(200, opts.maxLines ?? MAX_BLOCK_LINES));
   const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
-  const candidate = resolve(root, hit.path);
-  const rel0 = relative(root, candidate);
-  if (rel0.startsWith("..") || isAbsolute(rel0) || !existsSync(candidate)) return null;
-  const abs = realpathSync(candidate);
-  const rel = relative(root, abs);
-  if (rel.startsWith("..") || isAbsolute(rel)) return null;
-  const d = tier0({ absPath: abs, projectDir: root, cfg: opts.cfg ?? DEFAULTS });
-  if (d?.rule === "secret" || d?.rule === "binary" || d?.rule === "binary-content") return null;
+  const file = projectTextFile(root, hit.path, MAX_FILE_BYTES, opts.cfg);
+  if (!file) return null;
   let text = "";
-  try { text = readFileSync(abs, "utf8"); } catch { return null; }
+  try { text = readFileSync(file.abs, "utf8"); } catch { return null; }
   const lines = text.split(/\r?\n/);
   const from = Math.max(1, hit.startLine);
   const fullEnd = Math.min(lines.length, Math.max(from, hit.endLine));

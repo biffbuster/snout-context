@@ -10,10 +10,11 @@
  * only when run again with that code. No MCP tool promotes anything.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import memorySkill from "../../skills/memory/SKILL.md";
 import { writeAtomic } from "../util/atomic.js";
+import { containedPath } from "../util/project-file.js";
 import { approved, lessonCite } from "./review.js";
 import { listObservations, type Observation, type Stores } from "./store.js";
 
@@ -26,29 +27,42 @@ export const MEMORY_SKILL = memorySkill;
 export const codexSkillFile = (projectDir: string, name = MEMORY_SKILL_NAME) => join(projectDir, ".agents", "skills", name, "SKILL.md");
 const claudeSkillFile = (projectDir: string, name: string) => join(projectDir, ".claude", "skills", name, "SKILL.md");
 const geminiSkillFile = (projectDir: string) => join(projectDir, ".gemini", "skills", MEMORY_SKILL_NAME, "SKILL.md");
+export type SkillHarness = "codex" | "gemini" | "antigravity";
+
+export function memorySkillPath(projectDir: string, agent: SkillHarness): string {
+  return containedPath(projectDir, agent === "gemini" ? geminiSkillFile(projectDir) : codexSkillFile(projectDir));
+}
 
 /** Installs the memory skill for the selected harness. */
-export function installMemorySkill(projectDir: string, agent: "codex" | "gemini" | "antigravity" = "codex"): string | null {
-  const file = agent === "gemini" ? geminiSkillFile(projectDir) : codexSkillFile(projectDir);
+export function installMemorySkill(projectDir: string, agent: SkillHarness = "codex", dryRun = false): string | null {
+  const file = memorySkillPath(projectDir, agent);
   if (existsSync(file)) {
     const content = readFileSync(file, "utf8");
     if (content === MEMORY_SKILL || (agent !== "codex" && !previousMemorySkill(content))) return null;
   }
-  mkdirSync(dirname(file), { recursive: true });
-  writeAtomic(file, MEMORY_SKILL);
+  if (!dryRun) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeAtomic(file, MEMORY_SKILL);
+  }
   return file;
 }
 
 const previousMemorySkill = (content: string) => createHash("sha256").update(content).digest("hex") === PREVIOUS_MEMORY_SKILL_HASH;
 
 /** Removes the bundled skill only if it still contains Snout's text. */
-export function removeMemorySkill(projectDir: string, agent: "codex" | "gemini" | "antigravity" = "codex"): string | null {
-  const file = agent === "gemini" ? geminiSkillFile(projectDir) : codexSkillFile(projectDir);
+export function removeMemorySkill(projectDir: string, agent: SkillHarness = "codex", dryRun = false): string | null {
+  const file = memorySkillPath(projectDir, agent);
   if (!existsSync(file)) return null;
   const content = readFileSync(file, "utf8");
   if (content !== MEMORY_SKILL && !previousMemorySkill(content)) return null;
-  if (agent !== "codex") rmSync(file, { force: true });
-  else rmSync(dirname(file), { recursive: true, force: true });
+  if (!dryRun) {
+    rmSync(file, { force: true });
+    if (agent === "codex") {
+      try { rmdirSync(dirname(file)); } catch (err) {
+        if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+      }
+    }
+  }
   return file;
 }
 

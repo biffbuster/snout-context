@@ -5,6 +5,8 @@ import type { Mode } from "./types.js";
 import { recordError, setErrorLog } from "./util/log.js";
 
 export interface Config {
+  /** Optional model profile names by harness and tier. Routing only recommends them. */
+  routeProfiles?: import("./context/route.js").ModelProfiles;
   mode: Mode;
   sizeCapBytes: number;
   alwaysAllow: string[];
@@ -125,11 +127,11 @@ export interface Paths {
  * Resolves the project root from the hook payload, falling back to the env var Claude Code
  * sets and then to cwd. `cwd` from the hook is the most reliable of the three.
  */
-export function resolvePaths(hookCwd?: string): Paths {
+export function resolvePaths(hookCwd?: string, opts: { readOnly?: boolean } = {}): Paths {
   const projectDir = projectRootOf(resolve(hookCwd || process.env.CLAUDE_PROJECT_DIR || process.cwd()));
   // SNOUT_DIR keeps Snout's records outside the project (a sandbox or CI run that must leave it untouched).
   const snoutDir = process.env.SNOUT_DIR ? resolve(process.env.SNOUT_DIR) : join(projectDir, ".snout");
-  if (!process.env.SNOUT_DIR) adoptLegacyDir(join(projectDir, ".jev"), snoutDir);
+  if (!process.env.SNOUT_DIR && !opts.readOnly) adoptLegacyDir(join(projectDir, ".jev"), snoutDir);
   return {
     projectDir,
     snoutDir,
@@ -166,8 +168,8 @@ export function ensureDir(snoutDir: string): void {
  * User-level defaults every project inherits: `~/.snout/config.json`, or `$SNOUT_HOME/config.json`.
  * Same keys as the project file; the project file wins key by key.
  */
-export function userConfigPath(): string {
-  if (!process.env.SNOUT_HOME) adoptLegacyDir(join(homedir(), ".jev"), join(homedir(), ".snout"));
+export function userConfigPath(opts: { readOnly?: boolean } = {}): string {
+  if (!process.env.SNOUT_HOME && !opts.readOnly) adoptLegacyDir(join(homedir(), ".jev"), join(homedir(), ".snout"));
   return join(process.env.SNOUT_HOME || join(homedir(), ".snout"), "config.json");
 }
 
@@ -208,7 +210,7 @@ function adoptLegacyDir(legacy: string, current: string): void {
  * layer and nothing else — never the merged view, which would copy user defaults and
  * environment overrides into the project file.
  */
-export function readLayer(file: string): Partial<Config> {
+export function readLayer(file: string, opts: { readOnly?: boolean } = {}): Partial<Config> {
   if (!existsSync(file)) return {};
   try {
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<Config>;
@@ -216,14 +218,14 @@ export function readLayer(file: string): Partial<Config> {
     // A user who writes `alwaysAllow: []` means it. Only a malformed value is dropped.
     for (const k of ["alwaysAllow", "alwaysDeny", "redact", "redactExempt"] as const) {
       if (raw[k] !== undefined && !Array.isArray(raw[k])) {
-        recordError("loadConfig", new Error(`${file}: ${k} must be an array; ignoring it`));
+        if (!opts.readOnly) recordError("loadConfig", new Error(`${file}: ${k} must be an array; ignoring it`));
         delete raw[k];
       }
     }
     if (raw.mode !== undefined && !isValidMode(String(raw.mode))) delete raw.mode;
     return raw;
   } catch (err) {
-    recordError("loadConfig", err);
+    if (!opts.readOnly) recordError("loadConfig", err);
     return {};
   }
 }
@@ -243,8 +245,8 @@ export function configSource(paths: Paths, key: keyof Config): ConfigSource {
  * (.snout/config.json), environment. A malformed file is reported and ignored rather than
  * crashing a hook — the plugin's worst case must be being useless, never being in the way.
  */
-export function loadConfig(paths: Paths): Config {
-  const cfg: Config = { ...DEFAULTS, ...readLayer(userConfigPath()), ...readLayer(paths.config) };
+export function loadConfig(paths: Paths, opts: { readOnly?: boolean } = {}): Config {
+  const cfg: Config = { ...DEFAULTS, ...readLayer(userConfigPath(opts), opts), ...readLayer(paths.config, opts) };
 
   const envMode = process.env.SNOUT_MODE;
   if (envMode === "observe" || envMode === "advise" || envMode === "enforce") cfg.mode = envMode;
