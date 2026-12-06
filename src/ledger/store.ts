@@ -155,6 +155,13 @@ export interface SessionState {
   antigravityEdits?: string[];
 }
 
+export function recordedSession(path: string): string | null {
+  try {
+    const state = JSON.parse(readFileSync(path, "utf8")) as Partial<SessionState>;
+    return typeof state.session === "string" ? state.session : null;
+  } catch { return null; }
+}
+
 export function loadState(path: string, session: string): SessionState {
   if (existsSync(path)) {
     try {

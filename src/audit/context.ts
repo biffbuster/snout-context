@@ -947,12 +947,33 @@ export interface ArchiveManifest {
 }
 
 const archiveRoot = (projectDir: string) => join(resolve(projectDir), ".snout", "archive");
+const ARCHIVE_ID = /^[0-9TZ-]{16,40}$/;
+const archivePath = (root: string, path: string) => {
+  const file = containedPath(root, resolve(root, path));
+  const rel = relative(root, file);
+  if (!rel || isAbsolute(path) || /^(?:\.git|\.snout)(?:[/\\]|$)/i.test(rel)) throw new Error("Invalid archive path.");
+  return file;
+};
+
+function readArchive(projectDir: string, id: string): ArchiveManifest | null {
+  if (!ARCHIVE_ID.test(id)) return null;
+  try {
+    const root = realpathSync(projectDir);
+    const rel = `.snout/archive/${id}/manifest.json`;
+    const file = projectTextFile(root, rel, 2 * 1024 * 1024, undefined, true);
+    if (!file || lstatSync(join(root, rel)).isSymbolicLink()) return null;
+    const manifest = JSON.parse(readFileSync(file.abs, "utf8")) as ArchiveManifest;
+    if (manifest?.id !== id || typeof manifest.created !== "string" || !Array.isArray(manifest.files) ||
+        !manifest.files.every((f) => typeof f?.path === "string" && typeof f.bytes === "number" && /^[a-f0-9]{64}$/.test(f.sha256))) return null;
+    return manifest;
+  } catch { return null; }
+}
 
 /** Moves project files to .snout/archive/<id>/, keeping their paths, with a manifest. Returns the manifest. */
 export function archiveFiles(projectDir: string, paths: string[], now = new Date()): ArchiveManifest {
   const dir = realpathSync(resolve(projectDir));
   const id = now.toISOString().replace(/[:.]/g, "-");
-  const base = join(archiveRoot(dir), id);
+  const base = containedPath(dir, join(archiveRoot(dir), id));
   const files: ArchiveManifest["files"] = [];
   const todo: [string, string][] = [];
   for (const p of paths) {
@@ -964,14 +985,17 @@ export function archiveFiles(projectDir: string, paths: string[], now = new Date
     const realAbs = realpathSync(abs);
     const realRel = relative(dir, realAbs);
     if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) throw new Error(`${p} is outside the project`);
+    if (/^(?:\.git|\.snout)(?:[/\\]|$)/i.test(realRel)) throw new Error("Snout state and Git files cannot be archived.");
+    const target = containedPath(dir, join(base, rel));
+    if (target === join(base, "manifest.json") || todo.some(([from, to]) => from === realAbs || to === target) || existsSync(target)) throw new Error("Duplicate or reserved archive path.");
     const buf = readFileSync(realAbs);
     files.push({ path: rel.split(sep).join("/"), bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex") });
-    todo.push([realAbs, join(base, rel)]);
+    todo.push([realAbs, target]);
   }
   if (!todo.length) throw new Error("no files given");
   mkdirSync(base, { recursive: true });
   const manifest: ArchiveManifest = { id, created: now.toISOString(), files };
-  writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  writeFileSync(containedPath(dir, join(base, "manifest.json")), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx" });
   for (const [from, to] of todo) {
     mkdirSync(dirname(to), { recursive: true });
     renameSync(from, to);
@@ -980,11 +1004,12 @@ export function archiveFiles(projectDir: string, paths: string[], now = new Date
 }
 
 export function listArchives(projectDir: string): ArchiveManifest[] {
-  const root = archiveRoot(projectDir);
+  const root = containedPath(projectDir, archiveRoot(projectDir));
   if (!existsSync(root)) return [];
   const out: ArchiveManifest[] = [];
   for (const id of readdirSync(root).sort()) {
-    try { out.push(JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8"))); } catch { /* not an archive */ }
+    const manifest = readArchive(projectDir, id);
+    if (manifest) out.push(manifest);
   }
   return out;
 }
@@ -992,21 +1017,23 @@ export function listArchives(projectDir: string): ArchiveManifest[] {
 /** Puts an archive's files back. A file that exists again at its old path is left in the archive and reported. */
 export function restoreArchive(projectDir: string, id: string): { restored: string[]; skipped: string[] } {
   const dir = realpathSync(resolve(projectDir));
-  if (!/^[0-9TZ-]+$/.test(id)) throw new Error(`no archive ${id}`);
-  const base = join(archiveRoot(dir), id);
-  let manifest: ArchiveManifest;
-  try { manifest = JSON.parse(readFileSync(join(base, "manifest.json"), "utf8")); } catch { throw new Error(`no archive ${id}`); }
+  const manifest = readArchive(dir, id);
+  if (!manifest) throw new Error("no archive with that id");
+  const base = containedPath(dir, join(archiveRoot(dir), id));
   const restored: string[] = [], skipped: string[] = [];
   for (const f of manifest.files) {
-    const from = join(base, f.path), to = resolve(dir, f.path);
-    const relTo = relative(dir, to);
-    if (!relTo || relTo.startsWith("..") || isAbsolute(relTo)) { skipped.push(f.path); continue; }
+    let from: string, to: string;
+    try {
+      from = archivePath(base, f.path);
+      to = archivePath(dir, f.path);
+      if (existsSync(from) && !lstatSync(from).isFile()) throw new Error("Invalid archive source.");
+      let parent = dirname(to);
+      while (!existsSync(parent)) parent = dirname(parent);
+      if (/^(?:\.git|\.snout)(?:[/\\]|$)/i.test(relative(dir, realpathSync(parent)))) throw new Error("Invalid restore target.");
+    } catch { skipped.push(f.path); continue; }
     if (!existsSync(from)) { if (!existsSync(to)) skipped.push(f.path); continue; } // already back, or lost
     if (existsSync(to)) { skipped.push(f.path); continue; } // something else is at that path now
     mkdirSync(dirname(to), { recursive: true });
-    const realParent = realpathSync(dirname(to));
-    const relParent = relative(dir, realParent);
-    if (relParent.startsWith("..") || isAbsolute(relParent)) { skipped.push(f.path); continue; }
     renameSync(from, to);
     restored.push(f.path);
   }

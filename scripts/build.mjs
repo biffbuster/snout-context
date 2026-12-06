@@ -5,9 +5,10 @@
  * the plugin is installed, and asking a non-technical user to run a build step first is
  * an install failure. CI verifies the committed bundle matches src/.
  */
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { gzipSync } from "node:zlib";
 
 const common = {
   bundle: true,
@@ -18,6 +19,18 @@ const common = {
   legalComments: "none",
   loader: { ".md": "text" },
   logLevel: "warning",
+  plugins: [{
+    name: "inline-ui-assets",
+    setup({ onLoad }) {
+      onLoad({ filter: /(?:\.browser\.js|\.css)$/ }, async ({ path }) => {
+        const loader = path.endsWith(".css") ? "css" : "js";
+        const { code } = await transform(readFileSync(path, "utf8"), {
+          loader, minify: true, target: "es2020", ...(loader === "js" ? { format: "iife" } : {}),
+        });
+        return { contents: gzipSync(code, { level: 9 }).toString("base64"), loader: "text" };
+      });
+    },
+  }],
 };
 
 await build({ ...common, entryPoints: ["src/cli.ts"], outfile: "dist/snout.mjs", banner: { js: "#!/usr/bin/env node" } });

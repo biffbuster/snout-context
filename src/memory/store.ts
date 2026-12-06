@@ -93,6 +93,8 @@ export interface Stores {
   indexFile?: string;
   /** The project's imported history (history.ts): commits, PRs and CI runs, in the user's config folder. */
   historyDir?: string;
+  /** A local surface can require live file checks and skip the cached index. */
+  fileGuard?: (file: string, write: boolean) => string | null;
 }
 
 /** A stable id for the project that reveals neither its remote nor its path. */
@@ -197,18 +199,20 @@ export const OBS_KIND: RecordKind<Observation> = {
 };
 
 /** A folder's observations, from the local index when there is one, else from the files. */
-function readDir(dir: string, index?: string): Observation[] {
-  return indexedRecords(index, dir, OBS_KIND) ?? scanDir(dir);
+function readDir(s: Stores, dir: string): Observation[] {
+  return (s.fileGuard ? null : indexedRecords(s.indexFile, dir, OBS_KIND)) ?? scanDir(dir, s);
 }
 
-function scanDir(dir: string): Observation[] {
-  if (!existsSync(dir)) return [];
+function scanDir(dir: string, s: Stores): Observation[] {
+  if ((s.fileGuard && !s.fileGuard(dir, false)) || !existsSync(dir)) return [];
   const out: Observation[] = [];
   for (const f of readdirSync(dir)) {
     if (!f.endsWith(".json")) continue;
     try {
-      const o = parse(JSON.parse(readFileSync(join(dir, f), "utf8")));
-      if (o) out.push(o);
+      const file = join(dir, f);
+      const safe = s.fileGuard ? s.fileGuard(file, false) : file;
+      const o = safe ? parse(JSON.parse(readFileSync(safe, "utf8"))) : null;
+      if (o && (!s.fileGuard || (f === `${o.id}.json` && dirOf(s, o) === dir))) out.push(o);
     } catch {
       // a half-written or hand-broken file is skipped, never guessed at
     }
@@ -218,7 +222,7 @@ function scanDir(dir: string): Observation[] {
 
 /** Every observation in both stores, whatever its status. Use `recallable` for what a session may see. */
 export function listObservations(s: Stores): Observation[] {
-  return [...readDir(s.privateDir, s.indexFile), ...readDir(s.globalDir, s.indexFile), ...readDir(s.sharedDir, s.indexFile)].sort((a, b) => (a.updated < b.updated ? 1 : -1));
+  return [...readDir(s, s.privateDir), ...readDir(s, s.globalDir), ...readDir(s, s.sharedDir)].sort((a, b) => (a.updated < b.updated ? 1 : -1));
 }
 
 /** What these viewers may see in this project: the admission rule over both stores. */
@@ -230,8 +234,11 @@ const dirOf = (s: Stores, o: Pick<Observation, "scope" | "project">) => (o.scope
 
 export function write(s: Stores, o: Observation): void {
   const dir = dirOf(s, o);
+  const path = join(dir, `${o.id}.json`);
+  const file = s.fileGuard ? s.fileGuard(path, true) : path;
+  if (!file) throw new Error("Memory file is outside the record store or is unsafe.");
   mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, `${o.id}.json`), `${JSON.stringify(o, null, 1)}\n`);
+  writeAtomic(file, `${JSON.stringify(o, null, 1)}\n`);
 }
 
 export interface NewObservation {
@@ -265,7 +272,10 @@ export function addObservation(s: Stores, user: string | null, n: NewObservation
   // A private observation is for its user only; with no known user it would admit no one.
   if (scope === "private" && !user) throw new Error("no user identity here (set git user.email): a private observation would be visible to no one");
   const id = `o_${hash(`${scope}\0${project}\0${n.kind}\0${norm(text)}`, 12)}`;
-  const existing = readDir(dirOf(s, { scope, project }), s.indexFile).find((o) => o.id === id);
+  const existing = readDir(s, dirOf(s, { scope, project })).find((o) => o.id === id);
+  if (existing && s.fileGuard && !admit({ ...existing, status: "active" }, [{ principals: scope === "shared" ? [repoPrincipal(s.project)] : user ? [user] : [] }], project)) {
+    throw new Error("This memory entry belongs to another viewer.");
+  }
   if (existing) return existing;
   const ts = now.toISOString();
   const o: Observation = {
@@ -333,7 +343,10 @@ export function markSuperseded(s: Stores, id: string, by: string, now = new Date
 export function deleteObservation(s: Stores, id: string): Observation | null {
   const o = find(s, id);
   if (!o) return null;
-  rmSync(join(dirOf(s, o), `${o.id}.json`), { force: true });
+  const path = join(dirOf(s, o), `${o.id}.json`);
+  const file = s.fileGuard ? s.fileGuard(path, true) : path;
+  if (!file) throw new Error("Memory file is outside the record store or is unsafe.");
+  rmSync(file, { force: true });
   return o;
 }
 

@@ -10,11 +10,11 @@
  * only when run again with that code. No MCP tool promotes anything.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import memorySkill from "../../skills/memory/SKILL.md";
 import { writeAtomic } from "../util/atomic.js";
-import { containedPath } from "../util/project-file.js";
+import { containedPath, projectTextFile } from "../util/project-file.js";
 import { approved, lessonCite } from "./review.js";
 import { listObservations, type Observation, type Stores } from "./store.js";
 
@@ -105,7 +105,13 @@ export function promotionPreview(projectDir: string, stores: Stores, ids: string
     ...lessons.map((o) => `- ${o.text}\n  Applies when: ${o.lesson!.applies}.\n  From: ${lessonCite(o)} (${o.id}).`),
     "",
   ].join("\n");
-  const files = [claudeSkillFile(projectDir, name), codexSkillFile(projectDir, name)].map((path) => ({ path, content, existing: existsSync(path) ? readFileSync(path, "utf8") : null }));
+  const root = realpathSync(projectDir);
+  const files = [claudeSkillFile(projectDir, name), codexSkillFile(projectDir, name)].map((path) => {
+    containedPath(projectDir, path);
+    const existing = existsSync(path) ? projectTextFile(root, relative(projectDir, path), 2 * 1024 * 1024, undefined, true) : null;
+    if (!existing && existsSync(path)) throw new Error("The existing skill is not a safe text file.");
+    return { path, content, existing: existing ? readFileSync(existing.abs, "utf8") : null };
+  });
   const code = createHash("sha256").update(JSON.stringify(files.map((f) => [f.path, f.content, f.existing]))).digest("hex").slice(0, 8);
   return { name, lessons, files, code };
 }

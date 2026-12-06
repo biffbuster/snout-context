@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, isAbsolute } from "node:path";
 import type { Mode } from "./types.js";
 import { recordError, setErrorLog } from "./util/log.js";
+import { writeAtomic } from "./util/atomic.js";
 
 export interface Config {
   /** Optional model profile names by harness and tier. Routing only recommends them. */
@@ -127,10 +128,11 @@ export interface Paths {
  * Resolves the project root from the hook payload, falling back to the env var Claude Code
  * sets and then to cwd. `cwd` from the hook is the most reliable of the three.
  */
-export function resolvePaths(hookCwd?: string, opts: { readOnly?: boolean } = {}): Paths {
-  const projectDir = projectRootOf(resolve(hookCwd || process.env.CLAUDE_PROJECT_DIR || process.cwd()));
+export function resolvePaths(hookCwd?: string, opts: { readOnly?: boolean; projectOnly?: boolean } = {}): Paths {
+  const cwd = resolve(hookCwd || process.env.CLAUDE_PROJECT_DIR || process.cwd());
+  const projectDir = opts.projectOnly ? cwd : projectRootOf(cwd);
   // SNOUT_DIR keeps Snout's records outside the project (a sandbox or CI run that must leave it untouched).
-  const snoutDir = process.env.SNOUT_DIR ? resolve(process.env.SNOUT_DIR) : join(projectDir, ".snout");
+  const snoutDir = !opts.projectOnly && process.env.SNOUT_DIR ? resolve(process.env.SNOUT_DIR) : join(projectDir, ".snout");
   if (!process.env.SNOUT_DIR && !opts.readOnly) adoptLegacyDir(join(projectDir, ".jev"), snoutDir);
   return {
     projectDir,
@@ -245,8 +247,8 @@ export function configSource(paths: Paths, key: keyof Config): ConfigSource {
  * (.snout/config.json), environment. A malformed file is reported and ignored rather than
  * crashing a hook — the plugin's worst case must be being useless, never being in the way.
  */
-export function loadConfig(paths: Paths, opts: { readOnly?: boolean } = {}): Config {
-  const cfg: Config = { ...DEFAULTS, ...readLayer(userConfigPath(opts), opts), ...readLayer(paths.config, opts) };
+export function loadConfig(paths: Paths, opts: { readOnly?: boolean; userFile?: string } = {}): Config {
+  const cfg: Config = { ...DEFAULTS, ...readLayer(opts.userFile ?? userConfigPath(opts), opts), ...readLayer(paths.config, opts) };
 
   const envMode = process.env.SNOUT_MODE;
   if (envMode === "observe" || envMode === "advise" || envMode === "enforce") cfg.mode = envMode;
@@ -261,6 +263,15 @@ export function loadConfig(paths: Paths, opts: { readOnly?: boolean } = {}): Con
   if (process.env.SNOUT_MEMORY_FILE_HISTORY === "1" || process.env.SNOUT_MEMORY_FILE_HISTORY === "0") cfg.memoryFileHistory = process.env.SNOUT_MEMORY_FILE_HISTORY === "1";
 
   return cfg;
+}
+
+/** Update one layer without persisting effective defaults or environment overrides. */
+export function writeConfigKey<K extends keyof Config>(file: string, key: K, value: Config[K] | undefined): void {
+  const layer = readLayer(file);
+  if (value === undefined) delete layer[key];
+  else layer[key] = value;
+  mkdirSync(dirname(file), { recursive: true });
+  writeAtomic(file, JSON.stringify(layer, null, 2) + "\n");
 }
 
 export function isValidMode(v: string): v is Mode {

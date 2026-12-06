@@ -16,7 +16,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, DEFAULTS, type Config, type Paths } from "./config.js";
+import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, writeConfigKey, DEFAULTS, type Config, type Paths } from "./config.js";
 import { applyMode, bandOf, decide, searchHint, withOverride, worthGating, THRESHOLDS, type Band } from "./gate/decide.js";
 import { fingerprintOf, scoreFile, sizeOf, tier0, toRel } from "./gate/tier0.js";
 import { labelOf } from "./gate/rules.js";
@@ -26,7 +26,7 @@ import { boundedPowerShellRead, powerShellDumpTargets, powerShellRangeRead, powe
 import { outline } from "./gate/outline.js";
 import { splitGrepOutput } from "./gate/grep.js";
 import { outputSavedAside, responseBytes, responseText } from "./gate/response.js";
-import { appendRow, loadState, readDecisions, readRows, readTurns, rotateIfLarge, saveState, type SessionState } from "./ledger/store.js";
+import { appendRow, loadState, readDecisions, readRows, readTurns, recordedSession, rotateIfLarge, saveState, type SessionState } from "./ledger/store.js";
 import { estimateTokens, fmtTokens, readTranscriptUsage } from "./ledger/tokens.js";
 import { percentile, renderReport, totalsOf, JEV_USD_PER_MTOK } from "./ledger/report.js";
 import { claudeMdLine, tipsOf, type Tip } from "./ledger/tips.js";
@@ -42,9 +42,9 @@ import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
-import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
-import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
+import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
@@ -68,7 +68,7 @@ import { approved as approvedLesson, approveLesson, checkProposals, editLesson, 
 import { installMemorySkill, memorySkillPath, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
-import { containedPath, projectTextFile } from "./util/project-file.js";
+import { containedPath } from "./util/project-file.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
@@ -78,8 +78,9 @@ import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
-import { checkHandoffDrift, copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, renderHandoff, targetHandoff, writeHandoff } from "./context/handoff.js";
+import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
+import { startUiServer } from "./ui/server.js";
 import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
@@ -104,6 +105,14 @@ let pending = false;
 
 function main(): void {
   const command = process.argv[2] ?? "status";
+  if (command === "ui") {
+    pending = true;
+    void cmdUi(process.argv.slice(3)).catch((err) => {
+      process.stderr.write(`snout ui: ${safeText((err as Error).message, 200)}\n`);
+      process.exitCode = 1;
+    });
+    return;
+  }
   // The MCP server owns stdin for its whole life, so it must start before the one-shot read.
   if (command === "mcp") {
     // `snout mcp [dir] [--tools snout_memory_search,snout_memory_fetch]`: only those tools are offered.
@@ -157,6 +166,34 @@ function main(): void {
     return;
   }
   run();
+}
+
+async function cmdUi(args: string[]): Promise<void> {
+  const portAt = args.indexOf("--port");
+  const value = portAt < 0 ? undefined : args[portAt + 1];
+  if ((portAt >= 0 && (!value || !/^\d{1,5}$/.test(value))) ||
+      args.some((arg, i) => !["--no-open", "--json"].includes(arg) && (portAt < 0 || (i !== portAt && i !== portAt + 1)))) {
+    throw new Error("Usage: snout ui [--port <0–65535>] [--no-open] [--json]");
+  }
+  const project = resolvePaths(process.cwd(), { readOnly: true }).projectDir;
+  const ui = await startUiServer(project, { port: value === undefined ? undefined : Number(value), bin: BIN });
+  const stop = () => ui.server.close();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  if (process.connected) process.once("disconnect", stop);
+  ui.server.once("close", () => {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    process.removeListener("disconnect", stop);
+  });
+  say(args.includes("--json") ? JSON.stringify({ url: ui.url, port: ui.port }) : ui.url);
+  if (args.includes("--no-open") || !process.stdin.isTTY || !process.stdout.isTTY) return;
+  const [program, ...params] = process.platform === "win32"
+    ? [join(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", ui.url]
+    : process.platform === "darwin" ? ["/usr/bin/open", ui.url] : ["xdg-open", ui.url];
+  const browser = spawn(program!, params, { stdio: "ignore", windowsHide: true });
+  browser.on("error", () => { /* the URL is already printed */ });
+  browser.unref();
 }
 
 function meaningWanted(input: HookInput): boolean {
@@ -1064,13 +1101,7 @@ function firstRunReport(paths: Paths, cfg: Config, s: ReturnType<typeof summariz
 
 /** Changes mode and installs or removes the blocking gate to match. Shared by CLI and page. */
 function setMode(paths: Paths, next: "observe" | "advise" | "enforce"): string {
-  setConfigKey(paths.config, "mode", next);
-  if (next === "observe") {
-    removeGate(paths.projectDir);
-    return "Observe: Snout records what agents read and trims nothing.";
-  }
-  installGate(paths.projectDir, BIN, loadConfig(paths).fastHooks !== false);
-  return `${next === "enforce" ? "Enforce: Snout gates what enters context (trims bulky reads and results, sends long docs by section, skips repeats)" : "Advise: Snout asks before a read that would crowd context"}. New agent sessions pick it up; running ones after /reload-plugins.`;
+  return changeMode(paths, next, BIN);
 }
 
 /** Full outputs Squeeze replaced, newest kept, so the agent (or you) can read one in full. */
@@ -2204,39 +2235,7 @@ function cmdHandoffTo(paths: Paths, args: string[]): void {
     };
     const source = option("--from"), from = projectHarness(source), objective = option("--objective");
     if (source && !from) throw new Error("Unsupported source harness.");
-    const { projectDir, snoutDir } = paths;
-    const storeRoot = process.env.SNOUT_DIR ? snoutDir : projectDir;
-    containedPath(storeRoot, paths.config);
-    const cfg = loadConfig(paths, { readOnly: true });
-    const loaded = objective ? null : loadLatestHandoff(projectDir, snoutDir, from ? {
-      cfg, branch: workingState(projectDir).branch, select: (p) => projectHarness(p.sourceHarness) === from,
-    } : { cfg });
-    const current = () => {
-      const ws = workingState(projectDir);
-      let card: ReturnType<typeof readCard> = null;
-      try {
-        containedPath(storeRoot, paths.state);
-        const id = currentSession(paths);
-        if (id) {
-          const path = join(cardsDir(snoutDir), `${id.replace(/[^\w.-]/g, "_").slice(0, 80)}.json`);
-          containedPath(storeRoot, path);
-          const candidate = projectTextFile(realpathSync(snoutDir), toRel(path, snoutDir), 128 * 1024, cfg, true) ? readCard(snoutDir, id) : null;
-          if (candidate?.session === id && (!from || candidate.agent === from) &&
-              (!candidate.branch || !ws.branch || candidate.branch === ws.branch)) card = candidate;
-        }
-      } catch { /* the working tree can still provide a checkpoint */ }
-      const packet = writeHandoff(projectDir, snoutDir, {
-        objective: objective ?? card?.request ?? card?.task ?? "Continue the current project work.",
-        sourceHarness: from ?? card?.agent ?? "cli",
-        changedFiles: [...new Set([...ws.dirty, ...(Array.isArray(card?.changed) ? card.changed : [])])],
-        hardConstraints: card?.rules, openTasks: card?.open,
-        unresolvedErrors: typeof card?.error?.line === "string" ? [card.error.line] : [],
-        ...(typeof card?.test?.command === "string" && typeof card.test.result === "string" ?
-          { testStatus: { ...card.test, passed: PASSED(card.test.result) } } : {}),
-      }, { cfg });
-      return { packet, drift: checkHandoffDrift(projectDir, packet, cfg) };
-    };
-    const result = targetHandoff(target, loaded ?? current(), projectDir, cfg);
+    const result = prepareHandoff(paths, loadConfig(paths, { readOnly: true }), { target, from, objective });
     const copied = args.includes("--copy") ? copyHandoff(result.prompt) : undefined;
     if (json) return say(JSON.stringify({ ...result, ...(copied !== undefined ? { copied } : {}) }, null, 2));
     if (copied !== undefined) process.stderr.write(copied ? "Handoff copied.\n" : "Clipboard unavailable. Copy the prompt below.\n");
@@ -3363,12 +3362,7 @@ function cmdReport(paths: Paths, cfg: Config, args: string[]): void {
 
 /** The session the hooks last saw, or null before any hook has run. */
 function currentSession(paths: Paths): string | null {
-  try {
-    const s = JSON.parse(readFileSync(paths.state, "utf8")) as Partial<SessionState>;
-    return typeof s.session === "string" ? s.session : null;
-  } catch {
-    return null;
-  }
+  return recordedSession(paths.state);
 }
 
 function cmdStatusline(paths: Paths, cfg: Config): void {
@@ -3930,6 +3924,7 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout handoff to <agent>   resume prompt [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
   snout route "<task>"       local task and model profile recommendation [--from <agent>] [--json]
   snout audit context        context health and estimated savings [--json]
+  snout ui                   local workspace dashboard [--port <n>] [--no-open] [--json]
   snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
@@ -4232,11 +4227,7 @@ function gateMatcher(paths: Paths): string | null {
  */
 function setConfigKey<K extends keyof Config>(file: string, key: K, value: Config[K] | undefined): void {
   try {
-    const layer = readLayer(file) as Record<string, unknown>;
-    if (value === undefined) delete layer[key];
-    else layer[key] = value;
-    mkdirSync(dirname(file), { recursive: true });
-    writeAtomic(file, JSON.stringify(layer, null, 2) + "\n");
+    writeConfigKey(file, key, value);
   } catch (err) {
     recordError("writeConfig", err);
   }

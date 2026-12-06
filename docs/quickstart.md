@@ -29,6 +29,9 @@ config path.
 
 ## See what it found
 
+Run `snout ui` to open the local workspace dashboard for spend, handoffs, memory and context audits.
+Use `snout ui --no-open` to print the loopback URL without launching a browser.
+
 ```text
 /snout:report
 ```

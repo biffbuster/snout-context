@@ -10,15 +10,17 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { ProjectHarness } from "../agents/init.js";
+import { projectHarness, type ProjectHarness } from "../agents/init.js";
 import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
-import type { Config } from "../config.js";
+import type { Config, Paths } from "../config.js";
 import type { SessionAgent } from "../types.js";
 import { writeAtomic } from "../util/atomic.js";
 import { containedPath, inside, projectTextFile } from "../util/project-file.js";
 import { looksCrafted, safeText } from "../util/safe.js";
 import { scrub } from "../memory/history.js";
 import { estimateTokens, ratioFor } from "../ledger/tokens.js";
+import { recordedSession } from "../ledger/store.js";
+import { cardsDir, readCard, workingState } from "../memory/memory.js";
 
 export interface HandoffFileRef {
   path: string;
@@ -245,7 +247,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
   mkdirSync(dir, { recursive: true });
   if (packet.auto) {
     try {
-      const previous = readPacket(snoutDir, file);
+      const previous = readPacket(snoutDir, file, opts.cfg);
       if (!previous) throw new Error("No previous packet");
       if (JSON.stringify(previous) === JSON.stringify({ ...packet, createdAt: previous.createdAt })) return previous;
     } catch { /* first checkpoint or an unreadable prior packet */ }
@@ -279,23 +281,23 @@ export function handoffFromFacts(
 }
 
 /** Lists stored v2 handoffs, newest first. */
-export function listHandoffs(snoutDir: string, opts: { branch?: string; limit?: number } = {}): HandoffPacket[] {
+export function listHandoffs(snoutDir: string, opts: { branch?: string; limit?: number; cfg?: Config } = {}): HandoffPacket[] {
   const dir = containedPath(snoutDir, handoffsDir(snoutDir));
   if (!existsSync(dir)) return [];
   const packets: HandoffPacket[] = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
-    const parsed = readPacket(snoutDir, join(dir, name));
+    const parsed = readPacket(snoutDir, join(dir, name), opts.cfg);
     if (parsed && (!opts.branch || parsed.branch === opts.branch)) packets.push(parsed);
   }
   packets.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   return opts.limit ? packets.slice(0, Math.max(1, opts.limit)) : packets;
 }
 
-function readPacket(snoutDir: string, file: string): HandoffPacket | null {
+function readPacket(snoutDir: string, file: string, cfg?: Config): HandoffPacket | null {
   try {
     const target = containedPath(snoutDir, file);
-    const local = projectTextFile(realpathSync(snoutDir), relative(snoutDir, target), MAX_PACKET_BYTES, undefined, true);
+    const local = projectTextFile(realpathSync(snoutDir), relative(snoutDir, target), MAX_PACKET_BYTES, cfg, true);
     if (!local) return null;
     const parsed = JSON.parse(readFileSync(local.abs, "utf8")) as HandoffPacket;
     if (parsed?.v === 2 && typeof parsed.id === "string" && SAFE_ID.test(parsed.id) && typeof parsed.objective === "string" &&
@@ -361,12 +363,12 @@ export function loadLatestHandoff(
   if (opts.id) {
     if (!SAFE_ID.test(opts.id)) throw new Error(`Invalid handoff id: ${safeText(opts.id, 60)}`);
     const file = join(handoffsDir(snoutDir), `${opts.id}.json`);
-    const packet = readPacket(snoutDir, file);
+    const packet = readPacket(snoutDir, file, opts.cfg);
     if (!packet || packet.id !== opts.id) return null;
     return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg) };
   }
 
-  const packets = listHandoffs(snoutDir);
+  const packets = listHandoffs(snoutDir, { cfg: opts.cfg });
   const all = opts.select ? packets.filter(opts.select) : packets;
   if (!all.length) return null;
   const targetBranch = opts.select ? opts.branch : opts.branch ?? gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -414,6 +416,48 @@ export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, pro
   const budget = Math.floor(450 * ratioFor("resume.md"));
   const prompt = prefix + renderHandoff(view.packet, view.drift, budget - Buffer.byteLength(prefix), { dirty: new Set(), utf8: true });
   return { target, ...view, prompt, tokensEst: estimateTokens(Buffer.byteLength(prompt), "resume.md") };
+}
+
+/** Render an existing checkpoint or capture the current work, for CLI and UI. */
+export function prepareHandoff(paths: Paths, cfg: Config, request: { target: ProjectHarness; from?: ProjectHarness; objective?: string; id?: string }) {
+  const { projectDir, snoutDir } = paths;
+  const { target, from, objective, id } = request;
+  const storeRoot = inside(projectDir, snoutDir) ? projectDir : snoutDir;
+  containedPath(storeRoot, paths.config);
+  const loaded = objective ? null : loadLatestHandoff(projectDir, snoutDir, {
+    cfg, id,
+    ...(from ? { branch: checkpointHead(projectDir).branch, select: (p: HandoffPacket) => projectHarness(p.sourceHarness) === from } : {}),
+  });
+  if (loaded) {
+    if (from && projectHarness(loaded.packet.sourceHarness) !== from) throw new Error("This checkpoint was written by another harness.");
+    return targetHandoff(target, loaded, projectDir, cfg);
+  }
+  if (id && !objective) throw new Error("Checkpoint no longer exists.");
+  const ws = workingState(projectDir);
+  let card: ReturnType<typeof readCard> = null;
+  try {
+    containedPath(storeRoot, paths.state);
+    const root = realpathSync(snoutDir);
+    const state = projectTextFile(root, "state.json", 128 * 1024, cfg, true);
+    const session = state && recordedSession(state.abs);
+    if (session) {
+      const file = join(cardsDir(snoutDir), `${session.replace(/[^\w.-]/g, "_").slice(0, 80)}.json`);
+      containedPath(storeRoot, file);
+      const candidate = projectTextFile(root, relative(snoutDir, file), 128 * 1024, cfg, true) ? readCard(snoutDir, session) : null;
+      if (candidate?.session === session && (!from || candidate.agent === from) &&
+          (!candidate.branch || !ws.branch || candidate.branch === ws.branch)) card = candidate;
+    }
+  } catch { /* use working tree state when no session is available */ }
+  const packet = writeHandoff(projectDir, snoutDir, {
+    objective: objective ?? card?.request ?? card?.task ?? "Continue the current project work.",
+    sourceHarness: from ?? card?.agent ?? "cli",
+    changedFiles: [...new Set([...ws.dirty, ...(Array.isArray(card?.changed) ? card.changed : [])])],
+    hardConstraints: card?.rules, openTasks: card?.open,
+    unresolvedErrors: typeof card?.error?.line === "string" ? [card.error.line] : [],
+    ...(typeof card?.test?.command === "string" && typeof card.test.result === "string" ?
+      { testStatus: { ...card.test, passed: PASSED(card.test.result) } } : {}),
+  }, { cfg });
+  return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg);
 }
 
 export function copyHandoff(prompt: string): boolean {
