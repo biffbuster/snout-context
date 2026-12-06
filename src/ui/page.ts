@@ -1,11 +1,9 @@
 import script from "./client.browser.js";
 import style from "./style.css";
 
-/** Decode only when the UI starts, so hook invocations don't pay for these assets. */
+/** Return minified UI assets inlined deterministically at build time. */
 export async function uiAssets() {
-  const { gunzipSync } = await import("node:zlib");
-  const unpack = (data: string) => gunzipSync(Buffer.from(data, "base64")).toString("utf8");
-  return { script: unpack(script), style: unpack(style) };
+  return { script, style };
 }
 
 export function page(token: string): string {

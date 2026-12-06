@@ -8,7 +8,6 @@
 import { build, transform } from "esbuild";
 import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { gzipSync } from "node:zlib";
 
 const common = {
   bundle: true,
@@ -24,10 +23,10 @@ const common = {
     setup({ onLoad }) {
       onLoad({ filter: /(?:\.browser\.js|\.css)$/ }, async ({ path }) => {
         const loader = path.endsWith(".css") ? "css" : "js";
-        const { code } = await transform(readFileSync(path, "utf8"), {
+        const { code } = await transform(readFileSync(path, "utf8").replace(/\r\n/g, "\n"), {
           loader, minify: true, target: "es2020", ...(loader === "js" ? { format: "iife" } : {}),
         });
-        return { contents: gzipSync(code, { level: 9 }).toString("base64"), loader: "text" };
+        return { contents: code, loader: "text" };
       });
     },
   }],
