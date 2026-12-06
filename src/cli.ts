@@ -60,7 +60,7 @@ import { docWindow, type DocWindow } from "./gate/longdoc.js";
 import { afterCompaction, asksToContinue, captureSession, COMMITS, continuesWork, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, LEFT_OFF_DAYS, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
 import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
-import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, type ImportResult } from "./memory/history.js";
+import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, scrub, type ImportResult } from "./memory/history.js";
 import { applyDistilled, installedFor, keepSuggestion, rejectSuggestion, replaceOlder, retireElsewhere, retireInstalled, retireOneOff, suggestions } from "./memory/distill.js";
 import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation, retireUnused, verification } from "./memory/quality.js";
 import { lessonQuestion, parseLessons } from "./memory/lessons.js";
@@ -80,6 +80,7 @@ import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
+import { sendTask, type SendRequest } from "./context/send.js";
 import { startUiServer } from "./ui/server.js";
 import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
@@ -105,6 +106,11 @@ let pending = false;
 
 function main(): void {
   const command = process.argv[2] ?? "status";
+  if (command === "send") {
+    pending = true;
+    void cmdSend(process.argv.slice(3));
+    return;
+  }
   if (command === "ui") {
     pending = true;
     void cmdUi(process.argv.slice(3)).catch((err) => {
@@ -2221,6 +2227,44 @@ function cmdRoute(args: string[]): void {
   }
 }
 
+async function cmdSend(args: string[]): Promise<void> {
+  const [target = "", task = "", ...flags] = args;
+  const json = flags.includes("--json");
+  try {
+    if (!target || !task) throw new Error('Usage: snout send <claude|codex|agy|gemini|auto> "<task>" [--dry-run] [--json]');
+    const request: SendRequest = { target, task, json };
+    const seen = new Set<string>();
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i]!;
+      if (seen.has(flag)) throw new Error("Send options may only be supplied once.");
+      seen.add(flag);
+      if (flag === "--json") continue;
+      if (flag === "--dry-run") { request.dryRun = true; continue; }
+      if (flag === "--no-handoff") { request.noHandoff = true; continue; }
+      if (flag !== "--from" && flag !== "--model" && flag !== "--id") throw new Error("Unknown send option. See snout help.");
+      const value = flags[++i];
+      if (!value) throw new Error(`Expected a value after ${flag}.`);
+      if (flag === "--from") request.from = value;
+      else if (flag === "--model") request.model = value;
+      else request.id = value;
+    }
+    const result = await sendTask(process.cwd(), request);
+    process.exitCode = result.exitCode ?? 0;
+    if (json) say(JSON.stringify(result, null, 2));
+    else if (result.dryRun) {
+      const { command, target, handoffTokensEst, promptTokensEst } = result;
+      say(`Would run ${target} · ~${handoffTokensEst} handoff tokens · ~${promptTokensEst} total prompt tokens\n${JSON.stringify([command.file, ...command.args])}`);
+    } else if (result.postHandoffError) {
+      process.stderr.write(`snout send: could not save a handoff. ${result.postHandoffError}\n`);
+    }
+  } catch (err) {
+    process.exitCode = 1;
+    const error = safeText(scrub((err as Error).message), 240);
+    if (json) say(JSON.stringify({ error, exitCode: 1 }));
+    else process.stderr.write(`snout send: ${error}\n`);
+  }
+}
+
 function cmdHandoffTo(paths: Paths, args: string[]): void {
   const json = args.includes("--json");
   try {
@@ -3923,6 +3967,8 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
   snout handoff to <agent>   resume prompt [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
   snout route "<task>"       local task and model profile recommendation [--from <agent>] [--json]
+  snout send <claude|codex|agy|gemini|auto> "<task>"  run a local CLI with the latest handoff
+                             [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--dry-run] [--json]
   snout audit context        context health and estimated savings [--json]
   snout ui                   local workspace dashboard [--port <n>] [--no-open] [--json]
   snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms

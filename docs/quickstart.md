@@ -81,6 +81,9 @@ Use `snout route "debug the intermittent test" --from claude` for a local profil
 recommendation. `snout handoff to codex --print` gives you a bounded resume prompt with
 live file drift warnings. `--copy` tries the local clipboard and still prints the prompt.
 
+Run `snout send codex "Continue the retry fix"` to dispatch the task with the latest checkpoint.
+Use `auto` to route to an installed CLI, `--dry-run` to preview, or `--no-handoff` to send just the task.
+
 Run `snout audit context --json` for the health score and estimated tokens per session.
 The score uses instruction size, flagged waste and cross-harness overlap. The estimate
 uses the largest single-harness session. Copies read by different harnesses contribute to

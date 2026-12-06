@@ -68,10 +68,10 @@ const tierZero: RouteProvider = {
   },
 };
 
-export function routeInProject(projectDir: string, task: string, source?: string, profiles?: ModelProfiles): TaskRoute {
+export function routeInProject(projectDir: string, task: string, source?: string, profiles?: ModelProfiles, available?: readonly ProjectHarness[]): TaskRoute {
   const from = projectHarness(source);
   if (source !== undefined && !from) throw new Error("Unsupported source harness.");
-  return routeTask({ task, from, profiles, available: detectHarnesses(projectDir).map(({ agent }) => agent) });
+  return routeTask({ task, from, profiles, available: available ?? detectHarnesses(projectDir).map(({ agent }) => agent) });
 }
 
 export function renderRoute(route: TaskRoute): string {

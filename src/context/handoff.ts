@@ -9,7 +9,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { projectHarness, type ProjectHarness } from "../agents/init.js";
 import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
 import type { Config, Paths } from "../config.js";
@@ -90,6 +90,8 @@ export interface LoadedHandoff {
 }
 
 const SAFE_ID = /^ho_[A-Za-z0-9_-]{6,64}$/;
+export const isHandoffId = (id: string): boolean => SAFE_ID.test(id);
+const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const MAX_HASH_BYTES = 2 * 1024 * 1024;
 const MAX_PACKET_BYTES = 128 * 1024;
 const normRel = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
@@ -117,25 +119,61 @@ function looseGitValue(root: string, path: string): string | undefined {
   return stat.isFile() && stat.size <= 1024 ? readFileSync(file, "utf8").trim() : undefined;
 }
 
-export function checkpointHead(root: string): { branch?: string; commit?: string } {
-  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+type CheckoutHead = { branch?: string; commit?: string };
+
+function readGitHead(git: string, common: string, packed = false): CheckoutHead {
+  const head = looseGitValue(git, "HEAD");
+  if (head && OID.test(head)) return { branch: "HEAD", commit: head.slice(0, 12) };
+  const ref = /^ref: (refs\/heads\/[^\x00-\x20\x7f]+)$/.exec(head ?? "")?.[1];
+  if (!ref) return {};
+  const branch = ref.slice("refs/heads/".length);
+  let value: string | undefined;
+  try { value = looseGitValue(common, ref); } catch { /* unborn branch or packed ref */ }
+  if (!value && packed) {
+    try {
+      const file = containedPath(common, join(common, "packed-refs"));
+      const stat = statSync(file);
+      if (stat.isFile() && stat.size <= 4 * 1024 * 1024) {
+        const line = readFileSync(file, "utf8").split(/\r?\n/).find((row) => row.slice(row.indexOf(" ") + 1) === ref);
+        value = line?.split(" ")[0];
+      }
+    } catch { /* no readable packed ref */ }
+  }
+  return { branch, ...(value && OID.test(value) ? { commit: value.slice(0, 12) } : {}) };
+}
+
+/** Read ordinary and linked checkouts without launching Git, for strictly read-only previews. */
+export function checkpointHead(root: string, noSpawn = false): CheckoutHead {
+  if (noSpawn) {
+    try {
+      let dir = realpathSync(root);
+      while (!existsSync(join(dir, ".git"))) {
+        if (dir === dirname(dir)) return {};
+        dir = dirname(dir);
+      }
+      const marker = realpathSync(containedPath(dir, join(dir, ".git")));
+      if (statSync(marker).isDirectory()) return readGitHead(marker, marker, true);
+      const pointer = /^gitdir: (.+)$/.exec(looseGitValue(dir, ".git") ?? "")?.[1];
+      if (!pointer) return {};
+      const git = realpathSync(resolve(dir, pointer));
+      const common = existsSync(join(git, "commondir")) ? looseGitValue(git, "commondir") : undefined;
+      return readGitHead(git, common ? realpathSync(resolve(git, common)) : git, true);
+    } catch { return {}; }
+  }
   try {
     // Regular clones with a loose branch ref are the common case. Use Git for worktrees,
     // packed refs, nested project roots and alternate Git storage formats.
     const git = join(root, ".git");
     if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && realpathSync(git) === git) {
-      const head = looseGitValue(git, "HEAD");
-      if (head && oid.test(head)) return { branch: "HEAD", commit: head.slice(0, 12) };
-      const ref = /^ref: (refs\/heads\/[^\x00-\x1f]+)$/.exec(head ?? "")?.[1];
-      const value = ref ? looseGitValue(git, ref) : undefined;
-      if (ref && value && oid.test(value)) return { branch: ref.slice("refs/heads/".length), commit: value.slice(0, 12) };
+      const head = readGitHead(git, git);
+      if (head.commit) return head;
     }
   } catch { /* Git resolves all remaining checkout layouts */ }
   const format = "%H%x1f%(decorate:prefix=,suffix=,separator=%x1f,pointer=%x1e)";
   const line = gitValue(root, ["log", "-1", `--format=${format}`, "--decorate=full", "--decorate-refs=HEAD",
     "--decorate-refs=refs/heads/*", "HEAD"]);
   const [hash, ...refs] = line?.split("\x1f") ?? [];
-  if (!hash || !oid.test(hash)) return { branch: gitValue(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) };
+  if (!hash || !OID.test(hash)) return { branch: gitValue(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) };
   const prefix = "HEAD\x1erefs/heads/";
   const branch = refs.find((ref) => ref.startsWith(prefix))?.slice(prefix.length) ??
     (refs.includes("HEAD") ? "HEAD" : gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]));
@@ -317,9 +355,9 @@ function readPacket(snoutDir: string, file: string, cfg?: Config): HandoffPacket
 }
 
 /** Compares a handoff's recorded branch, HEAD, and SHA-256 hashes against the live repository. */
-export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg?: Config): HandoffDrift {
+export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg?: Config, head?: CheckoutHead): HandoffDrift {
   const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
-  const { branch: currentBranch, commit: currentCommit } = checkpointHead(root);
+  const { branch: currentBranch, commit: currentCommit } = head ?? checkpointHead(root);
   const branchChanged = !!(packet.branch && currentBranch && packet.branch !== currentBranch);
   const commitChanged = !!(packet.baseCommit && currentCommit && !currentCommit.startsWith(packet.baseCommit) && !packet.baseCommit.startsWith(currentCommit));
   const driftedFiles: { path: string; reason: "modified" | "missing" }[] = [];
@@ -357,7 +395,7 @@ export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg
 export function loadLatestHandoff(
   projectDir: string,
   snoutDir: string,
-  opts: { branch?: string; id?: string; cfg?: Config; select?: (packet: HandoffPacket) => boolean } = {},
+  opts: { branch?: string; id?: string; cfg?: Config; head?: CheckoutHead; select?: (packet: HandoffPacket) => boolean } = {},
 ): LoadedHandoff | null {
   if (inside(projectDir, snoutDir)) containedPath(projectDir, snoutDir);
   if (opts.id) {
@@ -365,15 +403,15 @@ export function loadLatestHandoff(
     const file = join(handoffsDir(snoutDir), `${opts.id}.json`);
     const packet = readPacket(snoutDir, file, opts.cfg);
     if (!packet || packet.id !== opts.id) return null;
-    return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg) };
+    return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg, opts.head) };
   }
 
   const packets = listHandoffs(snoutDir, { cfg: opts.cfg });
   const all = opts.select ? packets.filter(opts.select) : packets;
   if (!all.length) return null;
-  const targetBranch = opts.select ? opts.branch : opts.branch ?? gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const targetBranch = opts.branch ?? (opts.select ? undefined : opts.head ? opts.head.branch : gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]));
   const chosen = (targetBranch ? all.find((p) => p.branch === targetBranch) : undefined) ?? all[0]!;
-  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen, opts.cfg) };
+  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen, opts.cfg, opts.head) };
 }
 
 /** Safe view for model-facing renders. */
