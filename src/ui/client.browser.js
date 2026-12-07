@@ -4,7 +4,7 @@ const token = document.querySelector('meta[name="snout-token"]').content;
 const content = $("content"), dialog = $("dialog"), status = $("status");
 const names = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"};
 const kinds = ["fact","decision","gotcha","convention","command","preference"];
-const views = {overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & route","Carry a checkpoint into another harness or choose a model profile."],memory:["Memory & skills","Review what this project remembers and decide what becomes a skill."],audit:["Context audit","See what agents load and where context can be reduced."]};
+const views = {overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
 let tab = "overview", overview, ticket = 0;
 const num = (n) => Number(n || 0).toLocaleString();
 const money = (n) => new Intl.NumberFormat(undefined,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(n);
@@ -16,7 +16,7 @@ function el(tag, cls, ...children) {
   for (const child of children.flat()) {
     if (child === null || child === undefined) continue;
     if (child instanceof Node) node.append(child);
-    else node.append(document.createTextNode(String(child)));
+    else { const text = document.createElement("span"); text.textContent = String(child); node.append(text); }
   }
   return node;
 }
@@ -89,7 +89,7 @@ function table(headers,rows) {
     el("tbody","",rows.map((row) => el("tr","",row.map((v) => el("td","text",v)))))));
 }
 function showOverview(data) {
-  const s = data.spend, h = data.latestHandoff, health = data.health;
+  const s = data.spend, h = data.latestHandoff, health = data.health, p = data.profileSummary;
   const findings = [
     ...data.findings.map((f) => el("div","row",el("code","text",f.path),badge(f.flags[0].code,"warn"))),
     ...data.overlaps.map((p) => el("div","row",el("code","text",p.a+" ↔ "+p.b),badge("Overlap","warn"))),
@@ -110,6 +110,10 @@ function showOverview(data) {
         return el("div","row",el("strong","",names[key]),badge(d ? (d.workspace.length ? "Workspace detected" : "On PATH") : "Absent",d ? "good" : ""));
       }),el("div","row line",field("Project mode",modes),button("Apply mode",setMode,"primary")))),
       el("div","stack",
+        card("Living Repo Profile",el("div","stack",el("div","row wrap",el("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ") || "Toolchain not detected"),
+          badge(p.driftedCount ? num(p.driftedCount)+" entrypoints drifted" : "SHA-256 clean",p.driftedCount ? "warn" : "good")),
+          description(num(p.verifiedCommandsCount)+" verified commands · "+num(p.gotchasCount)+" pinned gotchas"),
+          el("div","actions",button("Edit repo profile",() => openTab("memory"))))),
         card("Latest handoff",h ? el("div","stack",el("div","row",el("strong","text",h.packet.objective),drift(h.drift)),
           description((h.packet.branch || data.branch || "No branch")+" · "+name(h.packet.sourceHarness)),el("div","actions",button("Open handoffs",() => openTab("handoffs")))) :
           empty("No checkpoint yet. Create one from Handoffs & route.")),
@@ -121,7 +125,7 @@ function showOverview(data) {
     ));
 }
 const harnessOptions = (blank) => [...(blank ? [["","Detect from project"]] : []),...Object.entries(names).filter(([key]) => blank || key !== "vscode")];
-function showHandoffs(data) {
+function showHandoffs(data,profiles) {
   const id = select([["","Latest or current work"],...data.handoffs.map((h) => [h.packet.id,h.packet.objective.slice(0,90)])]);
   const target = select(harnessOptions(false),"codex");
   const objective = input("Optional new objective",2000);
@@ -167,7 +171,112 @@ function showHandoffs(data) {
       el("details","line",el("summary","","Checkpoint details"),blocks.filter(([,items]) => items.length).map(([label,items]) => el("div","line",el("strong","",label),el("ul","file-list",items.map((s) => el("li","text",s)))))),
       el("div","actions",button("Use checkpoint",() => use(h))));
   })) : empty("No checkpoints in this project.");
-  content.replaceChildren(el("div","grid two",switcher,router,el("div","wide",card("Recent checkpoints",recent))));
+  content.replaceChildren(el("div","grid two",sendCard(),el("div","stack",switcher,router),
+    el("div","wide",modelTiersCard(profiles)),el("div","wide",card("Recent checkpoints",recent))));
+}
+const relayHarnesses = [["claude","Claude"],["codex","Codex"],["antigravity","Antigravity"],["gemini","Gemini"]];
+function toggle(label,checked) {
+  const box = el("input"); box.type = "checkbox"; box.checked = checked;
+  return {box,node:el("label","toggle",box,label)};
+}
+function sendCard() {
+  const task = textarea("What would you like your AI to do?",8000);
+  const write = toggle("Allow workspace edits (Codex --write)",false), handoff = toggle("Include latest handoff",true);
+  const picker = el("div","actions target-picker"), preview = el("div","stack"), output = el("div","stack");
+  preview.setAttribute("aria-live","polite"); output.setAttribute("aria-live","polite");
+  picker.setAttribute("role","group"); picker.setAttribute("aria-label","Target AI");
+  let target = "auto", sending = false;
+  const entries = [["auto","Auto (Smartest & Cheapest)"],...relayHarnesses];
+  for (const [value,label] of entries) {
+    const b = button(label,() => {
+      target = value;
+      for (const child of picker.children) child.setAttribute("aria-pressed",String(child === b));
+      write.box.disabled = !["auto","codex"].includes(target);
+      if (write.box.disabled) write.box.checked = false;
+      preview.replaceChildren();
+    },"pill");
+    b.setAttribute("aria-pressed",String(value === target)); picker.append(b);
+  }
+  const request = () => ({target,task:task.value,noHandoff:!handoff.box.checked,write:write.box.checked});
+  const driftStatus = (p) => p.driftedFiles.length ? p.driftedFiles.length+" files drifted: "+p.driftedFiles.map((f) => f.path+" ("+f.reason+")").join(", ") : "No live file drift detected";
+  const modelName = (p) => p.model || (p.target === "antigravity" ? "Native model picker" : "CLI default model");
+  function showPlan(p) {
+    preview.replaceChildren(el("div","row wrap",el("strong","",name(p.target)+" · "+modelName(p)),badge(p.tier,"pink")),
+      description(p.savingsNote),el("div","actions",badge("~"+num(p.handoffTokensEst)+" handoff tokens"),badge("~"+num(p.promptTokensEst)+" prompt tokens")),
+      el("p","text",badge(p.driftedFiles.length ? "Live drift warning" : "SHA-256 clean",p.driftedFiles.length ? "warn" : "good")),description(driftStatus(p)),
+      description(p.usedHandoffId ? "Included checkpoint: "+p.usedHandoffId : "No checkpoint included."));
+  }
+  return card("Send & Switch AI",description("Describe the work. Auto chooses a runnable AI and a model tier for the task."),
+    el("div","form",field("Task",task),field("Target AI",picker),write.node,handoff.node,
+      el("div","actions",button("Preview Plan",async () => showPlan(await api("/api/send",{...request(),dryRun:true}))),
+        button("Send Task",async () => {
+          if (sending) return;
+          const body = request(), plan = await api("/api/send",{...body,dryRun:true});
+          showPlan(plan);
+          confirm("Send to "+name(plan.target)+" using "+modelName(plan)+" ("+plan.tier+")? "+driftStatus(plan)+". "+(body.write ? "Workspace edits allowed." : "Standard CLI permissions."),async () => {
+            if (sending) return;
+            sending = true;
+            try {
+              output.replaceChildren(description("Task running in "+name(plan.target)+"…"));
+              const result = await api("/api/send",{...body,target:plan.target,model:plan.model || undefined,
+                id:plan.usedHandoffId || undefined,noHandoff:!plan.usedHandoffId,confirmed:true});
+              output.replaceChildren(...[el("div","actions",badge("Exit "+result.exitCode,result.exitCode === 0 ? "good" : "bad"),
+                badge(result.postHandoffId ? "Updated handoff: "+result.postHandoffId : "No new handoff",result.postHandoffId ? "pink" : "")),
+                el("pre","receipt",result.stdout || "No stdout."),el("pre","receipt",result.stderr || "No stderr."),
+                result.outputTruncated ? description("Output limited to 16 KB.") : null,
+                result.postHandoffError ? description(result.postHandoffError) : null,description(driftStatus(result))].filter(Boolean));
+              await loadOverview(); say("Task finished with exit status "+result.exitCode+".");
+            } catch (e) { output.replaceChildren(empty(e.message)); throw e; }
+            finally { sending = false; }
+          });
+        },"primary"))),el("div","line",preview),output);
+}
+function modelTiersCard(data) {
+  const tiers = ["fast","balanced","deep"], rows = [], controls = {};
+  for (const [key,label] of relayHarnesses) {
+    controls[key] = {};
+    const fields = tiers.map((tier) => {
+      const node = input("CLI default",80,data.routeProfiles[key]?.[tier] || "");
+      node.setAttribute("aria-label",label+" "+tier+" model"); controls[key][tier] = node;
+      return node;
+    });
+    const detected = data.harnesses.some((h) => h.agent === key);
+    rows.push([el("div","stack",el("strong","",label),badge(detected ? "Detected" : "Not detected",detected ? "good" : "")),...fields,
+      button("Use suggested",() => {
+        for (const tier of tiers) controls[key][tier].value = data.suggested[key][tier] || "";
+        say("Suggested tiers selected. Save to apply.");
+      })]);
+  }
+  return card("Model Tiers (Fast / Balanced / Deep)",description("Pick suggested models in one click or enter your preferred model names. Blank fields use the CLI default. Availability depends on your account."),
+    table(["AI","Fast","Balanced","Deep","Presets"],rows),
+    description("Antigravity uses its native model picker; any saved tier names guide routing only."),
+    el("div","actions line",button("Save",async () => {
+      const routeProfiles = Object.fromEntries(relayHarnesses.map(([key]) => [key,Object.fromEntries(tiers.map((tier) => [tier,controls[key][tier].value]))]));
+      const saved = await api("/api/profiles",{routeProfiles});
+      for (const [key] of relayHarnesses) for (const tier of tiers) controls[key][tier].value = saved.routeProfiles[key]?.[tier] || "";
+      say("Model tiers saved for this project.");
+    },"primary")));
+}
+function repoProfileCard(initial) {
+  const details = el("div","stack"), note = input("A short project gotcha to remember",140);
+  function render(data) {
+    const p = data.profile;
+    details.replaceChildren(el("div","row wrap",el("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ") || "Toolchain not detected"),
+      badge(data.exists ? "Saved profile" : "Detected · not saved",data.exists ? "pink" : "")),
+      description("~"+num(data.tokensEst)+" tokens · "+num(p.verifiedCommands.length)+" verified commands · "+num(p.gotchas.length)+" pinned gotchas"),
+      el("h3","","Verified passing commands"),p.verifiedCommands.length ? table(["Command","Verified"],p.verifiedCommands.map((c) => [el("code","text",c.command),date(c.verifiedAt)])) : empty("No passing runs recorded yet. Refresh detects manifests; it does not run commands."),
+      el("h3","","SHA-256 entrypoints"),p.entrypoints.length ? el("div","stack",p.entrypoints.map((f) => {
+        const changed = data.driftedEntrypoints.find((d) => d.path === f.path);
+        return el("div","result",el("div","row wrap",el("code","text",f.path),badge(changed ? changed.reason : "SHA-256 clean",changed ? "warn" : "good")),
+          el("code","hash text",f.sha256));
+      })) : empty("No entrypoints detected."),el("h3","","Pinned gotchas"),
+      p.gotchas.length ? el("ul","file-list",p.gotchas.map((g) => el("li","text",g))) : empty("No pinned gotchas."));
+  }
+  async function action(body) { render(await api("/api/profile",body)); await loadOverview(); say("Repo profile updated."); }
+  render(initial);
+  return card("Living Repo Profile",details,el("div","actions line",button("Refresh",() => action({action:"refresh"})),
+    button("Clear",() => confirm("Clear the saved repo profile and its pinned gotchas? Manifest detection stays available.",() => action({action:"clear",confirmed:true})),"danger")),
+    form([field("Pin a gotcha",note)],"Pin Gotcha",async () => { await action({action:"pin",note:note.value}); note.value = ""; }));
 }
 async function copy(value) {
   try { await navigator.clipboard.writeText(value); }
@@ -178,7 +287,7 @@ async function copy(value) {
   }
   say("Resume prompt copied.");
 }
-function showMemory() {
+function showMemory(profile) {
   const q = input("Search notes and evidence",240), kind = select([["","All kinds"],...kinds.map((k) => [k,k])]);
   const results = el("div","results"), inbox = el("div");
   const note = textarea("What should this project remember?",400), noteKind = select(kinds.map((k) => [k,k]));
@@ -230,7 +339,7 @@ function showMemory() {
   }
   q.addEventListener("input",() => { clearTimeout(timer); timer = setTimeout(loadMemory,150); });
   kind.addEventListener("change",loadMemory);
-  content.replaceChildren(el("div","stack",inbox,el("div","grid two",
+  content.replaceChildren(el("div","stack",repoProfileCard(profile),inbox,el("div","grid two",
     card("Project memory",el("div","stack",el("div","fields",field("Search",q),field("Kind",kind)),results)),
     card("Add memory",form([field("Kind",noteKind),field("Note",note)],"Save note",async () => {
       await api("/api/memory/create",{kind:noteKind.value,text:note.value}); note.value = ""; await loadMemory(); say("Memory saved.");
@@ -265,10 +374,13 @@ async function load() {
     if (selected === "overview") {
       const data = await loadOverview();
       if (run === ticket) showOverview(data);
-    } else if (selected === "memory") await showMemory();
+    } else if (selected === "memory") {
+      const profile = await api("/api/profile");
+      if (run === ticket) await showMemory(profile);
+    }
     else {
-      const data = await api(selected === "handoffs" ? "/api/handoffs" : "/api/audit");
-      if (run === ticket) selected === "handoffs" ? showHandoffs(data) : showAudit(data);
+      const [data,profiles] = await Promise.all([api(selected === "handoffs" ? "/api/handoffs" : "/api/audit"),selected === "handoffs" ? api("/api/profiles") : null]);
+      if (run === ticket) selected === "handoffs" ? showHandoffs(data,profiles) : showAudit(data);
     }
     if (run === ticket && status.textContent === "Loading…") say("");
   } catch (e) { if (run === ticket) { content.replaceChildren(empty("This view could not be loaded.")); say(e.message,true); } }

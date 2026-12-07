@@ -1,5 +1,5 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,9 +8,12 @@ import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
 import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, prepareHandoff, targetHandoff } from "../context/handoff.js";
 import { routeInProject } from "../context/route.js";
+import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
+import { SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
 import { changeMode, starterPath } from "../gate/install.js";
 import { readDecisions } from "../ledger/store.js";
 import { dailyAggregates } from "../ledger/summary.js";
+import { estimateTokens } from "../ledger/tokens.js";
 import { cite } from "../memory/facts.js";
 import { scrub } from "../memory/history.js";
 import { approveLesson, editLesson, lessonCite, proposals, rejectLesson, replaceLesson } from "../memory/review.js";
@@ -19,6 +22,7 @@ import { promote, promotionPreview, SKILL_NAME } from "../memory/skill.js";
 import { summarizeSpend } from "../spend/summary.js";
 import { readSpend, type SpendReadOptions } from "../spend/usage.js";
 import { containedPath, inside, projectTextFile } from "../util/project-file.js";
+import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
 import { page, uiAssets } from "./page.js";
 
@@ -37,6 +41,14 @@ const API = "application/json; charset=utf-8";
 const ENV_PATH = /(?:^|[/\\])\.env[^/\\]*(?:[/\\]|$)/i;
 const ID = /^o_[a-f0-9]{12}$/;
 const HANDOFF_ID = /^ho_[\w-]{6,64}$/;
+const SEND_TARGETS: SendTarget[] = ["claude", "codex", "antigravity", "gemini"];
+const TIERS = ["fast", "balanced", "deep"] as const;
+const PRESETS = {
+  claude: { fast: "haiku", balanced: "sonnet", deep: "opus" },
+  codex: { fast: "gpt-6.1-terra", balanced: "gpt-6.2-sol", deep: "gpt-6-astra" },
+  antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
+  gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
+};
 
 type Body = Record<string, unknown>;
 class HttpError extends Error {
@@ -83,6 +95,26 @@ function confirmed(body: Body): void {
   if (body.confirmed !== true) throw new HttpError(400, "Confirm this change first.");
 }
 
+function modelProfiles(value: unknown, strict = true) {
+  const result: NonNullable<Config["routeProfiles"]> = {};
+  const object = (v: unknown): v is Body => !!v && typeof v === "object" && !Array.isArray(v);
+  const invalid = () => { if (strict) throw new HttpError(400, "Choose a supported harness, tier and model name (up to 80 letters, digits, or ._:/-). Tier words are not model names."); };
+  if (!object(value)) { invalid(); return result; }
+  for (const [harness, entries] of Object.entries(value)) {
+    if (!SEND_TARGETS.includes(harness as SendTarget) || !object(entries)) { invalid(); continue; }
+    const models: Partial<Record<typeof TIERS[number], string>> = {};
+    for (const [tier, model] of Object.entries(entries)) {
+      if (!TIERS.includes(tier as typeof TIERS[number]) || typeof model !== "string") { invalid(); continue; }
+      const name = model.trim();
+      if (!name) continue;
+      if (!SEND_MODEL.test(name) || TIERS.some((t) => t === name.toLowerCase())) { invalid(); continue; }
+      models[tier as typeof TIERS[number]] = name;
+    }
+    if (Object.keys(models).length) result[harness as SendTarget] = models;
+  }
+  return result;
+}
+
 async function readBody(req: IncomingMessage): Promise<Body> {
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") throw new HttpError(415, "Use application/json.");
   if (Number(req.headers["content-length"]) > MAX_BODY) throw new HttpError(413, "Request is too large.");
@@ -105,6 +137,8 @@ export interface UiOptions {
   bin?: string;
   configDir?: string;
   spendRoots?: SpendReadOptions["roots"];
+  sendRunner?: SendOptions["runner"];
+  resolveSendBin?: SendOptions["resolveBin"];
 }
 
 function projectApi(root: string, opts: UiOptions) {
@@ -126,6 +160,7 @@ function projectApi(root: string, opts: UiOptions) {
   const matches: Record<string, (body: Body, url: URL, config: Config, safe: Config) => unknown> = {
     "GET /api/overview": (_, _url, cfg, safe) => {
       const audit = auditResult(safe);
+      const { profile, driftedEntrypoints } = repoProfile(safe);
       const now = new Date();
       const since = new Date(now.getTime() - 29 * 86_400_000).toISOString().slice(0, 10);
       const prices = safeFile(configRoot, join(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : undefined;
@@ -140,7 +175,9 @@ function projectApi(root: string, opts: UiOptions) {
         spend: { requests, costUsd, tokens, unpriced, byModel }, heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
         pendingProposals: proposals(memory(safe)).filter(canSee).length,
         latestHandoff: recent(safe, 1)[0] ?? null, health: audit.totals, findings: audit.files.filter((f) => f.flags.length).slice(0, 5),
-        overlaps: audit.crossHarnessDuplicates.slice(0, 5) };
+        overlaps: audit.crossHarnessDuplicates.slice(0, 5), profileSummary: { packageManager: profile.packageManager ?? null,
+          toolchain: profile.toolchain, verifiedCommandsCount: profile.verifiedCommands.length, gotchasCount: profile.gotchas.length,
+          driftedCount: driftedEntrypoints.length } };
     },
     "POST /api/mode": (body, _url, cfg, safe) => {
       const next = body.mode;
@@ -174,6 +211,70 @@ function projectApi(root: string, opts: UiOptions) {
       return prepareHandoff(paths, safe, { target, id, from, objective: objective && display(objective) });
     },
     "POST /api/route": (body, _url, cfg) => routeInProject(root, text(body, "task", 8_000)!, text(body, "from", 32, false), cfg.routeProfiles),
+    "POST /api/send": async (body, _url, cfg, safe) => {
+      const allowed = ["target", "task", "from", "model", "id", "noHandoff", "write", "dryRun", "confirmed"];
+      if (Object.keys(body).some((key) => !allowed.includes(key))) throw new HttpError(400, "Unsupported send option.");
+      const requested = text(body, "target", 32)!;
+      const target = requested === "agy" ? "antigravity" : requested;
+      if (target !== "auto" && !SEND_TARGETS.includes(target as SendTarget)) throw new HttpError(400, "Choose Auto, Claude, Codex, Antigravity or Gemini.");
+      const task = text(body, "task", 8_000)!;
+      const from = text(body, "from", 32, false), model = text(body, "model", 80, false), id = text(body, "id", 68, false);
+      if ((from && !projectHarness(from)) || (model && (!SEND_MODEL.test(model) || TIERS.some((t) => t === model.toLowerCase()))) || (id && !HANDOFF_ID.test(id))) throw new HttpError(400, "Choose a valid source, model and checkpoint.");
+      for (const key of ["noHandoff", "write", "dryRun"]) if (body[key] !== undefined && typeof body[key] !== "boolean") throw new HttpError(400, `${key} must be a boolean.`);
+      if (body.write === true && target !== "auto" && target !== "codex") throw new HttpError(400, "Workspace edits are supported only for Codex.");
+      if (body.dryRun !== true) confirmed(body);
+      checkRecords(".snout/handoffs");
+      mustFile(root, paths.config, safe, true);
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      const result = await sendTask(root, { target, task, from, model, id, noHandoff: body.noHandoff === true,
+        write: body.write === true, dryRun: body.dryRun === true, json: true },
+      { runner: opts.sendRunner, resolveBin: opts.resolveSendBin, projectOnly: true, config: safe });
+      const route = routeInProject(root, task, from, cfg.routeProfiles, [result.target]);
+      const bounded = (value: string | undefined, max: number) => new TextDecoder().decode(Buffer.from(display(value ?? "")).subarray(0, max), { stream: true });
+      const stdout = bounded("stdout" in result ? result.stdout : undefined, 16_384);
+      const stderr = bounded("stderr" in result ? result.stderr : undefined, 16_384 - Buffer.byteLength(stdout));
+      return { ...result, tier: route.tier, estimatedTierCost: route.estimatedTierCost,
+        savingsNote: route.savingsNote ?? "Tier costs are estimates; your CLI account determines actual pricing.",
+        ...(result.dryRun ? {} : { stdout, stderr, outputTruncated: ("outputTruncated" in result && result.outputTruncated) ||
+          Buffer.byteLength(display(("stdout" in result ? result.stdout : "") ?? "")) + Buffer.byteLength(display(("stderr" in result ? result.stderr : "") ?? "")) > 16_384 }) };
+    },
+    "GET /api/profiles": (_, _url, cfg) => {
+      checkRecords(".snout");
+      return { routeProfiles: modelProfiles(cfg.routeProfiles ?? {}, false), harnesses: detectHarnesses(root), suggested: PRESETS };
+    },
+    "POST /api/profiles": (body, _url, _cfg, safe) => {
+      const routeProfiles = modelProfiles(body.routeProfiles);
+      const file = mustFile(root, paths.config, safe, true);
+      let previous: Body = {};
+      if (existsSync(file)) {
+        try {
+          previous = JSON.parse(readFileSync(file, "utf8"));
+          if (!previous || typeof previous !== "object" || Array.isArray(previous)) throw new Error();
+        } catch { throw new HttpError(400, "Review the existing JSON settings before saving model tiers."); }
+      }
+      mkdirSync(dirname(file), { recursive: true });
+      mustFile(root, file, safe, true);
+      writeAtomic(file, JSON.stringify({ ...previous, routeProfiles }, null, 2) + "\n", { strict: true });
+      return { routeProfiles };
+    },
+    "GET /api/profile": (_, _url, _cfg, safe) => repoProfile(safe),
+    "POST /api/profile": (body, _url, _cfg, safe) => {
+      const action = text(body, "action", 16);
+      if (!["refresh", "pin", "clear"].includes(action!)) throw new HttpError(400, "Choose refresh, pin or clear.");
+      if (action === "clear") confirmed(body);
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      if (action === "clear") clearRepoProfile(root, paths.snoutDir);
+      else if (action === "refresh") {
+        const previous = loadRepoProfile(root, paths.snoutDir, safe);
+        updateRepoProfileFromFacts(root, paths.snoutDir, { changed: previous?.entrypoints.map((f) => f.path) ?? [] }, safe);
+      } else {
+        const note = safeText(display(text(body, "note", 140)!), 140).trim();
+        if (!note) throw new HttpError(400, "Provide a gotcha to pin.");
+        const { profile } = repoProfile(safe);
+        saveRepoProfile(root, paths.snoutDir, { ...profile, gotchas: [note, ...profile.gotchas.filter((g) => g !== note)].slice(0, 5), updatedAt: new Date().toISOString() });
+      }
+      return repoProfile(safe);
+    },
     "GET /api/memory": (_, url, _cfg, safe) => {
       const s = memory(safe);
       const q = (url.searchParams.get("q") ?? "").slice(0, 240).trim().toLowerCase();
@@ -254,6 +355,18 @@ function projectApi(root: string, opts: UiOptions) {
     return loadConfig({ ...paths, config }, { readOnly: true, userFile: safeFile(dirname(userFile), userFile, DEFAULTS) ?? "" });
   }
   function checkRecords(dir: string) { containedPath(root, join(root, dir)); }
+  function repoProfile(cfg: Config) {
+    const file = mustFile(root, join(paths.snoutDir, "profile.json"), cfg, true);
+    const saved = loadRepoProfile(root, paths.snoutDir, cfg);
+    const profile = saved ?? detectRepoProfile(root, cfg);
+    const rendered = renderRepoProfile(profile, root, cfg);
+    const driftedEntrypoints = profile.entrypoints.flatMap((f) => {
+      const local = safeFile(root, join(root, f.path), cfg);
+      const hash = local ? createHash("sha256").update(readFileSync(local)).digest("hex") : null;
+      return hash === f.sha256 ? [] : [{ path: f.path, reason: hash ? "modified" : "missing/unavailable" }];
+    });
+    return { exists: existsSync(file), profile, rendered, tokensEst: estimateTokens(Buffer.byteLength(rendered), "profile.md"), driftedEntrypoints };
+  }
   function memory(cfg: Config) {
     return { ...stores, fileGuard(file: string, write: boolean) {
       const base = inside(root, file) ? root : configRoot;

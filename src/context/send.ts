@@ -3,7 +3,7 @@ import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { projectHarness } from "../agents/init.js";
-import { loadConfig, resolvePaths } from "../config.js";
+import { loadConfig, resolvePaths, type Config } from "../config.js";
 import { estimateTokens } from "../ledger/tokens.js";
 import { scrub } from "../memory/history.js";
 import { workingState } from "../memory/memory.js";
@@ -36,9 +36,12 @@ type ResolveBin = (name: string) => SendInvocation | undefined;
 export interface SendOptions {
   resolveBin?: ResolveBin;
   runner?: (invocation: SendInvocation, cwd: string, capture: boolean) => Promise<SendRun>;
+  /** The local UI binds sends to its selected workspace and guarded configuration. */
+  projectOnly?: boolean;
+  config?: Config;
 }
 
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+export const SEND_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 const TIERS = new Set(["fast", "balanced", "deep"]);
 const MAX_OUTPUT = 16 * 1024;
 const PATH_NAMES = /^[a-z][a-z0-9-]*$/;
@@ -101,7 +104,7 @@ export function buildSendInvocation(name: SendTarget | "agy", prompt: string, mo
   const target = sendTarget(name);
   if (!target) throw new Error("Unsupported CLI target.");
   if (write && target !== "codex") throw new Error("--write is supported only for codex.");
-  if (model !== undefined && !MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
+  if (model !== undefined && !SEND_MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   // Some adapters take -p as a switch, others as a value. Refuse a flag-shaped prompt.
   if (prompt.startsWith("-")) throw new Error("A standalone task cannot start with a dash. Describe the task before its flags.");
@@ -150,20 +153,20 @@ function runChild(invocation: SendInvocation, cwd: string, capture: boolean): Pr
 export async function sendTask(projectDir: string, request: SendRequest, options: SendOptions = {}) {
   const { task, id, from } = request;
   if (!task.trim() || task.includes("\0")) throw new Error("Provide nonempty task text without NUL characters.");
-  if (request.model !== undefined && !MODEL.test(request.model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
+  if (request.model !== undefined && !SEND_MODEL.test(request.model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (id !== undefined && !isHandoffId(id)) throw new Error("Invalid handoff id. Use a saved ho_ identifier.");
   if (id !== undefined && request.noHandoff) throw new Error("Choose either --id or --no-handoff.");
   if (from !== undefined && !projectHarness(from)) throw new Error("Unsupported source harness.");
 
-  const paths = resolvePaths(projectDir, { readOnly: true });
-  const storeRoot = process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir;
+  const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });
+  const storeRoot = !options.projectOnly && process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir;
   const checkStore = () => {
     containedPath(storeRoot, paths.snoutDir);
     containedPath(paths.snoutDir, paths.config);
     containedPath(paths.snoutDir, handoffsDir(paths.snoutDir));
   };
   checkStore();
-  const cfg = loadConfig(paths, { readOnly: true });
+  const cfg = options.config ?? loadConfig(paths, { readOnly: true });
   let resolveBin = options.resolveBin ?? resolveSendBin;
   const routed = request.target === "auto";
   let target = sendTarget(request.target);
@@ -180,7 +183,7 @@ export async function sendTask(projectDir: string, request: SendRequest, options
     if (!target) throw new Error("Could not select a runnable CLI.");
     const configured = cfg.routeProfiles?.[target]?.[route.tier];
     const explicit = typeof configured === "string" ? configured.trim() : "";
-    if (!model && explicit === route.profile.model && !TIERS.has(explicit.toLowerCase()) && MODEL.test(explicit)) model = explicit;
+    if (!model && explicit === route.profile.model && !TIERS.has(explicit.toLowerCase()) && SEND_MODEL.test(explicit)) model = explicit;
     const bin = available.get(target);
     resolveBin = () => bin;
   }

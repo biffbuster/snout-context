@@ -32,7 +32,7 @@ snout doctor
 
 ## See what it found
 
-Run `snout ui` to open the local workspace dashboard for spend, handoffs, memory and context audits.
+Run `snout ui` to send tasks, switch AI, set model tiers and edit the living Repo Profile alongside spend, handoffs, memory and context audits.
 Use `snout ui --no-open` to print the loopback URL without launching a browser.
 
 ```text

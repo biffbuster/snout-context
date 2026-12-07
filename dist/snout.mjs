@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { copyFileSync, existsSync as existsSync31, lstatSync as lstatSync4, mkdirSync as mkdirSync21, mkdtempSync as mkdtempSync2, readdirSync as readdirSync11, readFileSync as readFileSync35, readSync as readSync7, realpathSync as realpathSync16, renameSync as renameSync5, rmSync as rmSync9, statSync as statSync30, writeFileSync as writeFileSync8, writeSync } from "node:fs";
-import { createHash as createHash15, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { copyFileSync, existsSync as existsSync31, lstatSync as lstatSync4, mkdirSync as mkdirSync22, mkdtempSync as mkdtempSync2, readdirSync as readdirSync11, readFileSync as readFileSync35, readSync as readSync7, realpathSync as realpathSync16, renameSync as renameSync5, rmSync as rmSync9, statSync as statSync30, writeFileSync as writeFileSync8, writeSync } from "node:fs";
+import { createHash as createHash16, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 import { spawn as spawn3, spawnSync as spawnSync10 } from "node:child_process";
 import { basename as basename12, dirname as dirname19, isAbsolute as isAbsolute18, join as join43, relative as relative17, resolve as resolve27 } from "node:path";
 import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
@@ -12670,7 +12670,7 @@ import { accessSync, constants, readFileSync as readFileSync31, statSync as stat
 import { constants as osConstants } from "node:os";
 import { basename as basename10, delimiter as delimiter2, dirname as dirname17, isAbsolute as isAbsolute16, join as join40, resolve as resolve25 } from "node:path";
 var TARGETS = ["claude", "codex", "antigravity", "gemini"];
-var MODEL2 = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
+var SEND_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$/;
 var TIERS = /* @__PURE__ */ new Set(["fast", "balanced", "deep"]);
 var MAX_OUTPUT = 16 * 1024;
 var PATH_NAMES = /^[a-z][a-z0-9-]*$/;
@@ -12729,7 +12729,7 @@ function buildSendInvocation(name, prompt, model, resolveBin = resolveSendBin, w
   const target = sendTarget(name);
   if (!target) throw new Error("Unsupported CLI target.");
   if (write3 && target !== "codex") throw new Error("--write is supported only for codex.");
-  if (model !== void 0 && !MODEL2.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
+  if (model !== void 0 && !SEND_MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (prompt.startsWith("-")) throw new Error("A standalone task cannot start with a dash. Describe the task before its flags.");
   const bin = findRunner(target, resolveBin);
@@ -12776,19 +12776,19 @@ function runChild(invocation, cwd, capture) {
 async function sendTask(projectDir, request, options = {}) {
   const { task, id, from } = request;
   if (!task.trim() || task.includes("\0")) throw new Error("Provide nonempty task text without NUL characters.");
-  if (request.model !== void 0 && !MODEL2.test(request.model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
+  if (request.model !== void 0 && !SEND_MODEL.test(request.model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (id !== void 0 && !isHandoffId(id)) throw new Error("Invalid handoff id. Use a saved ho_ identifier.");
   if (id !== void 0 && request.noHandoff) throw new Error("Choose either --id or --no-handoff.");
   if (from !== void 0 && !projectHarness(from)) throw new Error("Unsupported source harness.");
-  const paths = resolvePaths(projectDir, { readOnly: true });
-  const storeRoot = process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir;
+  const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });
+  const storeRoot = !options.projectOnly && process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir;
   const checkStore = () => {
     containedPath(storeRoot, paths.snoutDir);
     containedPath(paths.snoutDir, paths.config);
     containedPath(paths.snoutDir, handoffsDir(paths.snoutDir));
   };
   checkStore();
-  const cfg = loadConfig(paths, { readOnly: true });
+  const cfg = options.config ?? loadConfig(paths, { readOnly: true });
   let resolveBin = options.resolveBin ?? resolveSendBin;
   const routed = request.target === "auto";
   let target = sendTarget(request.target);
@@ -12805,7 +12805,7 @@ async function sendTask(projectDir, request, options = {}) {
     if (!target) throw new Error("Could not select a runnable CLI.");
     const configured = cfg.routeProfiles?.[target]?.[route.tier];
     const explicit = typeof configured === "string" ? configured.trim() : "";
-    if (!model && explicit === route.profile.model && !TIERS.has(explicit.toLowerCase()) && MODEL2.test(explicit)) model = explicit;
+    if (!model && explicit === route.profile.model && !TIERS.has(explicit.toLowerCase()) && SEND_MODEL.test(explicit)) model = explicit;
     const bin = available.get(target);
     resolveBin = () => bin;
   }
@@ -12861,17 +12861,17 @@ ${task}` : task;
 }
 
 // src/ui/server.ts
-import { randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync29, lstatSync as lstatSync3, readFileSync as readFileSync32, realpathSync as realpathSync15, statSync as statSync28 } from "node:fs";
+import { createHash as createHash14, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
+import { existsSync as existsSync29, lstatSync as lstatSync3, mkdirSync as mkdirSync21, readFileSync as readFileSync32, realpathSync as realpathSync15, statSync as statSync28 } from "node:fs";
 import { basename as basename11, dirname as dirname18, isAbsolute as isAbsolute17, join as join41, relative as relative16, resolve as resolve26, sep as sep12 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/ui/client.browser.js
-var client_browser_default = `"use strict";(()=>{const L=t=>document.getElementById(t),ie=document.querySelector('meta[name="snout-token"]').content,q=L("content"),g=L("dialog"),G=L("status"),I={claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"},Z=["fact","decision","gotcha","convention","command","preference"],se={overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & route","Carry a checkpoint into another harness or choose a model profile."],memory:["Memory & skills","Review what this project remembers and decide what becomes a skill."],audit:["Context audit","See what agents load and where context can be reduced."]};let E="overview",K,R=0;const v=t=>Number(t||0).toLocaleString(),_=t=>new Intl.NumberFormat(void 0,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(t),$=t=>t&&!Number.isNaN(Date.parse(t))?new Date(t).toLocaleString():"Unknown time",W=t=>I[t]||t||"Unknown";function e(t,n,...o){const a=document.createElement(t);n&&(a.className=n);for(const r of o.flat())r!=null&&(r instanceof Node?a.append(r):a.append(document.createTextNode(String(r))));return a}const b=(t,n)=>e("span","badge "+(n||""),t),x=t=>e("p","empty",t),h=(t,n)=>e("label","",t,n),m=(t,...n)=>e("section","card",e("header","",e("h2","",t)),...n),k=t=>e("p","note text",t);function f(t,n=!1){G.textContent=t,G.className=n?"error":""}function u(t,n,o=""){const a=e("button","btn "+o,t);return a.type="button",a.addEventListener("click",()=>Q(a,n)),a}async function Q(t,n){t.disabled=!0;try{await n()}catch(o){f(o.message,!0)}finally{t.disabled=!1}}async function y(t,n){const o={headers:{"X-Snout-Token":ie},cache:"no-store"};n!==void 0&&(o.method="POST",o.headers["Content-Type"]="application/json",o.body=JSON.stringify(n));const a=await fetch(t,o),r=await a.json();if(!a.ok)throw new Error(r.error||"The local request failed.");return r}function N(t,n){const o=e("select");for(const[a,r]of t){const c=e("option","",r);c.value=a,o.append(c)}return n!==void 0&&(o.value=n),o}function U(t,n,o=""){const a=e("input");return a.type="text",a.placeholder=t,a.maxLength=n,a.value=o,a}function J(t,n,o=""){const a=e("textarea");return a.placeholder=t,a.maxLength=n,a.value=o,a}function M(t,n,o){const a=e("button","btn primary",n);a.type="submit";const r=e("form","form",...t,e("div","actions",a));return r.addEventListener("submit",c=>{c.preventDefault(),Q(a,o)}),r}function D(t,n){g.replaceChildren(e("div","stack",te("Confirm change"),e("p","text",t),e("div","actions",u("Cancel",()=>g.close()),u("Confirm",async()=>{g.close(),await n()},"primary")))),g.open||g.showModal()}function te(t){const n=e("h2","",t);return n.id="dialog-title",n}function z(t,n){g.replaceChildren(e("div","stack",e("div","row",te(t),u("Close",()=>g.close())),n)),g.open||g.showModal()}const V=t=>{const n=t.driftedFiles.length;return b(n?n+(n===1?" file drifted":" files drifted"):"SHA-256 clean",n?"warn":"good")};function ae(){const t=se[E];L("heading").replaceChildren(e("div","",e("h1","",t[0]),e("p","",t[1]))),document.querySelectorAll("[data-tab]").forEach(n=>n.dataset.tab===E?n.setAttribute("aria-current","page"):n.removeAttribute("aria-current"))}function re(t){L("project").replaceChildren(e("div","project-name",t.project),e("div","mono muted",t.branch||"No git branch"),b(t.mode,t.mode==="enforce"?"pink":""))}function S(t,n,o){return e("div","card kpi",e("div","label",t),e("div","number",n),e("small","",o))}function X(t,n){return e("div","table",e("table","",e("thead","",e("tr","",t.map(o=>e("th","",o)))),e("tbody","",n.map(o=>e("tr","",o.map(a=>e("td","text",a)))))))}function ce(t){const n=t.spend,o=t.latestHandoff,a=t.health,r=[...t.findings.map(l=>e("div","row",e("code","text",l.path),b(l.flags[0].code,"warn"))),...t.overlaps.map(l=>e("div","row",e("code","text",l.a+" \\u2194 "+l.b),b("Overlap","warn")))].slice(0,5),c=N([["observe","Observe"],["enforce","Enforce"],...t.mode==="advise"?[["advise","Advise"]]:[]],t.mode),C=async()=>{if(c.value===t.mode||c.value==="advise")return;const l=await y("/api/mode",{mode:c.value});await P(),f(l.message)};q.replaceChildren(e("section","grid kpis",S("30-day API-equivalent spend",n.requests?_(n.costUsd):"\\u2014",n.requests?v(n.requests)+(n.requests===1?" request":" requests")+" \\xB7 list prices":"No local spend records"),S("Tokens held back","~"+v(t.heldBack),"Estimated over 30 days"),S("Context health",a.healthScore+"/100","Inventory-based estimate"),S("Pending proposals",v(t.pendingProposals),"Awaiting your review")),e("div","grid two",m("Connected harnesses",e("div","stack",Object.keys(I).map(l=>{const j=t.harnesses.find(w=>w.agent===l);return e("div","row",e("strong","",I[l]),b(j?j.workspace.length?"Workspace detected":"On PATH":"Absent",j?"good":""))}),e("div","row line",h("Project mode",c),u("Apply mode",C,"primary")))),e("div","stack",m("Latest handoff",o?e("div","stack",e("div","row",e("strong","text",o.packet.objective),V(o.drift)),k((o.packet.branch||t.branch||"No branch")+" \\xB7 "+W(o.packet.sourceHarness)),e("div","actions",u("Open handoffs",()=>Y("handoffs")))):x("No checkpoint yet. Create one from Handoffs & route.")),m("Context findings",r.length?e("div","stack",r,e("div","actions",u("Open context audit",()=>Y("audit")))):x("No instruction bloat or duplication flagged."))),e("div","wide",m("Spend by model",n.byModel.length?X(["Model","Harness","Requests","Tokens","API equivalent"],n.byModel.map(l=>[e("code","",l.key),W(l.client),v(l.requests),v(l.tokens),_(l.costUsd)])):x("Model totals appear when local session logs contain usage."),n.unpriced.length?k("Some model prices are unavailable. Their tokens are included."):null))))}const ee=t=>[...t?[["","Detect from project"]]:[],...Object.entries(I).filter(([n])=>t||n!=="vscode")];function de(t){const n=N([["","Latest or current work"],...t.handoffs.map(i=>[i.packet.id,i.packet.objective.slice(0,90)])]),o=N(ee(!1),"codex"),a=U("Optional new objective",2e3),r=e("div","stack");function c(i){const p=e("pre","receipt",i.prompt);r.replaceChildren(e("div","row",b("~"+v(i.tokensEst)+" tokens","pink"),V(i.drift)),p,e("div","actions",u("Copy resume prompt",()=>le(i.prompt),"primary")))}async function C(){const i=a.value.trim(),p=await y("/api/handoffs/render",{target:o.value,id:i?void 0:n.value||void 0,objective:i||void 0});if(c(p),i||!t.latest){if(![...n.options].some(T=>T.value===p.packet.id)){const T=e("option","",p.packet.objective.slice(0,90));T.value=p.packet.id,n.append(T)}n.value=p.packet.id,a.value="",await B(),f("Checkpoint saved and prompt prepared.")}}const l=i=>{n.options.length>1&&!a.value.trim()&&Q(i.currentTarget,C)};o.addEventListener("change",l),n.addEventListener("change",l),t.latest&&c({prompt:t.latest.preview,tokensEst:t.latest.tokensEst,drift:t.latest.drift});const j=m("Handoff switcher",M([e("div","fields",h("Checkpoint",n),h("Target harness",o)),h("New objective",a)],"Prepare prompt",C),e("div","line",r)),w=J("Describe the coding task",8e3),F=N(ee(!0)),H=e("div","stack"),A=m("Task router",M([h("Task",w),h("Current harness",F)],"Recommend profile",async()=>{const i=await y("/api/route",{task:w.value,from:F.value||void 0});H.replaceChildren(e("div","row wrap",e("strong","",i.shape),b(i.tier,"pink")),e("div","mono text",(i.profile.harness?W(i.profile.harness)+" / ":"")+i.profile.model),e("p","text",i.rationale),k("Context risk "+i.contextRisk+" \\xB7 Handoff "+(i.handoffRecommended?"recommended":"optional")),k(i.compactionHint))}),e("div","line",H)),s=i=>(n.value=i.packet.id,a.value="",C()),d=t.handoffs.length?e("div","stack",t.handoffs.map(i=>{const p=i.packet,T=[["Changed files",p.changedFiles.map(O=>O.path)],["Constraints",p.hardConstraints],["Tried and failed",p.triedAndFailed]];return e("article","result",e("div","row wrap",e("strong","text",p.objective),V(i.drift)),k(W(p.sourceHarness)+" \\xB7 "+(p.branch||"No branch")+" \\xB7 "+$(p.createdAt)),i.drift.branchChanged||i.drift.commitChanged?k("The live branch or HEAD moved since this checkpoint."):null,e("details","line",e("summary","","Checkpoint details"),T.filter(([,O])=>O.length).map(([O,ne])=>e("div","line",e("strong","",O),e("ul","file-list",ne.map(oe=>e("li","text",oe)))))),e("div","actions",u("Use checkpoint",()=>s(i))))})):x("No checkpoints in this project.");q.replaceChildren(e("div","grid two",j,A,e("div","wide",m("Recent checkpoints",d))))}async function le(t){try{await navigator.clipboard.writeText(t)}catch{const n=e("textarea","clip");n.value=t,document.body.append(n),n.select();try{if(!document.execCommand("copy"))throw new Error("Clipboard unavailable. Select and copy the prepared prompt.")}finally{n.remove()}}f("Resume prompt copied.")}function pe(){const t=U("Search notes and evidence",240),n=N([["","All kinds"],...Z.map(s=>[s,s])]),o=e("div","results"),a=e("div"),r=J("What should this project remember?",400),c=N(Z.map(s=>[s,s]));let C=0,l;const j=s=>{const d=J("Revised note",s.lesson?240:400,s.text),i=s.lesson?U("Where does this apply?",200,s.lesson.applies):null;z("Edit memory",M([h("Note",d),i&&h("Applies when",i)],"Save edit",async()=>{await w(s,"edit",{text:d.value,applies:i?.value||void 0}),g.close()}))};async function w(s,d,i={}){await y("/api/memory/action",{id:s.id,action:d,...i}),await Promise.all([A(),B()]),f("Memory updated.")}function F(s){const d=U("e.g. billing-checks",41);z("Promote to skill",M([h("Skill name",d)],"Preview skill",async()=>{const i=await y("/api/memory/action",{id:s.id,action:"promote",name:d.value});z("Confirm skill files",e("div","stack",i.files.map(p=>e("div","stack",e("code","text",p.path),p.replaces?b("Replaces existing skill","warn"):null,e("pre","receipt",p.content))),e("div","actions",u("Write skill files",async()=>{await w(s,"promote",{name:d.value,code:i.code,confirmed:!0}),g.close(),f("Skill files written.")},"primary"))))}))}function H(s,d=!1){const i=d?[s.lesson.check==="verified"?u("Approve",()=>w(s,"approve"),"primary"):null,u("Edit",()=>j(s)),u("Reject",()=>D("Reject this proposal?",()=>w(s,"reject")))]:[s.status==="active"?u("Edit / supersede",()=>j(s)):null,s.lesson?.review==="approved"&&s.status==="active"?u("Promote to skill",()=>F(s)):null,s.status==="active"?u("Archive",()=>D("Archive this memory entry?",()=>w(s,"archive",{confirmed:!0}))):null,u("Delete",()=>D("Permanently delete this memory entry?",()=>w(s,"delete",{confirmed:!0})),"danger")];return e("article","result "+(s.status==="archived"?"archived":""),e("div","row wrap",e("div","actions",b(s.kind),b(d?s.lesson.check==="verified"?"Evidence verified":"Evidence pending":s.status,d?"warn":"")),e("small","",$(s.updated))),e("p","text",s.text),k(s.citation),s.lesson?k("Applies when "+s.lesson.applies):null,s.evidence?e("details","line",e("summary","","Evidence"),k(s.evidence)):null,e("div","actions",i))}async function A(){const s=++C;try{const d=await y("/api/memory?"+new URLSearchParams({q:t.value,kind:n.value}));if(E!=="memory"||s!==C)return;a.replaceChildren(...d.proposals.length?[m("Pending proposals",e("div","stack",d.proposals.map(i=>H(i,!0))))]:[]),o.replaceChildren(d.observations.length?k(v(d.observations.length)+" of "+v(d.total)+" entries"):x("No matching project memory."),...d.observations.map(i=>H(i)))}catch(d){s===C&&f(d.message,!0)}}return t.addEventListener("input",()=>{clearTimeout(l),l=setTimeout(A,150)}),n.addEventListener("change",A),q.replaceChildren(e("div","stack",a,e("div","grid two",m("Project memory",e("div","stack",e("div","fields",h("Search",t),h("Kind",n)),o)),m("Add memory",M([h("Kind",c),h("Note",r)],"Save note",async()=>{await y("/api/memory/create",{kind:c.value,text:r.value}),r.value="",await A(),f("Memory saved.")}))))),A()}function ue(t){const n=t.files.filter(r=>r.flags.length),o=t.archives.length?e("div","stack",t.archives.map(r=>e("div","row wrap",e("div","",e("strong","",$(r.created)),k(r.files.map(c=>c.path).join(", "))),u("Restore",()=>D("Restore "+r.files.length+" archived file(s)? Existing files are kept.",async()=>{const c=await y("/api/audit/restore",{id:r.id,confirmed:!0});await P(),f(v(c.restored.length)+" restored \\xB7 "+v(c.skipped.length)+" still archived.")}))))):x("No project archives."),a=n.length?X(["File","Finding","Tokens","Action"],n.map(r=>[e("code","text",r.path),e("div","",r.flags.map(c=>e("p","text",b(c.code,c.code==="oversized"?"bad":"warn")," "+c.reason))),"~"+v(r.tokens),u("Archive",()=>D("Move "+r.path+" into the project archive?",async()=>{await y("/api/audit/archive",{paths:[r.path],confirmed:!0}),await P(),f("File archived. You can restore it below.")}))])):x("No files flagged for review.");q.replaceChildren(e("div","grid kpis",S("Context Health Score",t.healthScore+"/100","Based on project inventory"),S("Always loaded","~"+v(t.alwaysLoadedTokensPerSession),"Per session"),S("Potential savings","~"+v(t.estimatedSaveableTokensPerSession),"Tokens per session"),S("Projected savings","~"+v(t.projectedSavings100Sessions),"Tokens across 100 sessions")),e("div","stack",m("Cross-harness instruction overlap",t.crossHarnessDuplicates.length?X(["Instruction","Also found in","Overlap"],t.crossHarnessDuplicates.map(r=>[e("code","",r.a),e("code","",r.b),r.kind==="exact"?"Exact":Math.round(r.overlap*100)+"%"])):x("No cross-harness instruction overlaps found.")),m("Flagged files",a),e("details","card",e("summary","","Restore archived files ("+v(t.archives.length)+")"),e("div","line",o))))}async function B(){return K=await y("/api/overview"),re(K),K}async function P(){const t=++R,n=E;f("Loading\\u2026"),ae();try{if(n==="overview"){const o=await B();t===R&&ce(o)}else if(n==="memory")await pe();else{const o=await y(n==="handoffs"?"/api/handoffs":"/api/audit");t===R&&(n==="handoffs"?de(o):ue(o))}t===R&&G.textContent==="Loading\\u2026"&&f("")}catch(o){t===R&&(q.replaceChildren(x("This view could not be loaded.")),f(o.message,!0))}}function Y(t){return E!==t&&q.replaceChildren(),E=t,P()}document.querySelectorAll("[data-tab]").forEach(t=>t.addEventListener("click",()=>Y(t.dataset.tab)));L("refresh").addEventListener("click",()=>{E!=="overview"&&B().catch(t=>f(t.message,!0)),P()});P();})();
+var client_browser_default = `"use strict";(()=>{const F=t=>document.getElementById(t),se=document.querySelector('meta[name="snout-token"]').content,B=F("content"),j=F("dialog"),Q=F("status"),z={claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"},ee=["fact","decision","gotcha","convention","command","preference"],de={overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};let I="overview",Y,R=0;const h=t=>Number(t||0).toLocaleString(),te=t=>new Intl.NumberFormat(void 0,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(t),X=t=>t&&!Number.isNaN(Date.parse(t))?new Date(t).toLocaleString():"Unknown time",N=t=>z[t]||t||"Unknown";function e(t,n,...o){const r=document.createElement(t);n&&(r.className=n);for(const i of o.flat())if(i!=null)if(i instanceof Node)r.append(i);else{const d=document.createElement("span");d.textContent=String(i),r.append(d)}return r}const g=(t,n)=>e("span","badge "+(n||""),t),S=t=>e("p","empty",t),C=(t,n)=>e("label","",t,n),x=(t,...n)=>e("section","card",e("header","",e("h2","",t)),...n),m=t=>e("p","note text",t);function k(t,n=!1){Q.textContent=t,Q.className=n?"error":""}function v(t,n,o=""){const r=e("button","btn "+o,t);return r.type="button",r.addEventListener("click",()=>_(r,n)),r}async function _(t,n){t.disabled=!0;try{await n()}catch(o){k(o.message,!0)}finally{t.disabled=!1}}async function y(t,n){const o={headers:{"X-Snout-Token":se},cache:"no-store"};n!==void 0&&(o.method="POST",o.headers["Content-Type"]="application/json",o.body=JSON.stringify(n));const r=await fetch(t,o),i=await r.json();if(!r.ok)throw new Error(i.error||"The local request failed.");return i}function M(t,n){const o=e("select");for(const[r,i]of t){const d=e("option","",i);d.value=r,o.append(d)}return n!==void 0&&(o.value=n),o}function D(t,n,o=""){const r=e("input");return r.type="text",r.placeholder=t,r.maxLength=n,r.value=o,r}function J(t,n,o=""){const r=e("textarea");return r.placeholder=t,r.maxLength=n,r.value=o,r}function O(t,n,o){const r=e("button","btn primary",n);r.type="submit";const i=e("form","form",...t,e("div","actions",r));return i.addEventListener("submit",d=>{d.preventDefault(),_(r,o)}),i}function H(t,n){j.replaceChildren(e("div","stack",ie("Confirm change"),e("p","text",t),e("div","actions",v("Cancel",()=>j.close()),v("Confirm",async()=>{j.close(),await n()},"primary")))),j.open||j.showModal()}function ie(t){const n=e("h2","",t);return n.id="dialog-title",n}function $(t,n){j.replaceChildren(e("div","stack",e("div","row",ie(t),v("Close",()=>j.close())),n)),j.open||j.showModal()}const Z=t=>{const n=t.driftedFiles.length;return g(n?n+(n===1?" file drifted":" files drifted"):"SHA-256 clean",n?"warn":"good")};function ce(){const t=de[I];F("heading").replaceChildren(e("div","",e("h1","",t[0]),e("p","",t[1]))),document.querySelectorAll("[data-tab]").forEach(n=>n.dataset.tab===I?n.setAttribute("aria-current","page"):n.removeAttribute("aria-current"))}function le(t){F("project").replaceChildren(e("div","project-name",t.project),e("div","mono muted",t.branch||"No git branch"),g(t.mode,t.mode==="enforce"?"pink":""))}function T(t,n,o){return e("div","card kpi",e("div","label",t),e("div","number",n),e("small","",o))}function K(t,n){return e("div","table",e("table","",e("thead","",e("tr","",t.map(o=>e("th","",o)))),e("tbody","",n.map(o=>e("tr","",o.map(r=>e("td","text",r)))))))}function pe(t){const n=t.spend,o=t.latestHandoff,r=t.health,i=t.profileSummary,d=[...t.findings.map(l=>e("div","row",e("code","text",l.path),g(l.flags[0].code,"warn"))),...t.overlaps.map(l=>e("div","row",e("code","text",l.a+" \\u2194 "+l.b),g("Overlap","warn")))].slice(0,5),p=M([["observe","Observe"],["enforce","Enforce"],...t.mode==="advise"?[["advise","Advise"]]:[]],t.mode),f=async()=>{if(p.value===t.mode||p.value==="advise")return;const l=await y("/api/mode",{mode:p.value});await q(),k(l.message)};B.replaceChildren(e("section","grid kpis",T("30-day API-equivalent spend",n.requests?te(n.costUsd):"\\u2014",n.requests?h(n.requests)+(n.requests===1?" request":" requests")+" \\xB7 list prices":"No local spend records"),T("Tokens held back","~"+h(t.heldBack),"Estimated over 30 days"),T("Context health",r.healthScore+"/100","Inventory-based estimate"),T("Pending proposals",h(t.pendingProposals),"Awaiting your review")),e("div","grid two",x("Connected harnesses",e("div","stack",Object.keys(z).map(l=>{const b=t.harnesses.find(A=>A.agent===l);return e("div","row",e("strong","",z[l]),g(b?b.workspace.length?"Workspace detected":"On PATH":"Absent",b?"good":""))}),e("div","row line",C("Project mode",p),v("Apply mode",f,"primary")))),e("div","stack",x("Living Repo Profile",e("div","stack",e("div","row wrap",e("strong","text",[...i.toolchain,i.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),g(i.driftedCount?h(i.driftedCount)+" entrypoints drifted":"SHA-256 clean",i.driftedCount?"warn":"good")),m(h(i.verifiedCommandsCount)+" verified commands \\xB7 "+h(i.gotchasCount)+" pinned gotchas"),e("div","actions",v("Edit repo profile",()=>V("memory"))))),x("Latest handoff",o?e("div","stack",e("div","row",e("strong","text",o.packet.objective),Z(o.drift)),m((o.packet.branch||t.branch||"No branch")+" \\xB7 "+N(o.packet.sourceHarness)),e("div","actions",v("Open handoffs",()=>V("handoffs")))):S("No checkpoint yet. Create one from Handoffs & route.")),x("Context findings",d.length?e("div","stack",d,e("div","actions",v("Open context audit",()=>V("audit")))):S("No instruction bloat or duplication flagged."))),e("div","wide",x("Spend by model",n.byModel.length?K(["Model","Harness","Requests","Tokens","API equivalent"],n.byModel.map(l=>[e("code","",l.key),N(l.client),h(l.requests),h(l.tokens),te(l.costUsd)])):S("Model totals appear when local session logs contain usage."),n.unpriced.length?m("Some model prices are unavailable. Their tokens are included."):null))))}const ne=t=>[...t?[["","Detect from project"]]:[],...Object.entries(z).filter(([n])=>t||n!=="vscode")];function ue(t,n){const o=M([["","Latest or current work"],...t.handoffs.map(s=>[s.packet.id,s.packet.objective.slice(0,90)])]),r=M(ne(!1),"codex"),i=D("Optional new objective",2e3),d=e("div","stack");function p(s){const w=e("pre","receipt",s.prompt);d.replaceChildren(e("div","row",g("~"+h(s.tokensEst)+" tokens","pink"),Z(s.drift)),w,e("div","actions",v("Copy resume prompt",()=>me(s.prompt),"primary")))}async function f(){const s=i.value.trim(),w=await y("/api/handoffs/render",{target:r.value,id:s?void 0:o.value||void 0,objective:s||void 0});if(p(w),s||!t.latest){if(![...o.options].some(L=>L.value===w.packet.id)){const L=e("option","",w.packet.objective.slice(0,90));L.value=w.packet.id,o.append(L)}o.value=w.packet.id,i.value="",await U(),k("Checkpoint saved and prompt prepared.")}}const l=s=>{o.options.length>1&&!i.value.trim()&&_(s.currentTarget,f)};r.addEventListener("change",l),o.addEventListener("change",l),t.latest&&p({prompt:t.latest.preview,tokensEst:t.latest.tokensEst,drift:t.latest.drift});const b=x("Handoff switcher",O([e("div","fields",C("Checkpoint",o),C("Target harness",r)),C("New objective",i)],"Prepare prompt",f),e("div","line",d)),A=J("Describe the coding task",8e3),P=M(ne(!0)),E=e("div","stack"),u=x("Task router",O([C("Task",A),C("Current harness",P)],"Recommend profile",async()=>{const s=await y("/api/route",{task:A.value,from:P.value||void 0});E.replaceChildren(e("div","row wrap",e("strong","",s.shape),g(s.tier,"pink")),e("div","mono text",(s.profile.harness?N(s.profile.harness)+" / ":"")+s.profile.model),e("p","text",s.rationale),m("Context risk "+s.contextRisk+" \\xB7 Handoff "+(s.handoffRecommended?"recommended":"optional")),m(s.compactionHint))}),e("div","line",E)),a=s=>(o.value=s.packet.id,i.value="",f()),c=t.handoffs.length?e("div","stack",t.handoffs.map(s=>{const w=s.packet,L=[["Changed files",w.changedFiles.map(W=>W.path)],["Constraints",w.hardConstraints],["Tried and failed",w.triedAndFailed]];return e("article","result",e("div","row wrap",e("strong","text",w.objective),Z(s.drift)),m(N(w.sourceHarness)+" \\xB7 "+(w.branch||"No branch")+" \\xB7 "+X(w.createdAt)),s.drift.branchChanged||s.drift.commitChanged?m("The live branch or HEAD moved since this checkpoint."):null,e("details","line",e("summary","","Checkpoint details"),L.filter(([,W])=>W.length).map(([W,ae])=>e("div","line",e("strong","",W),e("ul","file-list",ae.map(re=>e("li","text",re)))))),e("div","actions",v("Use checkpoint",()=>a(s))))})):S("No checkpoints in this project.");B.replaceChildren(e("div","grid two",fe(),e("div","stack",b,u),e("div","wide",ve(n)),e("div","wide",x("Recent checkpoints",c))))}const G=[["claude","Claude"],["codex","Codex"],["antigravity","Antigravity"],["gemini","Gemini"]];function oe(t,n){const o=e("input");return o.type="checkbox",o.checked=n,{box:o,node:e("label","toggle",o,t)}}function fe(){const t=J("What would you like your AI to do?",8e3),n=oe("Allow workspace edits (Codex --write)",!1),o=oe("Include latest handoff",!0),r=e("div","actions target-picker"),i=e("div","stack"),d=e("div","stack");i.setAttribute("aria-live","polite"),d.setAttribute("aria-live","polite"),r.setAttribute("role","group"),r.setAttribute("aria-label","Target AI");let p="auto",f=!1;const l=[["auto","Auto (Smartest & Cheapest)"],...G];for(const[u,a]of l){const c=v(a,()=>{p=u;for(const s of r.children)s.setAttribute("aria-pressed",String(s===c));n.box.disabled=!["auto","codex"].includes(p),n.box.disabled&&(n.box.checked=!1),i.replaceChildren()},"pill");c.setAttribute("aria-pressed",String(u===p)),r.append(c)}const b=()=>({target:p,task:t.value,noHandoff:!o.box.checked,write:n.box.checked}),A=u=>u.driftedFiles.length?u.driftedFiles.length+" files drifted: "+u.driftedFiles.map(a=>a.path+" ("+a.reason+")").join(", "):"No live file drift detected",P=u=>u.model||(u.target==="antigravity"?"Native model picker":"CLI default model");function E(u){i.replaceChildren(e("div","row wrap",e("strong","",N(u.target)+" \\xB7 "+P(u)),g(u.tier,"pink")),m(u.savingsNote),e("div","actions",g("~"+h(u.handoffTokensEst)+" handoff tokens"),g("~"+h(u.promptTokensEst)+" prompt tokens")),e("p","text",g(u.driftedFiles.length?"Live drift warning":"SHA-256 clean",u.driftedFiles.length?"warn":"good")),m(A(u)),m(u.usedHandoffId?"Included checkpoint: "+u.usedHandoffId:"No checkpoint included."))}return x("Send & Switch AI",m("Describe the work. Auto chooses a runnable AI and a model tier for the task."),e("div","form",C("Task",t),C("Target AI",r),n.node,o.node,e("div","actions",v("Preview Plan",async()=>E(await y("/api/send",{...b(),dryRun:!0}))),v("Send Task",async()=>{if(f)return;const u=b(),a=await y("/api/send",{...u,dryRun:!0});E(a),H("Send to "+N(a.target)+" using "+P(a)+" ("+a.tier+")? "+A(a)+". "+(u.write?"Workspace edits allowed.":"Standard CLI permissions."),async()=>{if(!f){f=!0;try{d.replaceChildren(m("Task running in "+N(a.target)+"\\u2026"));const c=await y("/api/send",{...u,target:a.target,model:a.model||void 0,id:a.usedHandoffId||void 0,noHandoff:!a.usedHandoffId,confirmed:!0});d.replaceChildren(...[e("div","actions",g("Exit "+c.exitCode,c.exitCode===0?"good":"bad"),g(c.postHandoffId?"Updated handoff: "+c.postHandoffId:"No new handoff",c.postHandoffId?"pink":"")),e("pre","receipt",c.stdout||"No stdout."),e("pre","receipt",c.stderr||"No stderr."),c.outputTruncated?m("Output limited to 16 KB."):null,c.postHandoffError?m(c.postHandoffError):null,m(A(c))].filter(Boolean)),await U(),k("Task finished with exit status "+c.exitCode+".")}catch(c){throw d.replaceChildren(S(c.message)),c}finally{f=!1}}})},"primary"))),e("div","line",i),d)}function ve(t){const n=["fast","balanced","deep"],o=[],r={};for(const[i,d]of G){r[i]={};const p=n.map(l=>{const b=D("CLI default",80,t.routeProfiles[i]?.[l]||"");return b.setAttribute("aria-label",d+" "+l+" model"),r[i][l]=b,b}),f=t.harnesses.some(l=>l.agent===i);o.push([e("div","stack",e("strong","",d),g(f?"Detected":"Not detected",f?"good":"")),...p,v("Use suggested",()=>{for(const l of n)r[i][l].value=t.suggested[i][l]||"";k("Suggested tiers selected. Save to apply.")})])}return x("Model Tiers (Fast / Balanced / Deep)",m("Pick suggested models in one click or enter your preferred model names. Blank fields use the CLI default. Availability depends on your account."),K(["AI","Fast","Balanced","Deep","Presets"],o),m("Antigravity uses its native model picker; any saved tier names guide routing only."),e("div","actions line",v("Save",async()=>{const i=Object.fromEntries(G.map(([p])=>[p,Object.fromEntries(n.map(f=>[f,r[p][f].value]))])),d=await y("/api/profiles",{routeProfiles:i});for(const[p]of G)for(const f of n)r[p][f].value=d.routeProfiles[p]?.[f]||"";k("Model tiers saved for this project.")},"primary")))}function he(t){const n=e("div","stack"),o=D("A short project gotcha to remember",140);function r(d){const p=d.profile;n.replaceChildren(e("div","row wrap",e("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),g(d.exists?"Saved profile":"Detected \\xB7 not saved",d.exists?"pink":"")),m("~"+h(d.tokensEst)+" tokens \\xB7 "+h(p.verifiedCommands.length)+" verified commands \\xB7 "+h(p.gotchas.length)+" pinned gotchas"),e("h3","","Verified passing commands"),p.verifiedCommands.length?K(["Command","Verified"],p.verifiedCommands.map(f=>[e("code","text",f.command),X(f.verifiedAt)])):S("No passing runs recorded yet. Refresh detects manifests; it does not run commands."),e("h3","","SHA-256 entrypoints"),p.entrypoints.length?e("div","stack",p.entrypoints.map(f=>{const l=d.driftedEntrypoints.find(b=>b.path===f.path);return e("div","result",e("div","row wrap",e("code","text",f.path),g(l?l.reason:"SHA-256 clean",l?"warn":"good")),e("code","hash text",f.sha256))})):S("No entrypoints detected."),e("h3","","Pinned gotchas"),p.gotchas.length?e("ul","file-list",p.gotchas.map(f=>e("li","text",f))):S("No pinned gotchas."))}async function i(d){r(await y("/api/profile",d)),await U(),k("Repo profile updated.")}return r(t),x("Living Repo Profile",n,e("div","actions line",v("Refresh",()=>i({action:"refresh"})),v("Clear",()=>H("Clear the saved repo profile and its pinned gotchas? Manifest detection stays available.",()=>i({action:"clear",confirmed:!0})),"danger")),O([C("Pin a gotcha",o)],"Pin Gotcha",async()=>{await i({action:"pin",note:o.value}),o.value=""}))}async function me(t){try{await navigator.clipboard.writeText(t)}catch{const n=e("textarea","clip");n.value=t,document.body.append(n),n.select();try{if(!document.execCommand("copy"))throw new Error("Clipboard unavailable. Select and copy the prepared prompt.")}finally{n.remove()}}k("Resume prompt copied.")}function ge(t){const n=D("Search notes and evidence",240),o=M([["","All kinds"],...ee.map(a=>[a,a])]),r=e("div","results"),i=e("div"),d=J("What should this project remember?",400),p=M(ee.map(a=>[a,a]));let f=0,l;const b=a=>{const c=J("Revised note",a.lesson?240:400,a.text),s=a.lesson?D("Where does this apply?",200,a.lesson.applies):null;$("Edit memory",O([C("Note",c),s&&C("Applies when",s)],"Save edit",async()=>{await A(a,"edit",{text:c.value,applies:s?.value||void 0}),j.close()}))};async function A(a,c,s={}){await y("/api/memory/action",{id:a.id,action:c,...s}),await Promise.all([u(),U()]),k("Memory updated.")}function P(a){const c=D("e.g. billing-checks",41);$("Promote to skill",O([C("Skill name",c)],"Preview skill",async()=>{const s=await y("/api/memory/action",{id:a.id,action:"promote",name:c.value});$("Confirm skill files",e("div","stack",s.files.map(w=>e("div","stack",e("code","text",w.path),w.replaces?g("Replaces existing skill","warn"):null,e("pre","receipt",w.content))),e("div","actions",v("Write skill files",async()=>{await A(a,"promote",{name:c.value,code:s.code,confirmed:!0}),j.close(),k("Skill files written.")},"primary"))))}))}function E(a,c=!1){const s=c?[a.lesson.check==="verified"?v("Approve",()=>A(a,"approve"),"primary"):null,v("Edit",()=>b(a)),v("Reject",()=>H("Reject this proposal?",()=>A(a,"reject")))]:[a.status==="active"?v("Edit / supersede",()=>b(a)):null,a.lesson?.review==="approved"&&a.status==="active"?v("Promote to skill",()=>P(a)):null,a.status==="active"?v("Archive",()=>H("Archive this memory entry?",()=>A(a,"archive",{confirmed:!0}))):null,v("Delete",()=>H("Permanently delete this memory entry?",()=>A(a,"delete",{confirmed:!0})),"danger")];return e("article","result "+(a.status==="archived"?"archived":""),e("div","row wrap",e("div","actions",g(a.kind),g(c?a.lesson.check==="verified"?"Evidence verified":"Evidence pending":a.status,c?"warn":"")),e("small","",X(a.updated))),e("p","text",a.text),m(a.citation),a.lesson?m("Applies when "+a.lesson.applies):null,a.evidence?e("details","line",e("summary","","Evidence"),m(a.evidence)):null,e("div","actions",s))}async function u(){const a=++f;try{const c=await y("/api/memory?"+new URLSearchParams({q:n.value,kind:o.value}));if(I!=="memory"||a!==f)return;i.replaceChildren(...c.proposals.length?[x("Pending proposals",e("div","stack",c.proposals.map(s=>E(s,!0))))]:[]),r.replaceChildren(c.observations.length?m(h(c.observations.length)+" of "+h(c.total)+" entries"):S("No matching project memory."),...c.observations.map(s=>E(s)))}catch(c){a===f&&k(c.message,!0)}}return n.addEventListener("input",()=>{clearTimeout(l),l=setTimeout(u,150)}),o.addEventListener("change",u),B.replaceChildren(e("div","stack",he(t),i,e("div","grid two",x("Project memory",e("div","stack",e("div","fields",C("Search",n),C("Kind",o)),r)),x("Add memory",O([C("Kind",p),C("Note",d)],"Save note",async()=>{await y("/api/memory/create",{kind:p.value,text:d.value}),d.value="",await u(),k("Memory saved.")}))))),u()}function we(t){const n=t.files.filter(i=>i.flags.length),o=t.archives.length?e("div","stack",t.archives.map(i=>e("div","row wrap",e("div","",e("strong","",X(i.created)),m(i.files.map(d=>d.path).join(", "))),v("Restore",()=>H("Restore "+i.files.length+" archived file(s)? Existing files are kept.",async()=>{const d=await y("/api/audit/restore",{id:i.id,confirmed:!0});await q(),k(h(d.restored.length)+" restored \\xB7 "+h(d.skipped.length)+" still archived.")}))))):S("No project archives."),r=n.length?K(["File","Finding","Tokens","Action"],n.map(i=>[e("code","text",i.path),e("div","",i.flags.map(d=>e("p","text",g(d.code,d.code==="oversized"?"bad":"warn")," "+d.reason))),"~"+h(i.tokens),v("Archive",()=>H("Move "+i.path+" into the project archive?",async()=>{await y("/api/audit/archive",{paths:[i.path],confirmed:!0}),await q(),k("File archived. You can restore it below.")}))])):S("No files flagged for review.");B.replaceChildren(e("div","grid kpis",T("Context Health Score",t.healthScore+"/100","Based on project inventory"),T("Always loaded","~"+h(t.alwaysLoadedTokensPerSession),"Per session"),T("Potential savings","~"+h(t.estimatedSaveableTokensPerSession),"Tokens per session"),T("Projected savings","~"+h(t.projectedSavings100Sessions),"Tokens across 100 sessions")),e("div","stack",x("Cross-harness instruction overlap",t.crossHarnessDuplicates.length?K(["Instruction","Also found in","Overlap"],t.crossHarnessDuplicates.map(i=>[e("code","",i.a),e("code","",i.b),i.kind==="exact"?"Exact":Math.round(i.overlap*100)+"%"])):S("No cross-harness instruction overlaps found.")),x("Flagged files",r),e("details","card",e("summary","","Restore archived files ("+h(t.archives.length)+")"),e("div","line",o))))}async function U(){return Y=await y("/api/overview"),le(Y),Y}async function q(){const t=++R,n=I;k("Loading\\u2026"),ce();try{if(n==="overview"){const o=await U();t===R&&pe(o)}else if(n==="memory"){const o=await y("/api/profile");t===R&&await ge(o)}else{const[o,r]=await Promise.all([y(n==="handoffs"?"/api/handoffs":"/api/audit"),n==="handoffs"?y("/api/profiles"):null]);t===R&&(n==="handoffs"?ue(o,r):we(o))}t===R&&Q.textContent==="Loading\\u2026"&&k("")}catch(o){t===R&&(B.replaceChildren(S("This view could not be loaded.")),k(o.message,!0))}}function V(t){return I!==t&&B.replaceChildren(),I=t,q()}document.querySelectorAll("[data-tab]").forEach(t=>t.addEventListener("click",()=>V(t.dataset.tab)));F("refresh").addEventListener("click",()=>{I!=="overview"&&U().catch(t=>k(t.message,!0)),q()});q();})();
 `;
 
 // src/ui/style.css
-var style_default = ':root{color-scheme:light;--bg:#fafafa;--paper:#fff;--ink:#141413;--muted:#5e5d59;--line:#e8e6e1;--soft:#f2f0ec;--pink:#ff3b9a;--pinkwash:#fff0f7;--green:#17664b;--amber:#85511a;--red:#a22340;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;font:14px/1.55 system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:2px solid #ce136b;outline-offset:3px}a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,3rem);font-weight:660;letter-spacing:-.06em;line-height:1.05}h2{font-size:1.15rem;letter-spacing:-.025em}h3{font-size:1rem}small,.muted{color:var(--muted)}strong{font-weight:650}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}pre,code,.mono,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}.number{letter-spacing:-.075em}.shell{display:grid;grid-template-columns:226px minmax(0,1fr);min-height:100vh}.sidebar{display:flex;flex-direction:column;position:sticky;top:0;height:100vh;padding:28px 15px 19px;background:var(--paper);border-right:1px solid var(--line);gap:21px}.brand{display:flex;gap:10px;align-items:center;padding:0 8px;font-size:23px;font-weight:750;letter-spacing:-.06em}.mark{display:inline-grid;place-items:center;width:30px;height:30px;background:var(--ink);color:#fff;border-radius:9px;font:700 15px var(--mono)}.project{padding:12px 10px;border:1px solid var(--line);background:var(--bg);border-radius:10px;min-width:0}.project-name{font-weight:650;overflow-wrap:anywhere}.project .mono{font-size:11px;overflow-wrap:anywhere}.project .badge{margin-top:8px}.nav{display:grid;gap:4px}.nav button{display:flex;align-items:center;gap:9px;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:8px 10px;color:var(--muted);font-weight:550}.nav button:hover{background:var(--soft);color:var(--ink)}.nav button[aria-current=page]{background:var(--pinkwash);color:var(--ink);border-color:#ffcee6}.nav-icon{display:inline-grid;place-items:center;width:19px;font-family:var(--mono);font-size:14px}.tail{margin-top:auto;display:flex;align-items:center;justify-content:space-between;padding:0 3px;gap:6px}.local{font-size:11px;color:var(--muted);white-space:nowrap}.local:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#478570;margin-right:5px}main{width:100%;max-width:1420px;margin:0 auto;padding:35px clamp(14px,3vw,46px) 48px}.heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:21px}.heading p{color:var(--muted);margin-top:8px}.grid{display:grid;gap:14px}.kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.wide{grid-column:1/-1}.card{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.card header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px}.kpi{display:flex;flex-direction:column;gap:5px;min-height:112px}.kpi .label{color:var(--muted);font-size:12px;font-weight:600}.kpi .number{font-size:clamp(1.43rem,2.4vw,2.02rem);font-weight:650;line-height:1.25;overflow-wrap:anywhere}.kpi small{margin-top:auto}.stack{display:grid;gap:13px}.row{display:flex;align-items:center;justify-content:space-between;gap:11px;min-width:0}.line{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}.wrap{flex-wrap:wrap}.badge{display:inline-flex;align-items:center;white-space:nowrap;border-radius:30px;padding:2px 8px;font-size:11px;font-weight:650;background:var(--soft);color:var(--muted)}.good{background:#eaf5ef;color:var(--green)}.warn{background:#fff3df;color:var(--amber)}.bad{background:#fce9ee;color:var(--red)}.badge.pink{background:var(--pinkwash);color:#a51c5b}.btn{border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:6px 10px;font-weight:610;white-space:nowrap}.btn:hover{background:var(--soft)}.btn.primary{background:var(--pink);border-color:var(--pink);color:#211019}.btn.primary:hover{background:#f42e8e}.btn.danger{color:var(--red)}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.empty{padding:13px;border:1px dashed var(--line);border-radius:7px;color:var(--muted);background:var(--bg)}input,select,textarea{width:100%;border:1px solid #d9d6d0;border-radius:7px;padding:7px 9px;background:#fff;min-width:0}textarea{resize:vertical;min-height:82px}label{display:grid;gap:4px;font-size:12px;font-weight:650}.fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:9px}.form{display:grid;gap:10px}.text{overflow-wrap:anywhere}.receipt{border:1px solid var(--line);padding:10px;background:var(--bg);border-radius:8px;font-size:12px;max-height:300px;overflow:auto}.file-list{margin:0;padding-left:20px;overflow-wrap:anywhere}.results{display:grid;gap:10px}.result{border:1px solid var(--line);padding:11px;border-radius:8px}.result .actions{margin-top:10px}.record p,.result p{margin:5px 0 0}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:11px;color:var(--muted);font-weight:670}tr:last-child td{border-bottom:0}summary{cursor:pointer;font-weight:650}.note{font-size:12px;color:var(--muted)}#status{min-height:20px;margin-bottom:6px;color:var(--muted)}#status.error{color:var(--red)}dialog{width:min(calc(100% - 24px),600px);border:1px solid var(--line);border-radius:13px;padding:18px;color:var(--ink);box-shadow:0 12px 55px #0002}dialog::backdrop{background:#14141366}.clip{position:fixed;left:-9999px;top:0}.filters{position:relative}.archived{opacity:.78}#status:empty{display:none}@media(max-width:960px){.shell{grid-template-columns:188px minmax(0,1fr)}.sidebar{padding-left:10px;padding-right:10px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}@media(max-width:640px){.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:9px}.brand{font-size:19px;padding:0}.mark{width:25px;height:25px}.project{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 9px}.project .badge{margin:0}.nav{grid-template-columns:1fr 1fr}.nav button{padding:6px}.tail{padding:0}.kpi{min-height:90px}.card{padding:12px}.heading{align-items:flex-start}main{padding-top:18px}.kpis{gap:7px}.fields{grid-template-columns:1fr}.wide{grid-column:auto}}\n';
+var style_default = ':root{color-scheme:light;--bg:#fafafa;--paper:#fff;--ink:#141413;--muted:#5e5d59;--line:#e8e6e1;--soft:#f2f0ec;--pink:#ff3b9a;--pinkwash:#fff0f7;--green:#17664b;--amber:#85511a;--red:#a22340;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;font:14px/1.55 system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:2px solid #ce136b;outline-offset:3px}a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,3rem);font-weight:660;letter-spacing:-.06em;line-height:1.05}h2{font-size:1.15rem;letter-spacing:-.025em}h3{font-size:1rem}small,.muted{color:var(--muted)}strong{font-weight:650}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}pre,code,.mono,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}.number{letter-spacing:-.075em}.shell{display:grid;grid-template-columns:226px minmax(0,1fr);min-height:100vh}.sidebar{display:flex;flex-direction:column;position:sticky;top:0;height:100vh;padding:28px 15px 19px;background:var(--paper);border-right:1px solid var(--line);gap:21px}.brand{display:flex;gap:10px;align-items:center;padding:0 8px;font-size:23px;font-weight:750;letter-spacing:-.06em}.mark{display:inline-grid;place-items:center;width:30px;height:30px;background:var(--ink);color:#fff;border-radius:9px;font:700 15px var(--mono)}.project{padding:12px 10px;border:1px solid var(--line);background:var(--bg);border-radius:10px;min-width:0}.project-name{font-weight:650;overflow-wrap:anywhere}.project .mono{font-size:11px;overflow-wrap:anywhere}.project .badge{margin-top:8px}.nav{display:grid;gap:4px}.nav button{display:flex;align-items:center;gap:9px;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:8px 10px;color:var(--muted);font-weight:550}.nav button:hover{background:var(--soft);color:var(--ink)}.nav button[aria-current=page]{background:var(--pinkwash);color:var(--ink);border-color:#ffcee6}.nav-icon{display:inline-grid;place-items:center;width:19px;font-family:var(--mono);font-size:14px}.tail{margin-top:auto;display:flex;align-items:center;justify-content:space-between;padding:0 3px;gap:6px}.local{font-size:11px;color:var(--muted);white-space:nowrap}.local:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#478570;margin-right:5px}main{width:100%;max-width:1420px;margin:0 auto;padding:35px clamp(14px,3vw,46px) 48px}.heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:21px}.heading p{color:var(--muted);margin-top:8px}.grid{display:grid;gap:14px}.kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.wide{grid-column:1/-1}.card{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.card header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px}.kpi{display:flex;flex-direction:column;gap:5px;min-height:112px}.kpi .label{color:var(--muted);font-size:12px;font-weight:600}.kpi .number{font-size:clamp(1.43rem,2.4vw,2.02rem);font-weight:650;line-height:1.25;overflow-wrap:anywhere}.kpi small{margin-top:auto}.stack{display:grid;gap:13px}.row{display:flex;align-items:center;justify-content:space-between;gap:11px;min-width:0}.line{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}.wrap{flex-wrap:wrap}.badge{display:inline-flex;align-items:center;white-space:nowrap;border-radius:30px;padding:2px 8px;font-size:11px;font-weight:650;background:var(--soft);color:var(--muted)}.good{background:#eaf5ef;color:var(--green)}.warn{background:#fff3df;color:var(--amber)}.bad{background:#fce9ee;color:var(--red)}.badge.pink{background:var(--pinkwash);color:#a51c5b}.btn{border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:6px 10px;font-weight:610;white-space:nowrap}.btn:hover{background:var(--soft)}.btn.primary{background:var(--pink);border-color:var(--pink);color:#211019}.btn.primary:hover{background:#f42e8e}.btn.danger{color:var(--red)}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.empty{padding:13px;border:1px dashed var(--line);border-radius:7px;color:var(--muted);background:var(--bg)}input,select,textarea{width:100%;border:1px solid #d9d6d0;border-radius:7px;padding:7px 9px;background:#fff;min-width:0}textarea{resize:vertical;min-height:82px}label{display:grid;gap:4px;font-size:12px;font-weight:650}.fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:9px}.form{display:grid;gap:10px}.text{overflow-wrap:anywhere}.receipt{border:1px solid var(--line);padding:10px;background:var(--bg);border-radius:8px;font-size:12px;max-height:300px;overflow:auto}.file-list{margin:0;padding-left:20px;overflow-wrap:anywhere}.results{display:grid;gap:10px}.result{border:1px solid var(--line);padding:11px;border-radius:8px}.result .actions{margin-top:10px}.record p,.result p{margin:5px 0 0}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:11px;color:var(--muted);font-weight:670}tr:last-child td{border-bottom:0}summary{cursor:pointer;font-weight:650}.note{font-size:12px;color:var(--muted)}#status{min-height:20px;margin-bottom:6px;color:var(--muted)}#status.error{color:var(--red)}dialog{width:min(calc(100% - 24px),600px);border:1px solid var(--line);border-radius:13px;padding:18px;color:var(--ink);box-shadow:0 12px 55px #0002}dialog::backdrop{background:#14141366}.clip{position:fixed;left:-9999px;top:0}.filters{position:relative}.archived{opacity:.78}#status:empty{display:none}.target-picker .pill{white-space:normal;border-radius:24px;font-size:12px}.target-picker [aria-pressed=true]{background:var(--pinkwash);border-color:var(--pink);color:var(--ink)}.toggle{display:flex;align-items:center;gap:8px;font-weight:550}.toggle input{width:16px;height:16px;accent-color:var(--pink);flex:none}.hash{display:block;margin-top:6px;font-size:11px;word-break:break-all}.table input{min-width:140px}.card>.note{margin-bottom:12px}@media(max-width:960px){.shell{grid-template-columns:188px minmax(0,1fr)}.sidebar{padding-left:10px;padding-right:10px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}@media(max-width:640px){.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:9px}.brand{font-size:19px;padding:0}.mark{width:25px;height:25px}.project{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 9px}.project .badge{margin:0}.nav{grid-template-columns:1fr 1fr}.nav button{padding:6px}.tail{padding:0}.kpi{min-height:90px}.card{padding:12px}.heading{align-items:flex-start}main{padding-top:18px}.kpis{gap:7px}.fields{grid-template-columns:1fr}.wide{grid-column:auto}}\n';
 
 // src/ui/page.ts
 async function uiAssets() {
@@ -12884,8 +12884,8 @@ function page(token) {
 <body><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark" aria-hidden="true">s</span>Snout</div>
 <div id="project" class="project" aria-label="Workspace"><span class="muted">Loading project\u2026</span></div>
 <nav class="nav" aria-label="Workspace views"><button type="button" data-tab="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">\u25EB</span>Overview</button>
-<button type="button" data-tab="handoffs"><span class="nav-icon" aria-hidden="true">\u21C4</span>Handoffs &amp; route</button>
-<button type="button" data-tab="memory"><span class="nav-icon" aria-hidden="true">\u25A4</span>Memory &amp; skills</button>
+<button type="button" data-tab="handoffs"><span class="nav-icon" aria-hidden="true">\u21C4</span>Handoffs &amp; Route</button>
+<button type="button" data-tab="memory"><span class="nav-icon" aria-hidden="true">\u25A4</span>Memory &amp; Skills</button>
 <button type="button" data-tab="audit"><span class="nav-icon" aria-hidden="true">\u25C8</span>Context audit</button></nav>
 <div class="tail"><span class="local">Local session</span><button type="button" id="refresh" class="btn">Refresh</button></div></aside>
 <main id="main"><header id="heading" class="heading"><h1>Overview</h1></header><div id="status" role="status" aria-live="polite"></div><div id="content"></div></main></div>
@@ -12908,6 +12908,14 @@ var API = "application/json; charset=utf-8";
 var ENV_PATH = /(?:^|[/\\])\.env[^/\\]*(?:[/\\]|$)/i;
 var ID = /^o_[a-f0-9]{12}$/;
 var HANDOFF_ID = /^ho_[\w-]{6,64}$/;
+var SEND_TARGETS = ["claude", "codex", "antigravity", "gemini"];
+var TIERS2 = ["fast", "balanced", "deep"];
+var PRESETS = {
+  claude: { fast: "haiku", balanced: "sonnet", deep: "opus" },
+  codex: { fast: "gpt-6.1-terra", balanced: "gpt-6.2-sol", deep: "gpt-6-astra" },
+  antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
+  gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" }
+};
 var HttpError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -12948,6 +12956,39 @@ function text(body, key2, max, required = true) {
 }
 function confirmed(body) {
   if (body.confirmed !== true) throw new HttpError(400, "Confirm this change first.");
+}
+function modelProfiles(value, strict = true) {
+  const result = {};
+  const object3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const invalid = () => {
+    if (strict) throw new HttpError(400, "Choose a supported harness, tier and model name (up to 80 letters, digits, or ._:/-). Tier words are not model names.");
+  };
+  if (!object3(value)) {
+    invalid();
+    return result;
+  }
+  for (const [harness, entries] of Object.entries(value)) {
+    if (!SEND_TARGETS.includes(harness) || !object3(entries)) {
+      invalid();
+      continue;
+    }
+    const models = {};
+    for (const [tier, model] of Object.entries(entries)) {
+      if (!TIERS2.includes(tier) || typeof model !== "string") {
+        invalid();
+        continue;
+      }
+      const name = model.trim();
+      if (!name) continue;
+      if (!SEND_MODEL.test(name) || TIERS2.some((t) => t === name.toLowerCase())) {
+        invalid();
+        continue;
+      }
+      models[tier] = name;
+    }
+    if (Object.keys(models).length) result[harness] = models;
+  }
+  return result;
 }
 async function readBody(req) {
   if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") throw new HttpError(415, "Use application/json.");
@@ -12995,6 +13036,7 @@ function projectApi(root, opts) {
   const matches = {
     "GET /api/overview": (_, _url, cfg, safe) => {
       const audit = auditResult(safe);
+      const { profile, driftedEntrypoints } = repoProfile(safe);
       const now = /* @__PURE__ */ new Date();
       const since = new Date(now.getTime() - 29 * 864e5).toISOString().slice(0, 10);
       const prices = safeFile(configRoot, join41(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : void 0;
@@ -13017,7 +13059,14 @@ function projectApi(root, opts) {
         latestHandoff: recent(safe, 1)[0] ?? null,
         health: audit.totals,
         findings: audit.files.filter((f) => f.flags.length).slice(0, 5),
-        overlaps: audit.crossHarnessDuplicates.slice(0, 5)
+        overlaps: audit.crossHarnessDuplicates.slice(0, 5),
+        profileSummary: {
+          packageManager: profile.packageManager ?? null,
+          toolchain: profile.toolchain,
+          verifiedCommandsCount: profile.verifiedCommands.length,
+          gotchasCount: profile.gotchas.length,
+          driftedCount: driftedEntrypoints.length
+        }
       };
     },
     "POST /api/mode": (body, _url, cfg, safe) => {
@@ -13054,6 +13103,87 @@ function projectApi(root, opts) {
       return prepareHandoff(paths, safe, { target, id, from, objective: objective && display(objective) });
     },
     "POST /api/route": (body, _url, cfg) => routeInProject(root, text(body, "task", 8e3), text(body, "from", 32, false), cfg.routeProfiles),
+    "POST /api/send": async (body, _url, cfg, safe) => {
+      const allowed = ["target", "task", "from", "model", "id", "noHandoff", "write", "dryRun", "confirmed"];
+      if (Object.keys(body).some((key2) => !allowed.includes(key2))) throw new HttpError(400, "Unsupported send option.");
+      const requested = text(body, "target", 32);
+      const target = requested === "agy" ? "antigravity" : requested;
+      if (target !== "auto" && !SEND_TARGETS.includes(target)) throw new HttpError(400, "Choose Auto, Claude, Codex, Antigravity or Gemini.");
+      const task = text(body, "task", 8e3);
+      const from = text(body, "from", 32, false), model = text(body, "model", 80, false), id = text(body, "id", 68, false);
+      if (from && !projectHarness(from) || model && (!SEND_MODEL.test(model) || TIERS2.some((t) => t === model.toLowerCase())) || id && !HANDOFF_ID.test(id)) throw new HttpError(400, "Choose a valid source, model and checkpoint.");
+      for (const key2 of ["noHandoff", "write", "dryRun"]) if (body[key2] !== void 0 && typeof body[key2] !== "boolean") throw new HttpError(400, `${key2} must be a boolean.`);
+      if (body.write === true && target !== "auto" && target !== "codex") throw new HttpError(400, "Workspace edits are supported only for Codex.");
+      if (body.dryRun !== true) confirmed(body);
+      checkRecords(".snout/handoffs");
+      mustFile(root, paths.config, safe, true);
+      mustFile(root, join41(paths.snoutDir, "profile.json"), safe, true);
+      const result = await sendTask(
+        root,
+        {
+          target,
+          task,
+          from,
+          model,
+          id,
+          noHandoff: body.noHandoff === true,
+          write: body.write === true,
+          dryRun: body.dryRun === true,
+          json: true
+        },
+        { runner: opts.sendRunner, resolveBin: opts.resolveSendBin, projectOnly: true, config: safe }
+      );
+      const route = routeInProject(root, task, from, cfg.routeProfiles, [result.target]);
+      const bounded = (value, max) => new TextDecoder().decode(Buffer.from(display(value ?? "")).subarray(0, max), { stream: true });
+      const stdout = bounded("stdout" in result ? result.stdout : void 0, 16384);
+      const stderr = bounded("stderr" in result ? result.stderr : void 0, 16384 - Buffer.byteLength(stdout));
+      return {
+        ...result,
+        tier: route.tier,
+        estimatedTierCost: route.estimatedTierCost,
+        savingsNote: route.savingsNote ?? "Tier costs are estimates; your CLI account determines actual pricing.",
+        ...result.dryRun ? {} : { stdout, stderr, outputTruncated: "outputTruncated" in result && result.outputTruncated || Buffer.byteLength(display(("stdout" in result ? result.stdout : "") ?? "")) + Buffer.byteLength(display(("stderr" in result ? result.stderr : "") ?? "")) > 16384 }
+      };
+    },
+    "GET /api/profiles": (_, _url, cfg) => {
+      checkRecords(".snout");
+      return { routeProfiles: modelProfiles(cfg.routeProfiles ?? {}, false), harnesses: detectHarnesses(root), suggested: PRESETS };
+    },
+    "POST /api/profiles": (body, _url, _cfg, safe) => {
+      const routeProfiles = modelProfiles(body.routeProfiles);
+      const file3 = mustFile(root, paths.config, safe, true);
+      let previous = {};
+      if (existsSync29(file3)) {
+        try {
+          previous = JSON.parse(readFileSync32(file3, "utf8"));
+          if (!previous || typeof previous !== "object" || Array.isArray(previous)) throw new Error();
+        } catch {
+          throw new HttpError(400, "Review the existing JSON settings before saving model tiers.");
+        }
+      }
+      mkdirSync21(dirname18(file3), { recursive: true });
+      mustFile(root, file3, safe, true);
+      writeAtomic(file3, JSON.stringify({ ...previous, routeProfiles }, null, 2) + "\n", { strict: true });
+      return { routeProfiles };
+    },
+    "GET /api/profile": (_, _url, _cfg, safe) => repoProfile(safe),
+    "POST /api/profile": (body, _url, _cfg, safe) => {
+      const action = text(body, "action", 16);
+      if (!["refresh", "pin", "clear"].includes(action)) throw new HttpError(400, "Choose refresh, pin or clear.");
+      if (action === "clear") confirmed(body);
+      mustFile(root, join41(paths.snoutDir, "profile.json"), safe, true);
+      if (action === "clear") clearRepoProfile(root, paths.snoutDir);
+      else if (action === "refresh") {
+        const previous = loadRepoProfile(root, paths.snoutDir, safe);
+        updateRepoProfileFromFacts(root, paths.snoutDir, { changed: previous?.entrypoints.map((f) => f.path) ?? [] }, safe);
+      } else {
+        const note = safeText(display(text(body, "note", 140)), 140).trim();
+        if (!note) throw new HttpError(400, "Provide a gotcha to pin.");
+        const { profile } = repoProfile(safe);
+        saveRepoProfile(root, paths.snoutDir, { ...profile, gotchas: [note, ...profile.gotchas.filter((g) => g !== note)].slice(0, 5), updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      }
+      return repoProfile(safe);
+    },
     "GET /api/memory": (_, url, _cfg, safe) => {
       const s = memory(safe);
       const q = (url.searchParams.get("q") ?? "").slice(0, 240).trim().toLowerCase();
@@ -13136,6 +13266,18 @@ function projectApi(root, opts) {
   }
   function checkRecords(dir) {
     containedPath(root, join41(root, dir));
+  }
+  function repoProfile(cfg) {
+    const file3 = mustFile(root, join41(paths.snoutDir, "profile.json"), cfg, true);
+    const saved = loadRepoProfile(root, paths.snoutDir, cfg);
+    const profile = saved ?? detectRepoProfile(root, cfg);
+    const rendered = renderRepoProfile(profile, root, cfg);
+    const driftedEntrypoints = profile.entrypoints.flatMap((f) => {
+      const local = safeFile(root, join41(root, f.path), cfg);
+      const hash4 = local ? createHash14("sha256").update(readFileSync32(local)).digest("hex") : null;
+      return hash4 === f.sha256 ? [] : [{ path: f.path, reason: hash4 ? "modified" : "missing/unavailable" }];
+    });
+    return { exists: existsSync29(file3), profile, rendered, tokensEst: estimateTokens(Buffer.byteLength(rendered), "profile.md"), driftedEntrypoints };
   }
   function memory(cfg) {
     return { ...stores, fileGuard(file3, write3) {
@@ -13407,7 +13549,7 @@ function renderEconomicsReport(comp) {
 // src/gate/repeat.ts
 import { existsSync as existsSync30, readFileSync as readFileSync34, statSync as statSync29 } from "node:fs";
 import { join as join42 } from "node:path";
-import { createHash as createHash14 } from "node:crypto";
+import { createHash as createHash15 } from "node:crypto";
 import { createRequire as createRequire5 } from "node:module";
 var MAX_ENTRIES = 2e3;
 var MAX_WINDOWS = 20;
@@ -13598,7 +13740,7 @@ function repeatOf(snoutDir, session, agentId, absPath, rel, window, native = fal
   return { turn: prior.turn, window: covering, viaShell };
 }
 var MIN_REPEAT_CHARS = 800;
-var outputKey = (agentId, tool, text2) => `${agentId || "main"}\0${tool}\0${createHash14("sha256").update(text2).digest("hex").slice(0, 32)}`;
+var outputKey = (agentId, tool, text2) => `${agentId || "main"}\0${tool}\0${createHash15("sha256").update(text2).digest("hex").slice(0, 32)}`;
 function repeatOutput(snoutDir, session, agentId, tool, text2, turn, call) {
   if (text2.length < MIN_REPEAT_CHARS || !existsSync30(snoutDir)) return null;
   const key2 = outputKey(agentId, tool, text2);
@@ -14139,7 +14281,7 @@ var sessionsDir = (paths) => join43(paths.snoutDir, "sessions");
 var markerOf = (paths, session) => join43(sessionsDir(paths), session.replace(/[^\w.-]/g, "_").slice(0, 80));
 function markPluginStarted(paths, session) {
   try {
-    mkdirSync21(sessionsDir(paths), { recursive: true });
+    mkdirSync22(sessionsDir(paths), { recursive: true });
     writeFileSync8(markerOf(paths, session), "");
     const all = readdirSync11(sessionsDir(paths)).map((f) => ({ f, t: statSync30(join43(sessionsDir(paths), f)).mtimeMs })).sort((a, b) => b.t - a.t);
     for (const { f } of all.slice(50)) rmSync9(join43(sessionsDir(paths), f), { force: true });
@@ -14526,8 +14668,8 @@ function firstForCall(paths, id) {
   if (!id) return true;
   const dir = join43(paths.snoutDir, "calls");
   try {
-    mkdirSync21(dir, { recursive: true });
-    writeFileSync8(join43(dir, createHash15("sha256").update(id).digest("hex").slice(0, 24)), "", { flag: "wx" });
+    mkdirSync22(dir, { recursive: true });
+    writeFileSync8(join43(dir, createHash16("sha256").update(id).digest("hex").slice(0, 24)), "", { flag: "wx" });
   } catch (err) {
     if (err.code === "EEXIST") return false;
     return true;
@@ -14555,7 +14697,7 @@ function onFileHistory(input, paths, cfg) {
     } catch {
     }
     const r = fileHistoryNotes(paths.projectDir, files, state);
-    mkdirSync21(dirname19(stateFile2), { recursive: true });
+    mkdirSync22(dirname19(stateFile2), { recursive: true });
     writeFileSync8(stateFile2, JSON.stringify(r.state));
     if (!r.text) return emit({});
     appendRow(join43(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: input.session_id, kind: "file-history", tool, files: r.files, tokensEst: estimateTokens(Buffer.byteLength(r.text), "x.md") });
@@ -14631,11 +14773,11 @@ ${stderr}` : resp.stdout;
   emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...resp, stdout: s.text, stderr: "" } } });
 }
 var savedPath = (paths, logName) => join43(paths.snoutDir, "squeeze", logName).replace(/\\/g, "/");
-var squeezeLogName = (command) => `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash15("sha256").update(command).digest("hex").slice(0, 8)}.log`;
+var squeezeLogName = (command) => `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash16("sha256").update(command).digest("hex").slice(0, 8)}.log`;
 function saveSqueezeLog(paths, logName, command, full) {
   const dir = join43(paths.snoutDir, "squeeze");
   try {
-    mkdirSync21(dir, { recursive: true });
+    mkdirSync22(dir, { recursive: true });
     writeAtomic(join43(dir, logName), `$ ${command}
 
 ${full}`);
@@ -14692,7 +14834,7 @@ function onMcpTrim(input, paths, cfg, started) {
   }
   const hint = issueHint(input, paths, cfg);
   const dir = join43(paths.snoutDir, "squeeze");
-  const logName = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash15("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
+  const logName = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash16("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
   const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName));
   if (!t) {
     recordToolOutput(input, paths, loadState(paths.state, input.session_id ?? "unknown"), responseBytes(input.tool_response));
@@ -14700,7 +14842,7 @@ function onMcpTrim(input, paths, cfg, started) {
     return emit(noted ? { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: noted } } : {});
   }
   try {
-    mkdirSync21(dir, { recursive: true });
+    mkdirSync22(dir, { recursive: true });
     writeAtomic(join43(dir, logName), mcpPlainText(tool, input.tool_input, input.tool_response));
     const logs = readdirSync11(dir).sort();
     for (const old of logs.slice(0, Math.max(0, logs.length - SQUEEZE_LOGS_KEPT))) rmSync9(join43(dir, old), { force: true });
@@ -14769,7 +14911,7 @@ function warmMap(paths, cfg) {
   const marker = `${paths.map}.building`;
   try {
     if (existsSync31(marker) && Date.now() - statSync30(marker).mtimeMs < 12e4) return false;
-    mkdirSync21(dirname19(marker), { recursive: true });
+    mkdirSync22(dirname19(marker), { recursive: true });
     writeFileSync8(marker, String(process.pid));
     spawn3(process.execPath, [BIN, "map"], { cwd: paths.projectDir, stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {
     }).unref();
@@ -14821,8 +14963,8 @@ function onPromptSubmit(input, paths, cfg) {
     ...context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}
   });
 }
-var promptHash = (prompt) => createHash15("sha256").update(prompt).digest("hex").slice(0, 12);
-var antigravityState = (dir, session) => join43(dir, "antigravity", createHash15("sha256").update(session).digest("hex") + ".json");
+var promptHash = (prompt) => createHash16("sha256").update(prompt).digest("hex").slice(0, 12);
+var antigravityState = (dir, session) => join43(dir, "antigravity", createHash16("sha256").update(session).digest("hex") + ".json");
 var agentName = () => client === "gemini" || client === "codex" || client === "antigravity" ? client : "claude";
 function readHookFacts(transcript, paths, session, cwd) {
   if (client === "gemini" || client === "antigravity") {
@@ -16306,7 +16448,7 @@ function checkpointHandoff(paths, cfg, session, input, facts, branch) {
   }
 }
 function geminiCompactFile(paths, session) {
-  const id = createHash15("sha256").update(session).digest("hex");
+  const id = createHash16("sha256").update(session).digest("hex");
   return join43(paths.snoutDir, "gemini-compact", id + ".txt");
 }
 function saveGeminiCompaction(input, paths, cfg) {
@@ -16321,7 +16463,7 @@ function saveGeminiCompaction(input, paths, cfg) {
     const context = afterCompaction(facts, { session: card ? session : void 0 });
     const file3 = geminiCompactFile(paths, session);
     if (context) {
-      mkdirSync21(dirname19(file3), { recursive: true });
+      mkdirSync22(dirname19(file3), { recursive: true });
       writeAtomic(file3, context);
     } else rmSync9(file3, { force: true });
   } catch (err) {
