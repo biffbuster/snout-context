@@ -29,7 +29,7 @@ export function codexRows(lines: Iterable<string>): string[] {
   const rows: string[] = [];
   const push = (...entries: Entry[]) => { for (const e of entries) rows.push(JSON.stringify(e)); };
   const use = (id: string, name: string, input: Entry): Entry => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
-  const result = (id: string, content: string): Entry => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] } });
+  const result = (id: string, content: string, exitCode?: number): Entry => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, ...(typeof exitCode === "number" ? { exitCode, is_error: exitCode !== 0 } : {}) }] } });
   let cwd: string | undefined;
   let synthetic = 0;
   const abs = (f: string) => (cwd && !isAbsolute(f) ? resolve(cwd, f) : f);
@@ -50,7 +50,7 @@ export function codexRows(lines: Iterable<string>): string[] {
       if (p.type === "item_completed" && item?.type === "CommandExecution") {
         const cmd = commandText(item.command);
         const output = item.aggregated_output ?? item.formatted_output ?? [item.stdout, item.stderr].filter(Boolean).join("\n");
-        if (cmd && typeof output === "string") { const id = `codex-command-${synthetic++}`; push(use(id, "Bash", { command: cmd }), result(id, output)); }
+        if (cmd && typeof output === "string") { const id = `codex-command-${synthetic++}`; push(use(id, "Bash", { command: cmd }), result(id, output, item.exit_code ?? item.exitCode)); }
       }
       continue;
     }
@@ -72,7 +72,8 @@ export function codexRows(lines: Iterable<string>): string[] {
       continue;
     }
     if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
-      push(result(p.call_id, outputText(p.output)));
+      const out = p.output;
+      push(result(p.call_id, outputText(out), out && typeof out === "object" ? out.exit_code ?? out.exitCode : undefined));
       continue;
     }
     const id = String(p.call_id ?? p.id ?? `codex-call-${synthetic++}`);

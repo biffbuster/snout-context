@@ -24,6 +24,7 @@ export interface SendRequest {
   noHandoff?: boolean;
   dryRun?: boolean;
   json?: boolean;
+  write?: boolean;
 }
 interface SendRun {
   exitCode: number;
@@ -96,9 +97,10 @@ function sendTarget(name: string | null | undefined): SendTarget | undefined {
   return TARGETS.find((candidate) => candidate === target);
 }
 
-export function buildSendInvocation(name: SendTarget | "agy", prompt: string, model?: string, resolveBin: ResolveBin = resolveSendBin): SendInvocation {
+export function buildSendInvocation(name: SendTarget | "agy", prompt: string, model?: string, resolveBin: ResolveBin = resolveSendBin, write = false): SendInvocation {
   const target = sendTarget(name);
   if (!target) throw new Error("Unsupported CLI target.");
+  if (write && target !== "codex") throw new Error("--write is supported only for codex.");
   if (model !== undefined && !MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   // Some adapters take -p as a switch, others as a value. Refuse a flag-shaped prompt.
@@ -107,7 +109,7 @@ export function buildSendInvocation(name: SendTarget | "agy", prompt: string, mo
   if (!bin || !isAbsolute(bin.file)) throw new Error(`No usable ${target} CLI on PATH. Install its native executable or standard npm launcher.`);
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
   const modelArgs = model && target !== "antigravity" ? [target === "claude" ? "--model" : "-m", model] : [];
-  const args = target === "codex" ? ["exec", ...modelArgs, prompt] : [...modelArgs, "-p", prompt];
+  const args = target === "codex" ? ["exec", ...(write ? ["-s", "workspace-write"] : []), ...modelArgs, prompt] : [...modelArgs, "-p", prompt];
   return { file: bin.file, args: [...bin.args, ...args] };
 }
 
@@ -188,9 +190,9 @@ export async function sendTask(projectDir: string, request: SendRequest, options
   const head = request.dryRun && !request.noHandoff ? checkpointHead(paths.projectDir, true) : undefined;
   const loaded = request.noHandoff ? null : loadLatestHandoff(paths.projectDir, paths.snoutDir, { id, cfg, head });
   if (id && !loaded) throw new Error("No handoff found with that id.");
-  const handoff = loaded && targetHandoff(target, loaded, paths.projectDir, cfg);
+  const handoff = loaded && targetHandoff(target, loaded, paths.projectDir, cfg, paths.snoutDir);
   const prompt = handoff ? `${handoff.prompt}\n\nTask:\n${task}` : task;
-  const invocation = buildSendInvocation(target, prompt, model, resolveBin);
+  const invocation = buildSendInvocation(target, prompt, model, resolveBin, request.write);
   const plan = {
     target, routed, model: model ? scrub(model) : null,
     command: { file: scrub(invocation.file), args: invocation.args.map(scrub) },

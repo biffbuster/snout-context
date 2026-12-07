@@ -33,7 +33,7 @@ function renameRetrying(from: string, to: string): void {
   }
 }
 
-export function writeAtomic(path: string, contents: string): void {
+export function writeAtomic(path: string, contents: string, opts: { strict?: boolean } = {}): void {
   // pid + time + random: two writers in one process and millisecond never share a temp file.
   const tmp = join(dirname(path), `.tmp-${process.pid}-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
   try {
@@ -48,7 +48,7 @@ export function writeAtomic(path: string, contents: string): void {
     // Still locked after ~150 ms: write in place. A torn read is possible but rare; failing the
     // write would lose the data outright.
     const code = (err as NodeJS.ErrnoException).code ?? "";
-    if (process.platform === "win32" && BUSY.has(code)) {
+    if (!opts.strict && process.platform === "win32" && BUSY.has(code)) {
       writeFileSync(path, contents);
       return;
     }

@@ -1,7 +1,8 @@
 import { detectHarnesses, projectHarness, type ProjectHarness } from "../agents/init.js";
 import { safeText } from "../util/safe.js";
+import { scrub } from "../memory/history.js";
 
-export type TaskShape = "quick-edit" | "refactor" | "deep-debug" | "architecture" | "audit-review" | "research" | "bulk-scan" | "general";
+export type TaskShape = "lookup" | "quick-edit" | "refactor" | "deep-debug" | "architecture" | "audit-review" | "research" | "bulk-scan" | "general";
 export type ModelTier = "fast" | "balanced" | "deep";
 export type ModelProfiles = Partial<Record<ProjectHarness, Partial<Record<ModelTier, string>>>>;
 export interface RouteInput {
@@ -18,19 +19,23 @@ export interface TaskRoute {
   handoffRecommended: boolean;
   contextRisk: "low" | "medium" | "high";
   compactionHint: string;
+  /** Optional for compatibility with existing custom RouteProvider implementations. Built-in routes always include it. */
+  estimatedTierCost?: "low" | "medium" | "high";
+  savingsNote?: string;
 }
 export interface RouteProvider {
   route(input: RouteInput): TaskRoute;
 }
 
 const RULES: { shape: TaskShape; tier: ModelTier; match: RegExp; rationale: string }[] = [
-  { shape: "architecture", tier: "deep", match: /\b(?:architect\w*|system design|design (?:the|a|an) (?:service|system|schema|api)|design proposal|cross-service)\b/i, rationale: "System design needs trade-off and interface reasoning." },
+  { shape: "architecture", tier: "deep", match: /\b(?:architect\w*|system design|design (?:the|a|an) (?:service|system|schema|api)|design proposal)\b/i, rationale: "System design needs trade-off and interface reasoning." },
   { shape: "deep-debug", tier: "deep", match: /\b(?:root cause|debug\w*|race condition|deadlock|flaky|regression|intermittent|memory leak|crash\w*)\b/i, rationale: "Diagnosis needs evidence and verification across failure paths." },
   { shape: "audit-review", tier: "balanced", match: /\b(?:audit|review|code review|risk assessment)\b/i, rationale: "A review needs evidence, coverage and prioritization." },
   { shape: "bulk-scan", tier: "fast", match: /\b(?:bulk scan|inventory|enumerate|catalog|list all|scan (?:the |every |all )?(?:repo\w*|files?|worktree\w*))\b/i, rationale: "Broad discovery is mostly local search and filtering." },
   { shape: "refactor", tier: "balanced", match: /\b(?:refactor\w*|migrate|extract|restructure|rename across)\b/i, rationale: "A structural edit needs compatibility and regression checks." },
   { shape: "research", tier: "balanced", match: /\b(?:research|compare|investigate options|survey|trade[- ]offs)\b/i, rationale: "Research needs focused evidence and comparison." },
   { shape: "quick-edit", tier: "fast", match: /\b(?:typo|quick edit|one[- ]line|small edit|formatting|copy edit|rename|bump version)\b/i, rationale: "A narrow edit has few dependencies and a small verification surface." },
+  { shape: "lookup", tier: "fast", match: /\b(?:what (?:is|are) (?:the|this)|find the (?:line|value|definition)|check (?:the )?config\w*|where is .+ defined|look up)\b/i, rationale: "A single fact needs a bounded documentation, configuration or code lookup." },
 ];
 const PREFER: Record<ModelTier, ProjectHarness[]> = {
   fast: ["codex", "claude", "gemini", "antigravity", "cursor", "vscode"],
@@ -47,10 +52,12 @@ const tierZero: RouteProvider = {
   route({ task, from, available = [], profiles }) {
     const match = RULES.find((rule) => rule.match.test(task));
     const shape = match?.shape ?? "general";
-    const tier = match?.tier ?? "balanced";
+    const longRefactor = shape === "refactor" && /\b(?:multi[- ]file|across (?:files|services|packages)|cross[- ]service|long[- ]horizon|multiple (?:files|services|packages)|monorepo)\b/i.test(task);
+    const handoffDrift = /\bhandoff\b/i.test(task) && /\bdrift\w*\b/i.test(task);
+    const tier = longRefactor || handoffDrift ? "deep" : match?.tier ?? "balanced";
     const modelFor = (agent: ProjectHarness) => {
       const model = profiles?.[agent]?.[tier];
-      return typeof model === "string" && model.trim() ? safeText(model.trim(), 80) : undefined;
+      return typeof model === "string" && model.trim() ? safeText(scrub(model.trim()), 80) : undefined;
     };
     const configured = PREFER[tier].filter((agent) => !!modelFor(agent));
     const candidates = available.length ? available : configured;
@@ -61,9 +68,11 @@ const tierZero: RouteProvider = {
     return {
       shape, tier,
       profile: { harness: chosen ?? null, model: (chosen && modelFor(chosen)) || tier },
-      rationale: match?.rationale ?? "The task has no narrow or deep signal. Start with a balanced profile.",
+      rationale: longRefactor || handoffDrift ? "Changes spanning files or sessions need deeper compatibility and drift checks." : match?.rationale ?? "The task has no narrow or deep signal. Start with a balanced profile.",
       handoffRecommended: contextRisk === "high" || !!(from && chosen && from !== chosen) || /\b(?:handoff|resume|continue earlier work)\b/i.test(task),
       contextRisk, compactionHint,
+      estimatedTierCost: tier === "fast" ? "low" : tier === "deep" ? "high" : "medium",
+      ...(tier === "fast" ? { savingsNote: "Use a fast model for this bounded task to avoid frontier-tier pricing." } : {}),
     };
   },
 };
@@ -76,5 +85,5 @@ export function routeInProject(projectDir: string, task: string, source?: string
 
 export function renderRoute(route: TaskRoute): string {
   const { shape, tier, profile, rationale, handoffRecommended, contextRisk, compactionHint } = route;
-  return `${shape} · ${tier} · ${profile.harness ? `${profile.harness}/${profile.model}` : "use an available harness"}\n${rationale}\nContext risk: ${contextRisk} · handoff: ${handoffRecommended ? "recommended" : "optional"}. ${compactionHint}`;
+  return `${shape} · ${tier} · ${profile.harness ? `${profile.harness}/${profile.model}` : "use an available harness"}\n${rationale}\nContext risk: ${contextRisk} · handoff: ${handoffRecommended ? "recommended" : "optional"}. ${compactionHint}${route.estimatedTierCost ? `\nEstimated tier cost: ${route.estimatedTierCost}.${route.savingsNote ? ` ${route.savingsNote}` : ""}` : ""}`;
 }

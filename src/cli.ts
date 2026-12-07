@@ -14,7 +14,7 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, writeConfigKey, DEFAULTS, type Config, type Paths } from "./config.js";
 import { applyMode, bandOf, decide, searchHint, withOverride, worthGating, THRESHOLDS, type Band } from "./gate/decide.js";
@@ -64,11 +64,11 @@ import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, 
 import { applyDistilled, installedFor, keepSuggestion, rejectSuggestion, replaceOlder, retireElsewhere, retireInstalled, retireOneOff, suggestions } from "./memory/distill.js";
 import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation, retireUnused, verification } from "./memory/quality.js";
 import { lessonQuestion, parseLessons } from "./memory/lessons.js";
-import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "./memory/review.js";
+import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, proposeSessionLesson, rejectLesson, replaceLesson } from "./memory/review.js";
 import { installMemorySkill, memorySkillPath, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
-import { containedPath } from "./util/project-file.js";
+import { containedPath, inside, projectTextFile } from "./util/project-file.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
@@ -81,6 +81,7 @@ import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
 import { sendTask, type SendRequest } from "./context/send.js";
+import { carryRepoProfile, clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, updateRepoProfileFromFacts } from "./context/profile.js";
 import { startUiServer } from "./ui/server.js";
 import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
@@ -152,6 +153,7 @@ function main(): void {
   // Only hook invocations read JSON payloads from stdin; CLI commands must not block on open non-TTY pipes.
   const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
   if (command === "route") return cmdRoute(process.argv.slice(3));
+  if (command === "profile") return cmdProfile(process.argv.slice(3));
   if (command === "handoff" && process.argv[3] === "to") {
     return cmdHandoffTo(resolvePaths(process.cwd(), { readOnly: true }), process.argv.slice(4));
   }
@@ -898,6 +900,10 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           }
         }
         if (!left) left = leftOff(cards.map((c) => withoutStaleClaims(c, claims)), { ...ws, prompt });
+        if ((left || cfg.mode !== "observe") && (cfg.memoryLeftOff !== false || cfg.memoryNotes === true) &&
+            (left || asksToContinue(prompt) || pathsIn(prompt).length || /\b(?:implement|fix|build|test|refactor|debug|audit|review|lint|typecheck)\b/i.test(prompt))) {
+          left = carryRepoProfile(paths.projectDir, paths.snoutDir, left, cfg, Math.min(budget, 449), !!left || cfg.memoryNotes !== true);
+        }
       } catch (err) {
         recordError("leftOff", err);
       }
@@ -1432,13 +1438,34 @@ function readHookFacts(transcript: string, paths: Paths, session?: string, cwd?:
 }
 
 
+/** Automatic lesson reads and writes stay within the selected local record stores. */
+function sessionLessonStores(paths: Paths, cfg: Config) {
+  const configRoot = resolve(configDir());
+  const stores = storesFor(paths.projectDir, paths.snoutDir, configRoot);
+  return { ...stores, fileGuard(file: string, write: boolean): string | null {
+    try {
+      const root = inside(paths.snoutDir, file) ? paths.snoutDir : configRoot;
+      const target = containedPath(root, file);
+      if (!existsSync(target)) return write ? target : null;
+      if (statSync(target).isDirectory()) return target;
+      return projectTextFile(realpathSync(root), relative(root, target), 128 * 1024, cfg, true)?.abs ?? null;
+    } catch { return null; }
+  } };
+}
+
 /** This session's memory card, refreshed from its transcript at each Stop. */
 function captureCard(input: HookInput, paths: Paths, cfg: Config, session: string): void {
   if (cfg.memory === false || !input.transcript_path || replayDir) return;
   try {
+    containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.snoutDir);
     // With the files it changed through the shell, which its tool calls don't name (withShellEdits).
     const facts = readHookFacts(input.transcript_path, paths, session, input.cwd);
     if (!facts) return;
+    try {
+      if (facts.test || facts.verifiedCommands?.length || facts.changed.length || facts.rules.length) {
+        updateRepoProfileFromFacts(paths.projectDir, paths.snoutDir, { ...facts, sourceSession: session }, cfg);
+      }
+    } catch (err) { recordError("repoProfile", err); }
     const card = captureSession(paths.snoutDir, paths.projectDir, session, agentName(), facts);
     checkpointHandoff(paths, cfg, session, input, facts, card?.branch);
     // The card's lasting facts become private observations (memory/distill.ts), for both agents.
@@ -1450,7 +1477,9 @@ function captureCard(input: HookInput, paths: Paths, cfg: Config, session: strin
       }
       // Lessons this session proposed, checked against its record (memory/review.ts). A check never approves one.
       try {
-        checkProposals(storesFor(paths.projectDir, paths.snoutDir, configDir()), card, facts.said ?? []);
+        const stores = sessionLessonStores(paths, cfg);
+        proposeSessionLesson(stores, userPrincipal(paths.projectDir), facts, session, agentName(), instructionText(paths.projectDir));
+        checkProposals(stores, card, facts.said ?? []);
       } catch (err) {
         recordError("lessonCheck", err);
       }
@@ -2231,27 +2260,58 @@ function cmdRoute(args: string[]): void {
   }
 }
 
+/** Bypasses mutating config loading, even in a completely fresh project. */
+function cmdProfile(args: string[]): void {
+  const json = args.includes("--json");
+  try {
+    const [action = "show", ...rest] = args.filter((arg) => arg !== "--json");
+    if (!["show", "refresh", "pin", "clear"].includes(action) || (action === "pin" ? rest.length !== 1 || !rest[0]?.trim() || rest[0].startsWith("--") : rest.length > 0)) {
+      throw new Error('Usage: snout profile [show|refresh|pin "<note>"|clear] [--json]');
+    }
+    const paths = resolvePaths(process.cwd(), { readOnly: true });
+    containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.config);
+    const cfg = loadConfig(paths, { readOnly: true });
+    if (action === "clear") {
+      clearRepoProfile(paths.projectDir, paths.snoutDir);
+      return say(json ? JSON.stringify({ cleared: true }) : "Repo profile cleared.");
+    }
+    const profile = action === "show" ? loadRepoProfile(paths.projectDir, paths.snoutDir, cfg) ?? detectRepoProfile(paths.projectDir, cfg)
+      : updateRepoProfileFromFacts(paths.projectDir, paths.snoutDir, action === "pin" ? { pins: rest } : {}, cfg);
+    say(json ? JSON.stringify(profile, null, 2) : renderRepoProfile(profile, paths.projectDir, cfg) || "No repo profile facts yet.");
+  } catch (err) {
+    process.exitCode = 1;
+    const error = safeText(scrub((err as Error).message), 240);
+    say(json ? JSON.stringify({ error }) : `snout profile: ${error}`);
+  }
+}
+
 async function cmdSend(args: string[]): Promise<void> {
-  const [target = "", task = "", ...flags] = args;
+  const [target = "", ...flags] = args;
   const json = flags.includes("--json");
   try {
-    if (!target || !task) throw new Error('Usage: snout send <claude|codex|agy|gemini|auto> "<task>" [--dry-run] [--json]');
-    const request: SendRequest = { target, task, json };
+    const request: SendRequest = { target, task: "", json };
     const seen = new Set<string>();
     for (let i = 0; i < flags.length; i++) {
       const flag = flags[i]!;
+      if (!flag.startsWith("--")) {
+        if (request.task) throw new Error("Provide one quoted task.");
+        request.task = flag;
+        continue;
+      }
       if (seen.has(flag)) throw new Error("Send options may only be supplied once.");
       seen.add(flag);
       if (flag === "--json") continue;
       if (flag === "--dry-run") { request.dryRun = true; continue; }
+      if (flag === "--write") { request.write = true; continue; }
       if (flag === "--no-handoff") { request.noHandoff = true; continue; }
-      if (flag !== "--from" && flag !== "--model" && flag !== "--id") throw new Error("Unknown send option. See snout help.");
+      if (flag !== "--from" && flag !== "--model" && flag !== "--id") throw new Error(request.task ? "Unknown send option. See snout help." : "A standalone task cannot start with a dash. Describe the task before its flags.");
       const value = flags[++i];
       if (!value) throw new Error(`Expected a value after ${flag}.`);
       if (flag === "--from") request.from = value;
       else if (flag === "--model") request.model = value;
       else request.id = value;
     }
+    if (!target || !request.task) throw new Error('Usage: snout send <claude|codex|agy|gemini|auto> "<task>" [--write (codex)] [--dry-run] [--json]');
     const result = await sendTask(process.cwd(), request);
     process.exitCode = result.exitCode ?? 0;
     if (json) say(JSON.stringify(result, null, 2));
@@ -3978,8 +4038,9 @@ Setup and relay
   snout init <agent> [--mcp] [--remove]
   snout mcp [dir] [--tools <names>]  start the local MCP server
   snout send <claude|codex|agy|gemini|auto> "<task>"
-    [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--dry-run] [--json]
+    [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--write (codex)] [--dry-run] [--json]
   snout handoff to <agent> [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
+  snout profile [show|refresh|pin "<note>"|clear] [--json]
 
 Diagnostics and controls
   snout replay [files]              offline savings estimate [--last N] [--compact-at 300k] [--json]
@@ -4315,5 +4376,5 @@ try {
 // The MCP server keeps running until its client closes stdin; everything else is one-shot.
 if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) {
   const command = process.argv[2];
-  process.exit(command === "init" || command === "route" || (command === "handoff" && process.argv[3] === "to") ? process.exitCode ?? 0 : 0);
+  process.exit(command === "init" || command === "route" || command === "profile" || (command === "handoff" && process.argv[3] === "to") ? process.exitCode ?? 0 : 0);
 }

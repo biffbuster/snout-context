@@ -21,6 +21,7 @@ import { scrub } from "../memory/history.js";
 import { estimateTokens, ratioFor } from "../ledger/tokens.js";
 import { recordedSession } from "../ledger/store.js";
 import { cardsDir, readCard, workingState } from "../memory/memory.js";
+import { carryRepoProfile } from "./profile.js";
 
 export interface HandoffFileRef {
   path: string;
@@ -448,11 +449,11 @@ export function handoffView(loaded: LoadedHandoff, projectDir: string, cfg?: Con
 }
 
 /** Stable stored text first, live drift last. */
-export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, projectDir: string, cfg?: Config) {
+export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, projectDir: string, cfg?: Config, snoutDir = join(projectDir, ".snout")) {
   const view = handoffView(loaded, projectDir, cfg, true);
   const prefix = `Resume in ${target}. Use the following project checkpoint as evidence.\n\n`;
   const budget = Math.floor(450 * ratioFor("resume.md"));
-  const prompt = prefix + renderHandoff(view.packet, view.drift, budget - Buffer.byteLength(prefix), { dirty: new Set(), utf8: true });
+  const prompt = carryRepoProfile(projectDir, snoutDir, prefix + renderHandoff(view.packet, view.drift, budget - Buffer.byteLength(prefix), { dirty: new Set(), utf8: true }), cfg);
   return { target, ...view, prompt, tokensEst: estimateTokens(Buffer.byteLength(prompt), "resume.md") };
 }
 
@@ -468,7 +469,7 @@ export function prepareHandoff(paths: Paths, cfg: Config, request: { target: Pro
   });
   if (loaded) {
     if (from && projectHarness(loaded.packet.sourceHarness) !== from) throw new Error("This checkpoint was written by another harness.");
-    return targetHandoff(target, loaded, projectDir, cfg);
+    return targetHandoff(target, loaded, projectDir, cfg, snoutDir);
   }
   if (id && !objective) throw new Error("Checkpoint no longer exists.");
   const ws = workingState(projectDir);
@@ -495,7 +496,7 @@ export function prepareHandoff(paths: Paths, cfg: Config, request: { target: Pro
     ...(typeof card?.test?.command === "string" && typeof card.test.result === "string" ?
       { testStatus: { ...card.test, passed: PASSED(card.test.result) } } : {}),
   }, { cfg });
-  return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg);
+  return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg, snoutDir);
 }
 
 export function copyHandoff(prompt: string): boolean {

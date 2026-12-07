@@ -34,6 +34,7 @@ export { mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 export { auditContext, classifyContextPath, claudeImports, staleRefs, normalize, shingles, overlap, authorOf, readClaudeTranscript, renderAudit, renderMap, toJson, totals, archiveFiles, restoreArchive, listArchives, OVERSIZED_TOKENS } from "./audit/context.js";
 export { routeTask, routeInProject, renderRoute, type RouteProvider, type RouteInput, type TaskRoute, type ModelProfiles } from "./context/route.js";
 export { sendTask, buildSendInvocation, resolveSendBin, type SendInvocation, type SendOptions, type SendRequest, type SendTarget } from "./context/send.js";
+export { loadRepoProfile, saveRepoProfile, clearRepoProfile, detectRepoProfile, updateRepoProfileFromFacts, renderRepoProfile, type RepoProfile, type RepoProfileFacts, type VerifiedCommand, type CommandKind } from "./context/profile.js";
 export { desktopConfigFile } from "./agents/mcp-init.js";
 export { startUiServer, type UiOptions } from "./ui/server.js";
 export { auditCi, renderCi, cronPerMonth } from "./audit/ci.js";
@@ -60,7 +61,7 @@ export { acceptObservation, proposeObservation, OBS_KIND, addObservation, admit,
 export { beforeAsOf, catchUpSession, claimImport, githubNudge, gitCommits, HIST_KIND, histText, historyDir, importHistory, MAX_RECORDS, readHistory, readImportState, REDACTED, REFRESH_MS, scrub, SINCE_DAYS, type HistRecord, type ImportResult } from "./memory/history.js";
 export { claudeWindow, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 export { exactIn, memoryFetch, memoryHint, memoryIndex, recentIndex, RECENT_MAX, RECENT_TOKENS, HINT_HISTORY_MIN, memoryPropose, memorySave, memorySearch, prepareHistorySearch, rankSearch, visibleHistory, cardsFor, LESSON_INDEX, MAX_LESSONS, type Judged, type MemoryContext } from "./memory/tools.js";
-export { approved, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons, proposals, proposeLesson, rejectLesson, replaceLesson, saidByUser, BASES, LESSON_CHARS, type LessonProposal } from "./memory/review.js";
+export { approved, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons, proposals, proposeLesson, proposeSessionLesson, rejectLesson, replaceLesson, saidByUser, BASES, LESSON_CHARS, type LessonProposal } from "./memory/review.js";
 export { coveredBy, instructionText, INSTRUCTION_FILES, lastUses, likeness, nearDuplicate, PROPOSAL_DAYS, restoreObservation, retireUnused, UNUSED, UNUSED_DAYS, verification } from "./memory/quality.js";
 export { codexSkillFile, installMemorySkill, MEMORY_SKILL, MEMORY_SKILL_NAME, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 export { COVER_ALONE, COVER_WITH_MEANING, historyTerms, MEANING_ALONE as HISTORY_MEANING_ALONE, MEANING_WITH_WORDS, rankHistory, vectorText, WORDS_ALONE, type HistoryScore } from "./memory/history-search.js";
