@@ -1,11 +1,11 @@
 {
  "label": "run",
- "ranAt": "2026-12-06T15:17:20.565Z",
- "measuredAt": "2026-12-06T15:17:20.565Z",
+ "ranAt": "2026-12-06T16:04:42.346Z",
+ "measuredAt": "2026-12-06T16:04:42.347Z",
  "snoutVersion": "0.6.0",
- "commit": "327b5e8",
+ "commit": "459ec5b",
  "dirty": false,
- "bundleSha256": "5551e92cd3d3b718811a1360dc5fa7a3df603dd264dfb5af754cbccfb6eae006",
+ "bundleSha256": "0320eb32e2608ce2458cfde8878c06934dbaea1eaf165134d86fe096ada89654",
  "node": "v24.12.0",
  "agents": {
   "claude": {
@@ -83,7 +83,7 @@
   "codex": "0.6.0",
   "codexMcp": "usesnout@0.6.0"
  },
- "installedBundleSha256": "5551e92cd3d3b718811a1360dc5fa7a3df603dd264dfb5af754cbccfb6eae006",
+ "installedBundleSha256": "0320eb32e2608ce2458cfde8878c06934dbaea1eaf165134d86fe096ada89654",
  "install": {
   "homeWrittenAtInstall": [],
   "codexFiles": [
@@ -94,8 +94,8 @@
  },
  "index": {
   "inConfig": [
-   "3aacb811f46562fbc00e9222.sqlite",
-   "7fce3e717312c94a1676b000.sqlite"
+   "a1372cc69f2a200ba9c2bb5b.sqlite",
+   "a2ad4e7a068db67dfe584498.sqlite"
   ],
   "inProject": []
  },
