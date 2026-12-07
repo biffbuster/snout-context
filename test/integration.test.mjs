@@ -67,7 +67,7 @@ test("enforce mode denies a lockfile with a reason that names the override", () 
   assert.equal(out.hookSpecificOutput.hookEventName, "PreToolUse");
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /lockfile/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /snout:allow/);
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /snout allow/);
   assert.ok(out.systemMessage, "the user needs to see that something was blocked");
 });
 
@@ -247,7 +247,7 @@ test("/snout:mode persists only what differs from the defaults", () => {
   assert.equal(cfg.mode, "advise");
 });
 
-test("/snout:allow silences a file permanently", () => {
+test("snout allow silences a file permanently", () => {
   const root = project();
   const allowed = spawnSync(process.execPath, [CLI, "allow", "package-lock.json"], { cwd: root, encoding: "utf8" });
   assert.equal(allowed.status, 0, allowed.stderr);
@@ -256,7 +256,7 @@ test("/snout:allow silences a file permanently", () => {
   assert.equal(out, null, "an allow-listed file must stop being flagged");
 });
 
-test("/snout:allow warns about a recursive glob and keeps credential checks", () => {
+test("snout allow warns about a recursive glob and keeps credential checks", () => {
   const root = project();
   const allow = () => spawnSync(process.execPath, [CLI, "allow", "**/*"], { cwd: root, encoding: "utf8" });
   const added = allow();

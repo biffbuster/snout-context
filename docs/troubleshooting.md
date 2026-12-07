@@ -2,7 +2,7 @@
 
 ## `/snout:report` says no decisions after I have read files
 
-Run `/snout:doctor` and read the `HOOKS SEEN` block. It answers the question that "0
+Run `snout doctor` and read the `HOOKS SEEN` block. It answers the question that "0
 decisions" cannot: did a hook run at all?
 
 | `HOOKS SEEN` says | What it means |
@@ -20,7 +20,7 @@ If `HOOKS SEEN` is `none`, the hooks are not firing:
 
 1. `/plugin` — is Snout listed and enabled?
 2. Restart Claude Code or run `/reload-plugins`. Plugin hooks load at session start.
-3. `/snout:doctor` — it prints the project directory it resolved. If that is not your
+3. `snout doctor` — it prints the project directory it resolved. If that is not your
    project, the hook payload is not reaching us.
 4. `node --version` — must be 20 or newer. The hook is `node "…/dist/snout.mjs"`, so `node`
    has to be on the PATH of the shell Claude Code spawns. A Node managed by `nvm` or
@@ -34,7 +34,7 @@ shows what it *would* have saved. `/snout:mode advise` when you want it to act.
 
 ## It blocked a file I needed
 
-`/snout:allow <path>` exempts a needed file from low-value read checks. Credential and
+`snout allow <path>` exempts a needed file from low-value read checks. Credential and
 crafted-path checks still apply. Report an incorrect classification so we can review the rule.
 
 `/snout:mode observe` turns off all blocking immediately. `export SNOUT_DISABLE=1` is the
@@ -42,13 +42,13 @@ harder kill switch.
 
 ## `/snout:mode enforce` says it worked but nothing is blocked
 
-Run `/snout:doctor`. If it says `blocking hook: not installed`, the `PreToolUse` entry never
+Run `snout doctor`. If it says `blocking hook: not installed`, the `PreToolUse` entry never
 made it into `.claude/settings.json`. Run `/snout:mode enforce` again — installing that hook
 is part of the command, not part of the plugin.
 
 ## A read feels slower
 
-Run `/snout:doctor` and check the gate and fast-hook server status. In the default setup,
+Run `snout doctor` and check the gate and fast-hook server status. In the default setup,
 gated Claude Code calls go to a local Snout server on `127.0.0.1`. The server starts with
 the session and stops after it has been idle; if it is down, Claude Code continues without
 gating. If you also installed the CLI, `snout fast off` uses command hooks instead,

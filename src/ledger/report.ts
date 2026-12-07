@@ -342,7 +342,7 @@ export function renderReport(
   } else {
     out.push(`    ${h.overridden.length} of ${h.gated} ask/deny decision(s) overridden  (${pctOf(h.overridden.length, h.gated)})`);
     if (h.overridden.length > 0) {
-      out.push("    Each override is our error. `/snout:allow <path>` stops it recurring:");
+      out.push("    Each override is our error. `snout allow <path>` stops it recurring:");
       for (const r of h.overridden.slice(-5)) out.push(`      ${r.path}  (${r.rule})`);
     }
   }

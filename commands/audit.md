@@ -1,6 +1,6 @@
 ---
-description: Audit this project's agent context — instruction files, skills, commands, agents and AI-written docs: cost per session, last use, authorship, and what is dead weight
-argument-hint: "[--days 30] [--map] [--json] [--all] [--archive <paths>] [--restore [id]]"
+description: Audit loaded context.
+argument-hint: "[--map] [--json]"
 ---
 
 !`node "${CLAUDE_PLUGIN_ROOT}/dist/snout.mjs" audit context $ARGUMENTS`

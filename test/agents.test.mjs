@@ -157,7 +157,7 @@ test("codex: native PowerShell whole-file reads are gated, bounded reads are not
   assert.match(whole.hookSpecificOutput.permissionDecisionReason, /Select-String -LiteralPath/);
   assert.match(whole.hookSpecificOutput.permissionDecisionReason, /ask the user to add/);
   assert.doesNotMatch(whole.hookSpecificOutput.permissionDecisionReason, /run snout allow/);
-  assert.doesNotMatch(whole.hookSpecificOutput.permissionDecisionReason, /\/snout:allow|grep/);
+  assert.doesNotMatch(whole.hookSpecificOutput.permissionDecisionReason, /snout allow|grep/);
   for (const command of ["Get-Content -TotalCount 10 package-lock.json", "Get-Content package-lock.json | Select-String left-pad", "Get-Content package-lock.json > copy.txt"]) {
     assert.equal(run(["hook", "codex", "PreToolUse"], payload(command)), "", command);
   }

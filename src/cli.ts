@@ -554,7 +554,7 @@ function dispatch(command: string, input: HookInput): void {
     case "fast": return cmdFast(paths, cfg, process.argv[3]);
     case "version": case "--version": case "-v": return say(`snout ${VERSION}`);
     case "status": return cmdStatus(paths, cfg);
-    case "help": case "--help": case "-h": return say(HELP);
+    case "help": case "--help": case "-h": return say(process.argv.slice(3).includes("--all") ? HELP_ALL : HELP);
     default: return say(`snout: unknown command "${safeText(command, 30)}".\n\n${HELP}`);
   }
 }
@@ -750,6 +750,10 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
     return { ...out, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: merged } };
   };
   const s = summarizeLedger(readDecisions(paths.ledger, 5000));
+  if (cfg.mode === "enforce" && !s.reads && !context && cfg.output !== "concise") {
+    // Native SessionStart callers can parse a JSON reply even when there is nothing to show.
+    return emit(nudge ? { systemMessage: nudge } : {}, !client);
+  }
   const report = firstRunReport(paths, cfg, s);
   if (report) return emit(withBrief(withOutputStyle(cfg, { systemMessage: nudge ? `${report}\n${nudge}` : report })));
   const kept = s.today.heldBack ? ` · ~${fmtTokens(s.today.heldBack)} tokens kept out today` : "";
@@ -3469,7 +3473,7 @@ function cmdCompact(paths: Paths, cfg: Config, args: string[]): void {
 
 function cmdAllow(paths: Paths, cfg: Config, target?: string): void {
   if (!target) {
-    say("Usage: /snout:allow <path-or-glob>");
+    say("Usage: snout allow <path-or-glob>");
     return;
   }
   const alreadyAllowed = cfg.alwaysAllow.includes(target);
@@ -3631,7 +3635,7 @@ function cmdExplain(paths: Paths, cfg: Config, args: string[]): void {
   const json = args.includes("--json");
   const target = args.find((a) => !a.startsWith("--"));
   if (!target) {
-    say("Usage: /snout:explain <path> [--json]");
+    say("Usage: snout explain <path> [--json]");
     return;
   }
   const absPath = isAbsolute(target) ? target : join(paths.projectDir, target);
@@ -3675,7 +3679,7 @@ function cmdExplain(paths: Paths, cfg: Config, args: string[]): void {
     lines.push(`    ${x.label.padEnd(13)} ${x.score.toFixed(2)}  ${bar(x.score, 20)}  ${note}`.trimEnd());
   }
   if (d.value <= 1) {
-    lines.push("", `  Disagree? /snout:allow ${rel}`);
+    lines.push("", `  Disagree? snout allow ${rel}`);
   }
   say(lines.join("\n"));
 }
@@ -3950,32 +3954,55 @@ function cmdDoctor(paths: Paths, cfg: Config): void {
 
 // ---------------------------------------------------------------- plumbing
 
-const HELP = `snout ${VERSION} · the context gate for coding agents
+const HELP = `snout ${VERSION} · context for coding agents
 
-  snout                      status: mode, what's been kept out, what it saved
-  snout init [agent|--all]   detect or set up project harnesses [--dry-run] [--json]
-  snout init desktop        opt in to Claude Desktop MCP [--desktop-config <file>] [--remove]
-  snout scan                 how much of this repo is low-value context
-  snout report               what was read, kept out and saved, with spend (--all for every session)
-  snout replay [files]       what Snout would have saved on past sessions, offline (--last N, --compact-at 300k, --json)
-  snout mode observe|enforce trim nothing, or trim low-value reads (memory works in both)
-  snout compact on|off       compact long sessions at 300k tokens (or e.g. 250k); facts come back after each
-  snout explain <file>       why a file was trimmed        snout allow <file>   never trim it
-  snout memory               what earlier sessions left     snout recall "<q>"   what a prompt would get
-  snout symbols "<q>"        exact SQLite symbol & block search
-  snout docs "<q>"           cited document section search
-  snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
-  snout handoff to <agent>   resume prompt [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
-  snout route "<task>"       local task and model profile recommendation [--from <agent>] [--json]
-  snout send <claude|codex|agy|gemini|auto> "<task>"  run a local CLI with the latest handoff
-                             [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--dry-run] [--json]
-  snout audit context        context health and estimated savings [--json]
-  snout ui                   local workspace dashboard [--port <n>] [--no-open] [--json]
-  snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
-  snout import               read this project's history: git, PRs and CI runs (gh), past sessions
-  snout import github on     also read GitHub in the daily background import (off by default)
+  snout                             status and context savings
+  snout init [agent|--all|desktop]    set up project harnesses [--dry-run] [--json] [--remove]
+  snout ui                          local dashboard [--port <n>] [--no-open] [--json]
+  snout send <agent|auto> "<task>"    run a CLI with the latest handoff [--dry-run] [--json]
+  snout handoff to <agent>           prepare a resume prompt [--print] [--copy]
+  snout handoff [load|list|export]   manage drift-checked checkpoints
+  snout route "<task>"               recommend a model profile [--from <agent>] [--json]
+  snout memory · snout recall "<q>"   inspect or look up earlier work
+  snout mode observe|advise|enforce  set context gating
+  snout compact on|off              set automatic compaction
+  snout audit context               check loaded context [--map] [--json]
+  snout spend · snout report         usage and context savings
 
-  Docs and advanced commands: https://github.com/biffbuster/snout-context#cli`;
+  snout help --all                   full command reference`;
+
+const HELP_ALL = `${HELP}
+
+Setup and relay
+  snout init desktop [--desktop-config <file>] [--remove]
+  snout init <agent> [--mcp] [--remove]
+  snout mcp [dir] [--tools <names>]  start the local MCP server
+  snout send <claude|codex|agy|gemini|auto> "<task>"
+    [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--dry-run] [--json]
+  snout handoff to <agent> [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
+
+Diagnostics and controls
+  snout replay [files]              offline savings estimate [--last N] [--compact-at 300k] [--json]
+  snout scan                        inventory low-value context [--deny 0.95] [--ask 0.6] [--json]
+  snout explain <file> [--json]      show the file decision
+  snout allow <path-or-glob>        exempt an ordinary file from gating
+  snout doctor                      check hook setup and activity
+  snout economics <file.jsonl>      compare cost and tokens per solved task
+  snout symbols "<q>"                find cited code
+  snout docs "<q>"                   find cited documents
+  snout map "<q>"                    find related project files [on|off]
+  snout import [github on|off]       import local history or opt in to GitHub imports
+  snout coach [off|tip|jev]           configure prompt coaching
+  snout output concise|normal       set response style
+  snout apply [N] [--yes|--undo]      review or apply suggestions
+  snout fast on|off                  switch between server and command hooks
+  snout statusline                  print the status-line counter
+  snout reset                       clear local logs and session state
+  snout audit [--measure] [--days N] audit MCP overhead
+  snout audit ci                    audit CI context
+  snout version                     print the installed version
+
+  More options: https://github.com/biffbuster/snout-context#cli`;
 
 /**
  * Reads the hook payload from stdin.
@@ -4131,12 +4158,12 @@ function cmdReplay(paths: Paths, args: string[]): void {
   say(renderReplay(rows) + (lines.length ? `\n\n${lines.join("\n")}\n  From the sessions' own token counts, flat prices; calibrated on two runs measured both ways, where live savings were larger.` : ""));
 }
 
-function emit(payload: Record<string, unknown>): void {
+function emit(payload: Record<string, unknown>, allowEmpty = false): void {
   if (pluginNotice) {
     if (!payload.systemMessage) payload = { ...payload, systemMessage: pluginNotice };
     pluginNotice = null;
   }
-  if (Object.keys(payload).length === 0) return; // silence is a valid hook response
+  if (!allowEmpty && Object.keys(payload).length === 0) return; // silence is a valid hook response
   if (capturing) {
     captured = payload;
     return;
@@ -4267,7 +4294,7 @@ function gateMatcher(paths: Paths): string | null {
 
 /**
  * Sets one key in one layer's file, leaving every other key as written. Previously the
- * whole merged config was persisted, so running `/snout:allow` with `SNOUT_MODE=enforce` set
+ * whole merged config was persisted, so running `snout allow` with `SNOUT_MODE=enforce` set
  * silently made enforce permanent, and user-level defaults would have been copied into
  * every project. `undefined` removes the key, handing it back to the layer below.
  */

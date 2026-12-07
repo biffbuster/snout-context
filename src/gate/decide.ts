@@ -50,7 +50,7 @@ export function decide(input: DecideInput): Decision {
  */
 export function withOverride(reason: string, relPath: string): string {
   const p = safePath(relPath);
-  return `${reason} (/snout:explain ${p} · /snout:allow ${p})`;
+  return `${reason} (snout explain ${p} · snout allow ${p})`;
 }
 
 /**

@@ -199,7 +199,7 @@ you believe you have turned something on. An earlier version shipped six of them
 `~/.snout/config.json` (or `$SNOUT_HOME/config.json`) holds defaults every project inherits —
 the same keys as the project file. Resolution, last wins, key by key: built-in defaults →
 user file → project `.snout/config.json` → environment. A list key set in the project
-replaces the user's list for that key rather than merging with it. `/snout:doctor` shows
+replaces the user's list for that key rather than merging with it. `snout doctor` shows
 which files exist and where the current mode comes from.
 
 Commands write one key in one file and leave everything else as written: an environment
@@ -240,7 +240,7 @@ They are evaluated in this order, and the order is the policy:
    mode, there was no way to switch it off. A substring cannot tell a key from an essay
    about keys.
 2. **`alwaysAllow`** — skips low-value rules, including the size cap. Credential and
-   crafted-path checks still apply. `/snout:allow <path>` appends an entry and warns about
+   crafted-path checks still apply. `snout allow <path>` appends an entry and warns about
    recursive globs.
 3. **`alwaysDeny`** — for things the built-in rules do not already cover. Adding something
    the rules handle is how two policies end up disagreeing, since the list runs first and
