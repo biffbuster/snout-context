@@ -10,7 +10,8 @@ import { workingState } from "../memory/memory.js";
 import { containedPath, inside } from "../util/project-file.js";
 import { safeText } from "../util/safe.js";
 import { checkpointHead, handoffsDir, isHandoffId, listHandoffs, loadLatestHandoff, targetHandoff, writeHandoff } from "./handoff.js";
-import { routeInProject } from "./route.js";
+import { routeInProject, type TaskRoute } from "./route.js";
+import { MODEL_TIERS, recordRouteOutcome } from "./route-ledger.js";
 
 const TARGETS = ["claude", "codex", "antigravity", "gemini"] as const;
 export type SendTarget = (typeof TARGETS)[number];
@@ -164,6 +165,7 @@ export async function sendTask(projectDir: string, request: SendRequest, options
     containedPath(storeRoot, paths.snoutDir);
     containedPath(paths.snoutDir, paths.config);
     containedPath(paths.snoutDir, handoffsDir(paths.snoutDir));
+    containedPath(paths.snoutDir, join(paths.snoutDir, "route-outcomes.jsonl"));
   };
   checkStore();
   const cfg = options.config ?? loadConfig(paths, { readOnly: true });
@@ -171,6 +173,7 @@ export async function sendTask(projectDir: string, request: SendRequest, options
   const routed = request.target === "auto";
   let target = sendTarget(request.target);
   let model = request.model;
+  let route: TaskRoute;
   if (routed) {
     const available = new Map<SendTarget, SendInvocation>();
     for (const agent of TARGETS) {
@@ -178,7 +181,7 @@ export async function sendTask(projectDir: string, request: SendRequest, options
       if (bin) available.set(agent, bin);
     }
     if (!available.size) throw new Error("No usable CLI on PATH. Install or add claude, codex, agy (or antigravity), or gemini.");
-    const route = routeInProject(paths.projectDir, task, from, cfg.routeProfiles, [...available.keys()]);
+    route = routeInProject(paths.projectDir, task, from, cfg.routeProfiles, [...available.keys()], paths.snoutDir);
     target = sendTarget(route.profile.harness);
     if (!target) throw new Error("Could not select a runnable CLI.");
     const configured = cfg.routeProfiles?.[target]?.[route.tier];
@@ -188,7 +191,12 @@ export async function sendTask(projectDir: string, request: SendRequest, options
     resolveBin = () => bin;
   }
   if (!target) throw new Error("Choose claude, codex, agy (or antigravity), gemini, or auto.");
+  route ??= routeInProject(paths.projectDir, task, from, cfg.routeProfiles, [target], paths.snoutDir);
   if (target === "antigravity") model = undefined; // The prompt adapter does not require a model flag.
+  // An explicit configured model can retry a cheaper tier and supply recovery evidence.
+  const modelTier = model && MODEL_TIERS.find((tier) => cfg.routeProfiles?.[target]?.[tier]?.trim() === model);
+  if (modelTier && modelTier !== route.tier) route = { ...route, tier: modelTier, calibrated: false, calibrationReason: undefined,
+    estimatedTierCost: modelTier === "fast" ? "low" : modelTier === "deep" ? "high" : "medium", savingsNote: undefined };
 
   const head = request.dryRun && !request.noHandoff ? checkpointHead(paths.projectDir, true) : undefined;
   const loaded = request.noHandoff ? null : loadLatestHandoff(paths.projectDir, paths.snoutDir, { id, cfg, head });
@@ -198,6 +206,8 @@ export async function sendTask(projectDir: string, request: SendRequest, options
   const invocation = buildSendInvocation(target, prompt, model, resolveBin, request.write);
   const plan = {
     target, routed, model: model ? scrub(model) : null,
+    shape: route.shape, tier: route.tier, calibrated: route.calibrated,
+    calibrationReason: route.calibrationReason, estimatedTierCost: route.estimatedTierCost, savingsNote: route.savingsNote,
     command: { file: scrub(invocation.file), args: invocation.args.map(scrub) },
     usedHandoffId: handoff?.packet.id ?? null,
     driftedFiles: handoff?.drift.driftedFiles ?? [],
@@ -209,7 +219,16 @@ export async function sendTask(projectDir: string, request: SendRequest, options
   const latestFromTarget = () => listHandoffs(paths.snoutDir, { cfg }).find((packet) => projectHarness(packet.sourceHarness) === target);
   const previous = latestFromTarget();
   const startedAt = Date.now();
+  const started = performance.now();
   const result = await (options.runner ?? runChild)(invocation, paths.projectDir, !!request.json);
+  const durationMs = Math.round(performance.now() - started);
+  let routeOutcomeError: string | undefined;
+  try {
+    checkStore();
+    recordRouteOutcome(paths.projectDir, paths.snoutDir, { v: 1, ts: new Date().toISOString(), shape: route.shape,
+      tier: route.tier, harness: target, model, exitCode: result.exitCode, passed: result.exitCode === 0,
+      durationMs, promptTokensEst: plan.promptTokensEst });
+  } catch (err) { routeOutcomeError = safeText(scrub((err as Error).message), 240); }
   let postHandoffId: string | null = null;
   let postHandoffError: string | undefined;
   if (result.exitCode === 0) {
@@ -229,5 +248,5 @@ export async function sendTask(projectDir: string, request: SendRequest, options
       postHandoffError = safeText(scrub((err as Error).message), 240);
     }
   }
-  return { ...plan, ...result, dryRun: false as const, postHandoffId, ...(postHandoffError ? { postHandoffError } : {}) };
+  return { ...plan, ...result, dryRun: false as const, postHandoffId, ...(postHandoffError ? { postHandoffError } : {}), ...(routeOutcomeError ? { routeOutcomeError } : {}) };
 }

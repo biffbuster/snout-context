@@ -8,6 +8,7 @@ import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
 import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, prepareHandoff, targetHandoff } from "../context/handoff.js";
 import { routeInProject } from "../context/route.js";
+import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
 import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
 import { SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
 import { changeMode, starterPath } from "../gate/install.js";
@@ -229,18 +230,18 @@ function projectApi(root: string, opts: UiOptions) {
       const result = await sendTask(root, { target, task, from, model, id, noHandoff: body.noHandoff === true,
         write: body.write === true, dryRun: body.dryRun === true, json: true },
       { runner: opts.sendRunner, resolveBin: opts.resolveSendBin, projectOnly: true, config: safe });
-      const route = routeInProject(root, task, from, cfg.routeProfiles, [result.target]);
       const bounded = (value: string | undefined, max: number) => new TextDecoder().decode(Buffer.from(display(value ?? "")).subarray(0, max), { stream: true });
       const stdout = bounded("stdout" in result ? result.stdout : undefined, 16_384);
       const stderr = bounded("stderr" in result ? result.stderr : undefined, 16_384 - Buffer.byteLength(stdout));
-      return { ...result, tier: route.tier, estimatedTierCost: route.estimatedTierCost,
-        savingsNote: route.savingsNote ?? "Tier costs are estimates; your CLI account determines actual pricing.",
+      return { ...result,
+        savingsNote: result.savingsNote ?? "Tier costs are estimates; your CLI account determines actual pricing.",
         ...(result.dryRun ? {} : { stdout, stderr, outputTruncated: ("outputTruncated" in result && result.outputTruncated) ||
           Buffer.byteLength(display(("stdout" in result ? result.stdout : "") ?? "")) + Buffer.byteLength(display(("stderr" in result ? result.stderr : "") ?? "")) > 16_384 }) };
     },
     "GET /api/profiles": (_, _url, cfg) => {
       checkRecords(".snout");
-      return { routeProfiles: modelProfiles(cfg.routeProfiles ?? {}, false), harnesses: detectHarnesses(root), suggested: PRESETS };
+      return { routeProfiles: modelProfiles(cfg.routeProfiles ?? {}, false), harnesses: detectHarnesses(root), suggested: PRESETS,
+        routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)) };
     },
     "POST /api/profiles": (body, _url, _cfg, safe) => {
       const routeProfiles = modelProfiles(body.routeProfiles);

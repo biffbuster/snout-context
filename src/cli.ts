@@ -80,6 +80,7 @@ import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
+import { readRouteOutcomes, summarizeRouteOutcomes } from "./context/route-ledger.js";
 import { sendTask, type SendRequest } from "./context/send.js";
 import { carryRepoProfile, clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, updateRepoProfileFromFacts } from "./context/profile.js";
 import { startUiServer } from "./ui/server.js";
@@ -2246,17 +2247,22 @@ function cmdDocs(paths: Paths, cfg: Config, args: string[]): void {
 function cmdRoute(args: string[]): void {
   const json = args.includes("--json"), fromAt = args.indexOf("--from");
   const source = fromAt < 0 ? undefined : args[fromAt + 1];
-  const task = args.filter((word, i) => word !== "--json" && (fromAt < 0 || (i !== fromAt && i !== fromAt + 1))).join(" ");
+  const task = args.filter((word, i) => word !== "--json" && word !== "--stats" && (fromAt < 0 || (i !== fromAt && i !== fromAt + 1))).join(" ");
   try {
     if (fromAt >= 0 && (!source || source.startsWith("--"))) throw new Error("Expected a harness after --from.");
     const paths = resolvePaths(process.cwd(), { readOnly: true });
     containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.config);
-    const route = routeInProject(paths.projectDir, task, source, loadConfig(paths, { readOnly: true }).routeProfiles);
+    if (args.includes("--stats")) {
+      const summary = summarizeRouteOutcomes(readRouteOutcomes(paths.projectDir, paths.snoutDir));
+      return say(json ? JSON.stringify(summary, null, 2) : Object.entries(summary).map(([shape, s]) =>
+        `${shape}: ${s.attempts} attempts · ${s.passes} passes · ${s.failures} failures · ${s.recentFailures} recent failures${s.recommendedFloor ? ` · recommended floor: ${s.recommendedFloor}` : ""}`).join("\n") || "No route outcomes recorded.");
+    }
+    const route = routeInProject(paths.projectDir, task, source, loadConfig(paths, { readOnly: true }).routeProfiles, undefined, paths.snoutDir);
     say(json ? JSON.stringify(route, null, 2) : renderRoute(route));
   } catch (err) {
     process.exitCode = 1;
     const error = safeText((err as Error).message, 160);
-    say(json ? JSON.stringify({ error }) : `snout route: ${error}\nUsage: snout route "<task>" [--from <agent>] [--json]`);
+    say(json ? JSON.stringify({ error }) : `snout route: ${error}\nUsage: snout route "<task>" [--from <agent>] [--json] | snout route --stats [--json]`);
   }
 }
 
@@ -2518,6 +2524,11 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
     }
     for (const absPath of targets) {
       const g = classifyForGate(input, paths, cfg, state, absPath);
+      if (g.d.trim && nativePowerShell() && targets.length === 1 && command) {
+        const head = headWindow(absPath);
+        const bounded = head && boundedPowerShellRead(command, cwd, absPath, head.lines);
+        if (head && bounded) return trimShellResponse(input, paths, g, head, bounded);
+      }
       // Allowed files are recorded by PostToolUse from what the command actually printed.
       if (g.d.verdict === "allow") continue;
       if (nativePowerShell() && cfg.mode === "enforce" && g.d.verdict === "deny" && (g.d.rule === "generated" || g.d.rule === "vendored") && targets.length === 1 && command) {
@@ -2570,7 +2581,7 @@ function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
   // Trim rather than deny when the file has a useful head: the read goes ahead, cut to its
   // first lines, with the outline attached. A deny costs the agent a turn to re-plan; a trim
   // costs nothing, and the head plus the outline is usually what it wanted.
-  if (g.d.verdict === "deny" && windowBytes === undefined && tool === "Read") {
+  if ((g.d.verdict === "deny" || g.d.trim) && windowBytes === undefined && tool === "Read") {
     const head = headWindow(absPath);
     if (head) return trimResponse(input, paths, g, head);
   }
@@ -2915,8 +2926,8 @@ function classifyForGate(input: HookInput, paths: Paths, cfg: Config, state: Ses
     d = { ...d, verdict: "allow", suppressedByMode: true };
   }
   // Too small to be worth the turn a deny costs, or not a file at all: record, don't block.
-  if (d.verdict !== "allow" && !worthGating(d, isRegularFile(absPath), estimated)) {
-    d = { ...d, verdict: "allow", suppressedByMode: true };
+  if ((d.verdict !== "allow" || d.trim) && !worthGating(d, isRegularFile(absPath), estimated)) {
+    d = { ...d, verdict: "allow", trim: false, suppressedByMode: true };
   }
   const flagged = d.value <= 1;
 

@@ -294,6 +294,9 @@ test("automatic decisions require the user's exact evidence and never approve th
 test("router v2 selects cost tiers, promotes long refactors and preserves custom providers", () => {
   for (const [task, shape, tier, cost] of [
     ["What is the configured timeout?", "lookup", "fast", "low"], ["Find the line/value for PORT", "lookup", "fast", "low"],
+    ["How many retries are configured?", "lookup", "fast", "low"], ["How long is the session timeout?", "lookup", "fast", "low"],
+    ["Read config/app.json and report the port", "lookup", "fast", "low"],
+    ["What is the port in config.json and fix the timeout bug?", "general", "balanced", "medium"],
     ["Check config for the API port", "lookup", "fast", "low"], ["Where is basketTotal defined?", "lookup", "fast", "low"],
     ["Fix a typo", "quick-edit", "fast", "low"], ["List all source files", "bulk-scan", "fast", "low"],
     ["Debug an intermittent crash", "deep-debug", "deep", "high"], ["Design a system for sync", "architecture", "deep", "high"],

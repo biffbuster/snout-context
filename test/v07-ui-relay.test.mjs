@@ -150,7 +150,9 @@ test("live send output scrubs before UTF-8 truncation and shares one 16 KB outpu
   assert.equal(r.exitCode, 7); assert.equal(r.postHandoffId, null); assert.equal(r.outputTruncated, true);
   assert.ok(Buffer.byteLength(r.stdout) + Buffer.byteLength(r.stderr) <= 16 * 1024);
   assert.doesNotMatch(r.stdout + r.stderr, /\uFFFD/); assert.ok(!JSON.stringify(r).includes(secret));
-  assert.equal(existsSync(f.snout), false);
+  assert.deepEqual(readdirSync(f.snout), ["route-outcomes.jsonl"]);
+  const receipt = JSON.parse(readFileSync(join(f.snout, "route-outcomes.jsonl"), "utf8"));
+  assert.equal(receipt.exitCode, 7); assert.equal(receipt.passed, false);
 });
 
 test("UI sends use the selected root and guarded user config even with ambient store overrides", async (t) => {

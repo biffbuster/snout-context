@@ -2,12 +2,15 @@
  * The ladder. The mode policy and its thresholds live in policy.ts, in code, so changing a
  * mode or a threshold never triggers re-inference.
  *
- * Phase 0 implements tier 0 only; the tier 1 and tier 2 hooks are marked and return null
- * so the ladder reads the same once they land.
+ * Optional System-1 can suggest a bounded read for ambiguous bulk text. It cannot deny.
  */
 import type { Config } from "../config.js";
 import type { Decision } from "../types.js";
-import { tier0 } from "./tier0.js";
+import { signalsFor } from "./tier0.js";
+import { firstHit } from "./rules.js";
+import { extname } from "node:path";
+import { applySystemOneGate, getSystemOneProvider, localSystemOneProvider } from "../context/system-one.js";
+import { containedPath } from "../util/project-file.js";
 import { applyMode } from "./policy.js";
 import { safePath } from "../util/safe.js";
 
@@ -20,11 +23,21 @@ export interface DecideInput {
 }
 
 export function decide(input: DecideInput): Decision {
-  const raw =
-    tier0(input) ??
-    // tier1(input) — Phase 1: the turn relevance vector.
-    // tier2(input) — Phase 2: one Jev call for an ambiguous file.
-    null;
+  const signals = signalsFor(input);
+  const raw = firstHit(signals);
+  const provider = getSystemOneProvider();
+  if (provider !== localSystemOneProvider && (!raw || raw.rule === "oversized")) {
+    try {
+      containedPath(input.projectDir, input.absPath);
+      const ext = extname(signals.rel).slice(1).toLowerCase();
+      // Only bulk data formats are eligible. All source, tests and unknown formats fail open.
+      const bulk = /^(?:log|csv|tsv|jsonl|ndjson|txt)$/.test(ext);
+      const decision = applySystemOneGate(provider, { relPath: signals.rel, bytes: signals.bytes(), ext,
+        preview: bulk ? Buffer.from(signals.head() ?? []).toString("utf8") : "", tier0Rule: bulk ? raw?.rule : "source" });
+      if (decision.action === "trim") return { verdict: "allow", tier: 1, rule: "system-one-trim", value: 1,
+        confidence: decision.confidence, reason: decision.reason, ...(input.cfg.mode === "enforce" ? { trim: true } : { suppressedByMode: true }) };
+    } catch { /* An inaccessible file or optional provider never prevents a read. */ }
+  }
 
   if (!raw) {
     return {
