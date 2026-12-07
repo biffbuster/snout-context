@@ -5,7 +5,7 @@
  * the plugin is installed, and asking a non-technical user to run a build step first is
  * an install failure. CI verifies the committed bundle matches src/.
  */
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -16,7 +16,20 @@ const common = {
   format: "esm",
   minify: false, // a user should be able to read the code that gates their files
   legalComments: "none",
+  loader: { ".md": "text" },
   logLevel: "warning",
+  plugins: [{
+    name: "inline-ui-assets",
+    setup({ onLoad }) {
+      onLoad({ filter: /(?:\.browser\.js|\.css)$/ }, async ({ path }) => {
+        const loader = path.endsWith(".css") ? "css" : "js";
+        const { code } = await transform(readFileSync(path, "utf8").replace(/\r\n/g, "\n"), {
+          loader, minify: true, target: "es2020", ...(loader === "js" ? { format: "iife" } : {}),
+        });
+        return { contents: code, loader: "text" };
+      });
+    },
+  }],
 };
 
 await build({ ...common, entryPoints: ["src/cli.ts"], outfile: "dist/snout.mjs", banner: { js: "#!/usr/bin/env node" } });

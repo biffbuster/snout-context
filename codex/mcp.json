@@ -2,7 +2,7 @@
   "mcpServers": {
     "snout": {
       "command": "npx",
-      "args": ["-y", "usesnout@0.5.0", "mcp", "--tools", "snout_memory_search,snout_memory_fetch,snout_memory_propose"]
+      "args": ["-y", "usesnout@0.6.0", "mcp", "--tools", "snout_memory_search,snout_memory_fetch,snout_memory_propose"]
     }
   }
 }

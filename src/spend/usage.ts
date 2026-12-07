@@ -195,21 +195,30 @@ const inside = (child: string | null, parent: string) => !!child && (child === p
  * project folder. `cachePath` holds parsed totals between calls; null parses without caching
  * (a read-only command must not create state where it runs).
  */
-export function readSpend(projectDir: string | null, cachePath: string | null, configDir?: string): Map<string, SpendRow[]> {
-  const cache = cachePath ? loadCache(cachePath) : {};
+export interface SpendReadOptions {
+  roots?: { claude: string; codex: string };
+  cache?: Record<string, CacheEntry>;
+  allow?: (root: string, path: string, directory: boolean) => boolean;
+}
+
+export function readSpend(projectDir: string | null, cachePath: string | null, configDir?: string, opts: SpendReadOptions = {}): Map<string, SpendRow[]> {
+  const cache = opts.cache ?? (cachePath ? loadCache(cachePath) : {});
   const out = new Map<string, SpendRow[]>();
   const push = (cwd: string, rows: SpendRow[]) => out.set(cwd, [...(out.get(cwd) ?? []), ...rows]);
   const root = projectDir ? resolve(projectDir) : null;
+  const roots = opts.roots ?? { claude: claudeRoot(), codex: codexRoot() };
+  const files = (base: string, dir: string) => opts.allow && !opts.allow(base, dir, true) ? []
+    : jsonlFiles(dir).filter((f) => !opts.allow || opts.allow(base, f, false));
 
-  const claudeDirs = root ? [join(claudeRoot(), claudeSlug(root))] : existsSync(claudeRoot()) ? readdirSync(claudeRoot()).map((d) => join(claudeRoot(), d)) : [];
+  const claudeDirs = root ? [join(roots.claude, claudeSlug(root))] : existsSync(roots.claude) ? readdirSync(roots.claude).map((d) => join(roots.claude, d)) : [];
   for (const dir of claudeDirs) {
-    for (const f of jsonlFiles(dir)) {
+    for (const f of files(roots.claude, dir)) {
       const e = fileRows(f, "claude", cache, configDir);
       if (!e || !e.rows.length) continue;
       push(root ?? e.cwd ?? dir, e.rows);
     }
   }
-  for (const f of jsonlFiles(codexRoot())) {
+  for (const f of files(roots.codex, roots.codex)) {
     const e = fileRows(f, "codex", cache, configDir);
     if (!e || !e.rows.length) continue;
     if (root && !inside(e.cwd, root)) continue;

@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { writeAtomic } from "../util/atomic.js";
-import { configDir } from "../config.js";
+import { configDir, loadConfig, writeConfigKey, type Paths } from "../config.js";
 import { SQUEEZE_IFS } from "../squeeze/squeeze.js";
 
 /** Bash commands that can print a whole file. Anything else is never gated. */
@@ -91,9 +91,9 @@ export function gateEntries(bin: string, fast = false): Entry[] {
  * health check.
  */
 const ENSURE = "serve --ensure";
-export function starterEntries(bin: string): Entry[] {
+export function starterEntries(bin: string, dir?: string): Entry[] {
   // The starter itself bounds its child to 4 s; a second hook timeout only enlarges settings.
-  return [{ hooks: [{ type: "command", command: `node "${starterPath()}" "${bin}" ${ENSURE}` }] }];
+  return [{ hooks: [{ type: "command", command: `node "${starterPath(dir)}" "${bin}" ${ENSURE}` }] }];
 }
 
 /**
@@ -103,7 +103,7 @@ export function starterEntries(bin: string): Entry[] {
  * bundle (from Claude Code's install record) when `bin` was a plugin bundle, else `bin`, else
  * whichever of the two still exists.
  */
-export const starterPath = (): string => join(configDir(), "starter.mjs");
+export const starterPath = (dir = configDir()): string => join(dir, "starter.mjs");
 const STARTER = `// Written by Snout (snout fast on). Starts the local Snout server for the fast gate.
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -125,14 +125,14 @@ const run = (inPlugin ? plugin() : null) ?? (bin && existsSync(bin) ? bin : null
 if (run) spawnSync(process.execPath, [run, ...args], { stdio: "ignore", timeout: 4000, windowsHide: true });
 `;
 
-function writeStarter(): void {
-  const file = starterPath();
+function writeStarter(dir = configDir()): void {
+  const file = starterPath(dir);
   try {
     if (readFileSync(file, "utf8") === STARTER) return;
   } catch {
     // not written yet
   }
-  mkdirSync(configDir(), { recursive: true });
+  mkdirSync(dir, { recursive: true });
   writeAtomic(file, STARTER);
 }
 const STARTER_EVENTS = ["SessionStart", "UserPromptSubmit"] as const;
@@ -173,17 +173,25 @@ function strip(settings: Record<string, any>): boolean {
 }
 
 /** Installs the gate (replacing any older Snout gate) in the personal settings file. */
-export function installGate(projectDir: string, bin: string, fast = false): string {
+export function installGate(projectDir: string, bin: string, fast = false, dir?: string): string {
   removeGate(projectDir);
   const file = join(projectDir, ".claude", "settings.local.json");
   const settings = read(file);
   settings.hooks ??= {};
   settings.hooks.PreToolUse = [...(settings.hooks.PreToolUse ?? []), ...gateEntries(bin, fast)];
   settings.hooks.PostToolUse = [...(settings.hooks.PostToolUse ?? []), ...squeezeEntries(bin, fast)];
-  if (fast) writeStarter();
-  if (fast) for (const ev of STARTER_EVENTS) settings.hooks[ev] = [...(settings.hooks[ev] ?? []), ...starterEntries(bin)];
+  if (fast) writeStarter(dir);
+  if (fast) for (const ev of STARTER_EVENTS) settings.hooks[ev] = [...(settings.hooks[ev] ?? []), ...starterEntries(bin, dir)];
   write(file, settings);
   return file;
+}
+
+export function changeMode(paths: Paths, next: "observe" | "advise" | "enforce", bin: string, opts: { configRoot?: string; fastHooks?: boolean } = {}): string {
+  if (next === "observe") removeGate(paths.projectDir);
+  else installGate(paths.projectDir, bin, opts.fastHooks ?? loadConfig(paths).fastHooks !== false, opts.configRoot);
+  writeConfigKey(paths.config, "mode", next);
+  if (next === "observe") return "Observe: Snout records what agents read and trims nothing.";
+  return `${next === "enforce" ? "Enforce: Snout gates what enters context (trims bulky reads and results, sends long docs by section, skips repeats)" : "Advise: Snout asks before a read that would crowd context"}. New agent sessions pick it up; running ones after /reload-plugins.`;
 }
 
 /** Removes the gate from both settings files. Returns whether anything was removed. */

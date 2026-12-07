@@ -249,9 +249,29 @@ test("/snout:mode persists only what differs from the defaults", () => {
 
 test("/snout:allow silences a file permanently", () => {
   const root = project();
-  spawnSync(process.execPath, [CLI, "allow", "package-lock.json"], { cwd: root, encoding: "utf8" });
+  const allowed = spawnSync(process.execPath, [CLI, "allow", "package-lock.json"], { cwd: root, encoding: "utf8" });
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.doesNotMatch(allowed.stdout, /recursive glob/);
   const out = hook(root, "pre-tool", read(root, "package-lock.json"), { SNOUT_MODE: "enforce" });
   assert.equal(out, null, "an allow-listed file must stop being flagged");
+});
+
+test("/snout:allow warns about a recursive glob and keeps credential checks", () => {
+  const root = project();
+  const allow = () => spawnSync(process.execPath, [CLI, "allow", "**/*"], { cwd: root, encoding: "utf8" });
+  const added = allow();
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(added.stdout, /Warning: this recursive glob/);
+  const repeated = allow();
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.match(repeated.stdout, /already on the always-allow list/);
+  assert.match(repeated.stdout, /Warning: this recursive glob/);
+  const cfg = JSON.parse(readFileSync(join(root, ".snout", "config.json"), "utf8"));
+  assert.equal(cfg.alwaysAllow.filter((pattern) => pattern === "**/*").length, 1);
+  assert.equal(hook(root, "pre-tool", read(root, "package-lock.json"), { SNOUT_MODE: "enforce" }), null);
+  const secret = hook(root, "pre-tool", read(root, ".env"), { SNOUT_MODE: "enforce" });
+  assert.equal(secret.hookSpecificOutput.permissionDecision, "ask");
+  assert.match(secret.hookSpecificOutput.permissionDecisionReason, /credential pattern/);
 });
 
 test("/snout:mode rejects an unknown mode instead of writing it", () => {

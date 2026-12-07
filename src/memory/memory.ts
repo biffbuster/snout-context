@@ -732,7 +732,8 @@ export function workingState(projectDir: string): { dirty: Set<string>; branch?:
   // Not git(): its trim would cut the first line's leading status column.
   let out = "";
   try {
-    const r = spawnSync("git", ["-c", "core.quotepath=false", "-c", "status.relativePaths=true", "status", "--short", "--branch", "--untracked-files=all"], { cwd: projectDir, encoding: "utf8", timeout: 2000, windowsHide: true });
+    const r = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "-c", "status.relativePaths=true", "status", "--short", "--branch", "--untracked-files=all"], { cwd: projectDir, encoding: "utf8", timeout: 2000, windowsHide: true,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" } });
     if (r.status === 0) out = r.stdout;
   } catch { /* no git */ }
   const dirty = new Set<string>();

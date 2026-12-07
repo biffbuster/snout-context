@@ -3,9 +3,11 @@
  * `snout hook <agent> <event>`. Merges into an existing file, replaces Snout's own earlier
  * entries rather than adding duplicates, and never touches anyone else's hooks.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { writeAtomic } from "../util/atomic.js";
+import { onPath } from "../util/path.js";
+import { containedPath } from "../util/project-file.js";
 import type { Agent } from "./adapt.js";
 import { GEMINI_TOOL_MATCHER } from "./adapt.js";
 
@@ -32,6 +34,42 @@ const ANTIGRAVITY_HOOKS = [
   ["PostToolUse", "run_command|read_file|edit_file|write_file"], ["Stop"],
 ] as const;
 const antigravityConfig = (dir: string) => join(dir, ".agents", "hooks.json");
+
+const HARNESS_MARKERS = {
+  claude: { workspace: [".claude", "CLAUDE.md", "CLAUDE.local.md"], executables: ["claude"] },
+  codex: { workspace: [".codex", "AGENTS.md"], executables: ["codex"] },
+  antigravity: { workspace: [".agents/hooks.json", ".agents/rules", ".agent"], executables: ["agy", "antigravity"] },
+  gemini: { workspace: [".gemini", "GEMINI.md"], executables: ["gemini"] },
+  cursor: { workspace: [".cursor", ".cursorrules"], executables: ["cursor"] },
+  vscode: { workspace: [".vscode"], executables: ["code", "code-insiders", "vscode"] },
+} as const;
+
+export type ProjectHarness = keyof typeof HARNESS_MARKERS;
+export const projectHarness = (name: string | undefined): ProjectHarness | undefined => {
+  const canonical = name === "agy" ? "antigravity" : name === "claude-code" ? "claude" : name;
+  return canonical && Object.hasOwn(HARNESS_MARKERS, canonical) ? canonical as ProjectHarness : undefined;
+};
+
+export function detectHarnesses(projectDir: string, env = process.env) {
+  return (Object.keys(HARNESS_MARKERS) as ProjectHarness[]).flatMap((agent) => {
+    const marker = HARNESS_MARKERS[agent];
+    const workspace = marker.workspace.filter((path) => {
+      try {
+        const file = statSync(containedPath(projectDir, join(projectDir, path)));
+        return file.isFile() || file.isDirectory();
+      } catch { return false; }
+    });
+    const executables = marker.executables.filter((name) => onPath(name, env));
+    return workspace.length || executables.length ? [{ agent, workspace, executables }] : [];
+  });
+}
+
+export function agentHooksFile(agent: Agent, projectDir: string): string {
+  const file = agent === "antigravity" ? antigravityConfig(projectDir)
+    : agent === "cursor" ? join(projectDir, ".cursor", "hooks.json")
+    : agent === "gemini" ? join(projectDir, ".gemini", "settings.json") : join(projectDir, ".codex", "hooks.json");
+  return containedPath(projectDir, file);
+}
 
 /** The flag the Codex plugin's hook commands carry, so its copy can tell itself apart from a project's. */
 export const PLUGIN_FLAG = "--plugin";
@@ -66,29 +104,28 @@ function hasCodexHooks(file: string): boolean {
 
 /** Both harnesses discover the same project skill. Keep it while either set of hooks is installed. */
 export function needsSharedSkill(agent: "codex" | "antigravity", projectDir: string): boolean {
-  if (agent === "antigravity") return hasCodexHooks(join(projectDir, ".codex", "hooks.json"));
+  if (agent === "antigravity") return hasCodexHooks(agentHooksFile("codex", projectDir));
   try {
-    const cfg = load(antigravityConfig(projectDir));
+    const cfg = load(agentHooksFile("antigravity", projectDir));
     return ANTIGRAVITY_HOOKS.some(([event]) => Array.isArray(cfg.snout?.[event]));
   } catch {
     return false;
   }
 }
 
-export function initAgent(agent: Agent, projectDir: string, cmd = selfCommand()): { file: string; events: string[] } {
+export function initAgent(agent: Agent, projectDir: string, cmd = selfCommand(), dryRun = false): { file: string; events: string[] } {
+  const file = agentHooksFile(agent, projectDir);
   const hook = (event: string) => `${cmd} hook ${agent} ${event}`;
   if (agent === "antigravity") {
-    const file = antigravityConfig(projectDir);
     const cfg = load(file);
     cfg.snout = Object.fromEntries(ANTIGRAVITY_HOOKS.map(([event, matcher]) => {
       const handler = { type: "command", command: hook(event), timeout: 10 };
       return [event, matcher ? [{ matcher, hooks: [handler] }] : [handler]];
     }));
-    save(file, cfg);
+    if (!dryRun) save(file, cfg);
     return { file, events: ANTIGRAVITY_HOOKS.map(([event]) => event) };
   }
   if (agent === "cursor") {
-    const file = join(projectDir, ".cursor", "hooks.json");
     const cfg = load(file);
     cfg.version ??= 1;
     cfg.hooks ??= {};
@@ -97,11 +134,10 @@ export function initAgent(agent: Agent, projectDir: string, cmd = selfCommand())
       cfg.hooks[e] = (Array.isArray(cfg.hooks[e]) ? cfg.hooks[e] : []).filter((h: Json) => !OURS.test(String(h?.command ?? "")));
       cfg.hooks[e].push({ command: hook(e), timeout: 10 });
     }
-    save(file, cfg);
+    if (!dryRun) save(file, cfg);
     return { file, events };
   }
 
-  const file = agent === "gemini" ? join(projectDir, ".gemini", "settings.json") : join(projectDir, ".codex", "hooks.json");
   const cfg = load(file);
   cfg.hooks ??= {};
   const groups: [string, string | undefined][] =
@@ -116,7 +152,7 @@ export function initAgent(agent: Agent, projectDir: string, cmd = selfCommand())
     kept.push({ ...(matcher ? { matcher } : {}), hooks: [entry] });
     cfg.hooks[e] = kept;
   }
-  save(file, cfg);
+  if (!dryRun) save(file, cfg);
   return { file, events: groups.map(([e]) => e) };
 }
 
@@ -124,16 +160,15 @@ export function initAgent(agent: Agent, projectDir: string, cmd = selfCommand())
  * `snout init <agent> --remove`: takes Snout's own entries out of that agent's project hook config
  * and leaves everyone else's. An event left with no hooks is dropped; a file left with nothing is kept.
  */
-export function removeAgent(agent: Agent, projectDir: string): { file: string; removed: number } {
+export function removeAgent(agent: Agent, projectDir: string, dryRun = false): { file: string; removed: number } {
+  const file = agentHooksFile(agent, projectDir);
   if (agent === "antigravity") {
-    const file = antigravityConfig(projectDir);
     const cfg = load(file);
     if (!Object.hasOwn(cfg, "snout")) return { file, removed: 0 };
     delete cfg.snout;
-    save(file, cfg);
+    if (!dryRun) save(file, cfg);
     return { file, removed: 1 };
   }
-  const file = agent === "cursor" ? join(projectDir, ".cursor", "hooks.json") : agent === "gemini" ? join(projectDir, ".gemini", "settings.json") : join(projectDir, ".codex", "hooks.json");
   if (!existsSync(file)) return { file, removed: 0 };
   const cfg = load(file);
   let removed = 0;
@@ -157,7 +192,7 @@ export function removeAgent(agent: Agent, projectDir: string): { file: string; r
     if (kept.length) cfg.hooks[e] = kept;
     else delete cfg.hooks[e];
   }
-  if (removed) save(file, cfg);
+  if (removed && !dryRun) save(file, cfg);
   return { file, removed };
 }
 

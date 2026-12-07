@@ -24,6 +24,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { estimateTokens, fmtTokens } from "../ledger/tokens.js";
+import { containedPath, inside, projectTextFile } from "../util/project-file.js";
+import { safeText } from "../util/safe.js";
+import type { Config } from "../config.js";
 
 export type Kind = "always" | "described" | "on-demand";
 export type Author = "ai" | "human" | "mixed" | "unknown";
@@ -80,6 +83,7 @@ export interface ContextAudit {
   files: ContextFile[];
   /** Pairs of instruction files that cover the same ground; a model should check them for conflicts. */
   conflictCandidates: { a: string; b: string; overlap: number }[];
+  crossHarnessDuplicates: { a: string; b: string; overlap: number; kind: "exact" | "overlap" }[];
   sources: string[];
 }
 
@@ -94,11 +98,15 @@ export interface AuditOptions {
   noGit?: boolean;
   /** No session history to read (a cloned corpus): usage is unknown, so nothing is called unused. */
   noUsage?: boolean;
+  projectOnly?: boolean;
+  cfg?: Config;
 }
 
 export const OVERSIZED_TOKENS = 2000;
 const DAY = 86_400_000;
 const MD = /\.(md|mdc|markdown)$/i;
+const MAX_AUDIT_BYTES = 2 * 1024 * 1024;
+const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" });
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "out", "vendor", "target", ".next", ".snout", "coverage", ".venv", "venv", "__pycache__"]);
 /** Folders whose markdown is fixtures, vendored or sample material, not context an agent is meant to read. */
 const NOT_CONTEXT_DIR = /^(tests?|__tests__|testdata|test-data|fixtures?|golden|snapshots?|__snapshots__|vendor.*|third[_-]?party|external|deps|pods|examples?|samples?|node_modules|bower_components)$/i;
@@ -151,23 +159,24 @@ function walk(dir: string, out: string[], depth = 0): void {
 function projectFiles(projectDir: string): string[] {
   const set = new Set<string>();
   try {
-    const out = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: projectDir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    const out = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: projectDir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: gitEnv() });
     for (const f of out.split("\0")) if (f && !f.split("/").some((s) => SKIP_DIRS.has(s))) set.add(join(projectDir, f));
   } catch {
     const all: string[] = [];
     walk(projectDir, all);
     for (const f of all) set.add(f);
   }
-  for (const d of [".claude", ".cursor", ".windsurf", ".clinerules", ".github", ".gemini", ".codex"]) {
+  for (const d of [".claude", ".cursor", ".windsurf", ".clinerules", ".github", ".gemini", ".codex", ".agents"]) {
     const p = join(projectDir, d);
-    if (existsSync(p) && statSync(p).isDirectory()) {
+    try {
+      if (!statSync(containedPath(projectDir, p)).isDirectory()) continue;
       const all: string[] = [];
       walk(p, all);
       for (const f of all) set.add(f);
-    }
+    } catch { /* missing or outside the project */ }
   }
   // CLAUDE.local.md is meant to be gitignored, and Claude Code loads it anyway.
-  for (const f of [".cursorrules", ".windsurfrules", ".clinerules", "CLAUDE.local.md"]) {
+  for (const f of [".cursorrules", ".windsurfrules", ".clinerules", "CLAUDE.local.md", "GEMINI.md"]) {
     const p = join(projectDir, f);
     if (existsSync(p) && statSync(p).isFile()) set.add(p);
   }
@@ -196,11 +205,11 @@ const frontmatter = (text: string): Record<string, string> => {
 
 /** What a project file is to an agent, or null when it is not agent context at all. */
 export function classifyContextPath(rel: string): Omit<Found, "abs" | "scope"> | null {
-  const p = rel.split(sep).join("/");
+  const p = rel.replace(/\\/g, "/");
   const name = basename(p);
   const lower = p.toLowerCase();
   if (/(^|\/)claude(\.local)?\.md$/i.test(p)) return { kind: "always", role: "instructions", agents: ["claude"] };
-  if (/(^|\/)agents\.md$/i.test(p)) return { kind: "always", role: "instructions", agents: ["codex", "cursor", "copilot", "gemini", "any"] };
+  if (/(^|\/)agents\.md$/i.test(p)) return { kind: "always", role: "instructions", agents: ["codex", "cursor", "copilot", "gemini", "antigravity", "any"] };
   if (/(^|\/)gemini\.md$/i.test(p)) return { kind: "always", role: "instructions", agents: ["gemini"] };
   if (lower === ".cursorrules") return { kind: "always", role: "rules", agents: ["cursor"] };
   if (lower.startsWith(".cursor/rules/") && /\.(mdc|md)$/.test(lower)) return { kind: "always", role: "rules", agents: ["cursor"] };
@@ -213,8 +222,17 @@ export function classifyContextPath(rel: string): Omit<Found, "abs" | "scope"> |
   if (/^\.claude\/skills\/[^/]+\/skill\.md$/i.test(p)) return { kind: "described", role: "skill", agents: ["claude"] };
   if (/^\.claude\/commands\/.+\.md$/i.test(p)) return { kind: "described", role: "command", agents: ["claude"] };
   if (/^\.claude\/agents\/.+\.md$/i.test(p)) return { kind: "described", role: "agent", agents: ["claude"] };
-  if (/^\.(agents|codex)\/skills\/[^/]+\/skill\.md$/i.test(p)) return { kind: "described", role: "skill", agents: ["codex"] };
-  if (/^\.(claude|agents|codex)\/skills\//i.test(p) && MD.test(lower)) return { kind: "on-demand", role: "skill file", agents: [AGENT_DIR[p.split("/")[0]!.toLowerCase()] ?? "any"] };
+  if (lower === ".agents/hooks.json" || lower === ".gemini/settings.json") return { kind: "on-demand", role: "config", agents: [lower.startsWith(".agents/") ? "antigravity" : "gemini"] };
+  if (/^\.(agents|gemini)\/rules\/.+\.(md|mdc)$/i.test(p)) return { kind: "described", role: "rules", agents: [lower.startsWith(".agents/") ? "antigravity" : "gemini"] };
+  if (/^\.gemini\/commands\/.+\.(md|toml)$/i.test(p)) return { kind: "described", role: "command", agents: ["gemini"] };
+  const skill = /^\.(agents|codex|gemini|claude)\/skills\/(.+)$/i.exec(p);
+  if (skill && MD.test(lower)) {
+    const host = skill[1]!.toLowerCase();
+    const agents = host === "agents" ? ["codex", "antigravity"] : [host];
+    return /(?:^|\/)skill\.md$/i.test(skill[2]!)
+      ? { kind: "described", role: "skill", agents }
+      : { kind: "on-demand", role: "skill file", agents };
+  }
   if (!MD.test(name)) return null;
   if (lower.startsWith(".github/") && !lower.startsWith(".github/instructions/")) return null; // issue and PR templates
   const dirs = p.split("/").slice(0, -1);
@@ -229,19 +247,19 @@ export function classifyContextPath(rel: string): Omit<Found, "abs" | "scope"> |
  * Paths are relative to the importing file, or `~/`; code spans and fenced blocks are not imports.
  * Only files that exist count, which also drops emails, npm scopes and @mentions.
  */
-export function claudeImports(text: string, fileAbs: string, home: string): string[] {
+export function claudeImports(text: string, fileAbs: string, home: string, allowed?: (path: string) => boolean): string[] {
   const prose = text.replace(/^(```|~~~)[\s\S]*?^\1/gm, "").replace(/`[^`\n]*`/g, "");
   const out = new Set<string>();
   for (const m of prose.matchAll(/(?:^|\s)@((?:~\/)?[^\s`'"()<>[\]]+)/g)) {
     const p = m[1]!.replace(/[.,;:!?]+$/, "");
     const abs = p.startsWith("~/") ? join(home, p.slice(2)) : isAbsolute(p) ? p : resolve(dirname(fileAbs), p);
-    try { if (statSync(abs).isFile()) out.add(abs); } catch { /* not a file */ }
+    try { if ((!allowed || allowed(abs)) && statSync(abs).isFile()) out.add(abs); } catch { /* not a file */ }
   }
   return [...out];
 }
 
 /** Follows `@path` imports from every always-loaded CLAUDE.md, five hops deep as Claude Code does, and marks what they pull in. */
-function addImports(found: Found[], projectDir: string, home: string): void {
+function addImports(found: Found[], projectDir: string, home: string, opts: AuditOptions): void {
   const byAbs = new Map(found.map((f) => [resolve(f.abs), f]));
   const name = (abs: string) => (abs.startsWith(projectDir + sep) ? relative(projectDir, abs) : "~/" + relative(home, abs)).split(sep).join("/");
   let level = found.filter((f) => f.kind === "always" && f.role === "instructions" && f.agents.includes("claude")).map((f) => resolve(f.abs));
@@ -250,8 +268,10 @@ function addImports(found: Found[], projectDir: string, home: string): void {
     const next: string[] = [];
     for (const from of level) {
       let text: string;
-      try { text = readFileSync(from, "utf8"); } catch { continue; }
-      for (const abs of claudeImports(text, from, home)) {
+      const file = auditFile(from, projectDir, home, opts);
+      if (!file) continue;
+      try { text = readFileSync(file.abs, "utf8"); } catch { continue; }
+      for (const abs of claudeImports(text, from, home, (path) => !!auditFile(path, projectDir, home, opts))) {
         if (seen.has(abs)) continue;
         seen.add(abs);
         next.push(abs);
@@ -271,6 +291,15 @@ function addImports(found: Found[], projectDir: string, home: string): void {
     }
     level = next;
   }
+}
+
+function auditFile(abs: string, projectDir: string, home: string, opts: AuditOptions) {
+  const root = [projectDir, ...(!opts.projectOnly ? [process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME, home] : [])]
+    .find((dir): dir is string => !!dir && inside(dir, abs));
+  if (!root) return null;
+  try {
+    return projectTextFile(realpathSync(root), relative(root, abs), MAX_AUDIT_BYTES, opts.cfg, true);
+  } catch { return null; }
 }
 
 function userFiles(projectDir: string, home: string): Found[] {
@@ -301,7 +330,10 @@ function userFiles(projectDir: string, home: string): Found[] {
  * thousand tokens to every call whether or not they are used.
  */
 function pluginFiles(projectDir: string, claudeDir: string): Found[] {
-  const json = (p: string): any => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
+  const json = (p: string): any => {
+    const file = auditFile(p, projectDir, claudeDir, {});
+    try { return file ? JSON.parse(readFileSync(file.abs, "utf8")) : null; } catch { return null; }
+  };
   const enabled: Record<string, boolean> = {};
   for (const p of [join(claudeDir, "settings.json"), join(projectDir, ".claude", "settings.json"), join(projectDir, ".claude", "settings.local.json")])
     Object.assign(enabled, json(p)?.enabledPlugins ?? {});
@@ -448,7 +480,7 @@ function gitAuthorship(projectDir: string, maxCommits = 3000): GitHistory {
   const out = new Map<string, GitInfo>();
   let log = "";
   try {
-    log = execFileSync("git", ["log", "--no-merges", `-n${maxCommits}`, "--name-only", "--format=%x1e%an%x1f%ae%x1f%at%x1f%B%x1d"], { cwd: projectDir, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+    log = execFileSync("git", ["log", "--no-merges", `-n${maxCommits}`, "--name-only", "--format=%x1e%an%x1f%ae%x1f%at%x1f%B%x1d"], { cwd: projectDir, encoding: "utf8", maxBuffer: 512 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: gitEnv() });
   } catch {
     return { files: out, ever: undefined };
   }
@@ -522,6 +554,7 @@ export function staleRefs(text: string, fileAbs: string, projectDir: string, eve
   const tick = /`([^`\n]{2,160})`/g;
   const link = /\]\(([^)\s#]+)(?:#[^)]*)?\)/g;
   let m: RegExpExecArray | null;
+  const existsLocal = (file: string) => { try { return existsSync(containedPath(projectDir, file)); } catch { return false; } };
   while ((m = tick.exec(text))) cands.add(m[1]!.trim());
   while ((m = link.exec(text))) cands.add(m[1]!.trim());
   for (let c of cands) {
@@ -530,14 +563,14 @@ export function staleRefs(text: string, fileAbs: string, projectDir: string, eve
     if (!(c.includes("/") || /\.[a-z0-9]{1,6}$/i.test(c)) || isAbsolute(c) || /^\.+$/.test(c) || c.endsWith("/")) continue;
     if (/^\d+(\.\d+)+$/.test(c)) continue; // a version number
     const fromFile = resolve(dirname(fileAbs), c), fromRoot = resolve(projectDir, c);
-    if (!fromFile.startsWith(projectDir) && !fromRoot.startsWith(projectDir)) continue;
-    if (existsSync(fromFile) || existsSync(fromRoot)) continue;
+    if (!inside(projectDir, fromFile) && !inside(projectDir, fromRoot)) continue;
+    if (existsLocal(fromFile) || existsLocal(fromRoot)) continue;
     if (everExisted) {
       const rels = [relative(projectDir, fromFile), relative(projectDir, fromRoot)].map((r) => r.split(sep).join("/"));
       if (rels.some((r) => everExisted.has(r))) missing.add(c);
       continue;
     }
-    const parentExists = (p: string) => { const d = dirname(p); return d !== projectDir && existsSync(d); };
+    const parentExists = (p: string) => { const d = dirname(p); return d !== projectDir && existsLocal(d); };
     if (c.includes("/") ? parentExists(fromFile) || parentExists(fromRoot) : false) missing.add(c);
   }
   // npm/pnpm/yarn scripts that the applicable package.json no longer defines: the one beside the
@@ -545,8 +578,13 @@ export function staleRefs(text: string, fileAbs: string, projectDir: string, eve
   // usually means a script of a package somewhere else, so it isn't checked against the root.
   let scripts: Record<string, unknown> | null = null;
   const relDir = relative(projectDir, dirname(fileAbs)).split(sep);
-  const pkgDir = existsSync(join(dirname(fileAbs), "package.json")) ? dirname(fileAbs) : relDir[0] === "" || /^\.(claude|cursor|github|windsurf|clinerules|gemini|codex)$/.test(relDir[0] ?? "") ? projectDir : null;
-  if (pkgDir && existsSync(join(pkgDir, "package.json"))) { try { scripts = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts ?? {}; } catch { scripts = null; } }
+  const pkgDir = existsLocal(join(dirname(fileAbs), "package.json")) ? dirname(fileAbs) : relDir[0] === "" || /^\.(claude|cursor|github|windsurf|clinerules|gemini|codex|agents)$/.test(relDir[0] ?? "") ? projectDir : null;
+  if (pkgDir) {
+    try {
+      const file = projectTextFile(realpathSync(projectDir), relative(projectDir, join(pkgDir, "package.json")), MAX_AUDIT_BYTES, undefined, true);
+      if (file) scripts = JSON.parse(readFileSync(file.abs, "utf8")).scripts ?? {};
+    } catch { /* missing or malformed manifest */ }
+  }
   if (scripts) {
     // Flags before the name (`npm run -w web dev`) are skipped; a script any workspace defines is not missing.
     const run = /\b(?:npm run|pnpm run|yarn run|bun run)((?:\s+-{1,2}[A-Za-z][\w-]*(?:[= ][^\s`-][^\s`]*)?)*)\s+([A-Za-z0-9:_][A-Za-z0-9:_-]*)/g;
@@ -568,29 +606,31 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
   const days = opts.days ?? 30;
   const maxTok = opts.oversizedTokens ?? OVERSIZED_TOKENS;
   const found: Found[] = [];
-  for (const abs of projectFiles(dir)) {
+  const paths = projectFiles(dir);
+  for (const abs of paths) {
     const c = classifyContextPath(relative(dir, abs));
     if (c) found.push({ abs, scope: "project", ...c });
   }
-  found.push(...userFiles(dir, home));
-  addImports(found, dir, home);
+  if (!opts.projectOnly) found.push(...userFiles(dir, home));
+  addImports(found, dir, home, opts);
 
   // Every script any package.json in the repo defines (monorepo workspaces).
   const workspaceScripts = new Set<string>();
-  for (const abs of projectFiles(dir)) {
+  for (const abs of paths) {
     if (basename(abs) !== "package.json") continue;
-    try { for (const k of Object.keys(JSON.parse(readFileSync(abs, "utf8")).scripts ?? {})) workspaceScripts.add(k); } catch { /* not JSON */ }
+    const file = auditFile(abs, dir, home, { ...opts, projectOnly: true });
+    try { if (file) for (const k of Object.keys(JSON.parse(readFileSync(file.abs, "utf8")).scripts ?? {})) workspaceScripts.add(k); } catch { /* not JSON */ }
   }
   /** Paths git ignores are build output or runtime files: never stale. */
   const ignored = (paths: string[]): Set<string> => {
     if (!paths.length) return new Set();
     try {
-      return new Set(execFileSync("git", ["check-ignore", "--no-index", "--stdin"], { cwd: dir, input: paths.join("\n"), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"] }).split("\n").filter(Boolean));
+      return new Set(execFileSync("git", ["check-ignore", "--no-index", "--stdin"], { cwd: dir, input: paths.join("\n"), encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], env: gitEnv() }).split("\n").filter(Boolean));
     } catch (e) {
       return new Set(String((e as { stdout?: string }).stdout ?? "").split("\n").filter(Boolean)); // exit 1 = none ignored
     }
   };
-  const usage: Usage = opts.noUsage
+  const usage: Usage = opts.noUsage || opts.projectOnly
     ? { reads: new Map(), skills: new Map(), commands: new Map(), agents: new Map(), writes: new Set(), codex: [], sources: [] }
     : collectUsage(dir, days, home, opts.ledger);
   const history: GitHistory = opts.noGit ? { files: new Map(), ever: undefined } : gitAuthorship(dir);
@@ -600,12 +640,12 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
   const files: ContextFile[] = [];
   const texts = new Map<string, string>();
   for (const f of found) {
+    const file = auditFile(f.abs, dir, home, opts);
+    if (!file) continue;
     let text = "";
-    let st: import("node:fs").Stats;
+    const st = file.stat;
     try {
-      st = statSync(f.abs);
-      if (st.size > 2 * 1024 * 1024) continue;
-      text = readFileSync(f.abs, "utf8");
+      if (f.role !== "config") text = readFileSync(file.abs, "utf8");
     } catch {
       continue;
     }
@@ -617,6 +657,7 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
     let kind = f.kind;
     // Cursor rules apply to every request only when marked alwaysApply; otherwise they're picked by description or glob.
     if (f.role === "rules" && extname(f.abs) === ".mdc" && fm.alwaysapply !== "true") kind = "described";
+    if (f.role === "rules" && f.agents.includes("antigravity") && /^(?:always_on|always|always-apply)$/.test(fm.trigger ?? "")) kind = "always";
     // Claude Code rules scoped with `paths:` load only when the agent works on matching files.
     if (f.role === "rules" && f.agents.includes("claude") && "paths" in fm && !f.importedBy) kind = "on-demand";
     const desc = (fm.name ?? "") + " " + (fm.description ?? text.replace(/^---[\s\S]*?---/, "").trim().split("\n")[0] ?? "");
@@ -640,7 +681,7 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
     const created = new Date(g?.first ?? st.mtimeMs).toISOString();
     files.push({
       path: rel, abs: f.abs, scope: f.scope, kind, role: f.role, agents: f.agents, bytes: st.size, tokens, perSession,
-      uses: kind === "always" || opts.noUsage ? null : use?.[0] ?? 0, lastUsed: use?.[1] ?? null,
+      uses: kind === "always" || opts.noUsage || opts.projectOnly ? null : use?.[0] ?? 0, lastUsed: use?.[1] ?? null,
       author: authorOf(g, usage.writes.has(f.abs)), created, flags: [], savePerSession: 0,
       ...(f.importedBy ? { importedBy: f.importedBy } : {}),
     });
@@ -741,8 +782,25 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
   }
   conflictCandidates.sort((x, y) => y.overlap - x.overlap);
 
+  const crossHarnessDuplicates: ContextAudit["crossHarnessDuplicates"] = [];
+  const scoped = files.filter((f) => f.scope === "project" && ["instructions", "rules"].includes(f.role) && !f.linkTo)
+    .sort((a, b) => a.path.localeCompare(b.path)).slice(0, 200);
+  const scopeDir = (path: string) => /^\.[^/]+\//.test(path) ? "." : dirname(path);
+  const entries = scoped.map((file) => ({ file, normalized: normalize(texts.get(file.abs) ?? "") }))
+    .filter((entry) => entry.normalized).map((entry) => ({ ...entry, words: shingles(entry.normalized, 4) }));
+  for (let i = 0; i < entries.length; i++) {
+    for (const b of entries.slice(i + 1)) {
+      const a = entries[i]!;
+      const sameHarnesses = a.file.agents.filter((name) => name !== "any").sort().join(",") === b.file.agents.filter((name) => name !== "any").sort().join(",");
+      if (sameHarnesses || scopeDir(a.file.path) !== scopeDir(b.file.path)) continue;
+      const exact = a.normalized === b.normalized;
+      const coverage = exact ? 1 : Math.min(a.words.size, b.words.size) >= 3 ? overlap(a.words, b.words).containment : 0;
+      if (coverage >= 0.6) crossHarnessDuplicates.push({ a: a.file.path, b: b.file.path, overlap: Math.round(coverage * 100) / 100, kind: exact ? "exact" : "overlap" });
+    }
+  }
+  crossHarnessDuplicates.sort((a, b) => b.overlap - a.overlap || a.a.localeCompare(b.a) || a.b.localeCompare(b.b));
   files.sort((a, b) => b.savePerSession - a.savePerSession || b.flags.length - a.flags.length || b.perSession - a.perSession || b.tokens - a.tokens);
-  return { projectDir: dir, days, files, conflictCandidates: conflictCandidates.slice(0, 12), sources: usage.sources };
+  return { projectDir: dir, days, files, conflictCandidates: conflictCandidates.slice(0, 12), crossHarnessDuplicates, sources: usage.sources };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -751,7 +809,7 @@ export function auditContext(projectDir: string, opts: AuditOptions = {}): Conte
 
 const when = (iso: string | null) => (iso ? iso.slice(0, 10) : "never");
 
-const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", copilot: "Copilot", gemini: "Gemini CLI", windsurf: "Windsurf", cline: "Cline" };
+const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", copilot: "Copilot", gemini: "Gemini CLI", antigravity: "Antigravity", windsurf: "Windsurf", cline: "Cline" };
 
 /**
  * Always-loaded tokens per agent, for a session started at the project root: each agent loads only its
@@ -760,7 +818,7 @@ const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Cod
  * rules and whatever those @import count.
  */
 const AGENT_FOLDER = /^\.(claude|github|cursor|windsurf|clinerules|gemini|codex|agents)\//;
-function perAgent(always: ContextFile[]): { max: number; by: Record<string, number> } {
+function perAgent(always: ContextFile[], key: "tokens" | "perSession" | "savePerSession" = "tokens"): { max: number; by: Record<string, number> } {
   const byPath = new Map(always.map((f) => [f.path, f]));
   const atRoot = (f: ContextFile, seen = new Set<string>()): boolean => {
     if (f.scope === "user" || !f.path.includes("/") || AGENT_FOLDER.test(f.path)) return true;
@@ -770,7 +828,7 @@ function perAgent(always: ContextFile[]): { max: number; by: Record<string, numb
     return atRoot(from, seen);
   };
   const by: Record<string, number> = {};
-  for (const f of always) if (atRoot(f)) for (const ag of f.agents) if (ag !== "any") by[ag] = (by[ag] ?? 0) + f.tokens;
+  for (const f of always) if (atRoot(f)) for (const ag of f.agents) if (ag !== "any") by[ag] = (by[ag] ?? 0) + f[key];
   return { max: Math.max(0, ...Object.values(by)), by };
 }
 
@@ -787,8 +845,20 @@ export function totals(a: ContextAudit) {
   const always = a.files.filter((f) => f.kind === "always"), described = a.files.filter((f) => f.kind === "described"), onDemand = a.files.filter((f) => f.kind === "on-demand");
   const flagged = a.files.filter((f) => f.flags.length);
   const known = a.files.filter((f) => f.author !== "unknown");
+  const alwaysTokens = perAgent(always);
+  const loaded = [...always, ...described];
+  const saves = perAgent(loaded, "savePerSession");
+  const exposure = perAgent(loaded, "perSession").max;
+  // Use the largest single-harness session. Cross-harness copies affect maintenance, not token savings.
+  const healthScore = 100 - Math.min(45, Math.ceil(exposure / 100))
+    - Math.min(35, Math.round(35 * saves.max / Math.max(1, exposure)))
+    - Math.min(20, (a.crossHarnessDuplicates?.length ?? 0) * 2);
   return {
-    always: { files: always.length, perSession: perAgent(always).max, byAgent: perAgent(always).by },
+    always: { files: always.length, perSession: alwaysTokens.max, byAgent: alwaysTokens.by },
+    healthScore,
+    alwaysLoadedTokensPerSession: alwaysTokens.max,
+    estimatedSaveableTokensPerSession: saves.max,
+    projectedSavings100Sessions: saves.max * 100,
     described: { files: described.length, perSession: sum(described, "perSession") },
     onDemand: { files: onDemand.length, tokens: sum(onDemand, "tokens") },
     flagged: flagged.length,
@@ -802,7 +872,8 @@ export function totals(a: ContextAudit) {
 export function renderAudit(a: ContextAudit, opts: { all?: boolean } = {}): string {
   const t = totals(a);
   const lines = [
-    `Agent context for ${a.projectDir} · usage from the last ${a.days} days${a.sources.length ? ` (${a.sources.join(", ")})` : " (no session history found)"}`,
+    `Agent context for ${safeText(a.projectDir, 180)} · usage from the last ${a.days} days${a.sources.length ? ` (${a.sources.join(", ")})` : " (no session history found)"}`,
+    `Context Health Score ${t.healthScore}/100 · ~${fmtTokens(t.estimatedSaveableTokensPerSession)} saveable tokens per session · ~${fmtTokens(t.projectedSavings100Sessions)} across 100 sessions`,
     "",
     `  Always loaded             ${String(t.always.files).padStart(4)}   ~${fmtTokens(t.always.perSession)} tokens every session${byAgentNote(t.always.byAgent)}`,
     `  Skills, commands, agents  ${String(t.described.files).padStart(4)}   ~${fmtTokens(t.described.perSession)} tokens of descriptions every session`,
@@ -826,6 +897,11 @@ export function renderAudit(a: ContextAudit, opts: { all?: boolean } = {}): stri
     lines.push("", "Instruction files that cover the same ground (check them for contradictions; `--map` gives an agent what it needs):");
     for (const c of a.conflictCandidates.slice(0, 6)) lines.push(`  ${c.a}  ↔  ${c.b}`);
   }
+  const cross = a.crossHarnessDuplicates ?? [];
+  if (cross.length) {
+    lines.push("", `${cross.length} cross-harness instruction overlap pair${cross.length === 1 ? "" : "s"}:`);
+    for (const pair of cross.slice(0, 6)) lines.push(`  ${safeText(pair.a, 100)}  ↔  ${safeText(pair.b, 100)} (${pair.kind})`);
+  }
   if (list.length) lines.push("", "Nothing is changed. Actions: merge (share or combine the repeated text) · fix (update dead references) · trim (move detail to docs read on demand) · review (read it, then keep, update or archive).",
     "Review before archiving: one-off reports and copies often still hold rationale, pending work or examples. `--map` gives your agent a compact list to judge.",
     "  snout audit context --archive <paths>     # move out of the repo after you confirm; --restore undoes it");
@@ -835,7 +911,7 @@ export function renderAudit(a: ContextAudit, opts: { all?: boolean } = {}): stri
 /** A compact map for an agent to judge: one line per file, plus the pairs to check. Pack the map, not the repo. */
 export function renderMap(a: ContextAudit): string {
   const lines = [
-    `# Agent context map: ${basename(a.projectDir)} · ${a.days}-day usage`,
+    `# Agent context map: ${safeText(basename(a.projectDir), 80)} · ${a.days}-day usage`,
     "# path | kind | role | tokens | per-session | uses | last used | author | flags",
   ];
   for (const f of a.files) {
@@ -845,12 +921,19 @@ export function renderMap(a: ContextAudit): string {
     lines.push("", "# Pairs to check for contradicting instructions (topic overlap 0-1):");
     for (const c of a.conflictCandidates) lines.push(`${c.a} <> ${c.b} | ${c.overlap}`);
   }
+  if (a.crossHarnessDuplicates?.length) {
+    lines.push("", "# Matching instructions across harnesses:");
+    for (const pair of a.crossHarnessDuplicates.slice(0, 12)) lines.push(`${safeText(pair.a, 100)} <> ${safeText(pair.b, 100)} | ${pair.overlap}`);
+  }
   lines.push("", "# Judge each flagged file: keep, trim, merge, fix or archive. Archive only what holds nothing still needed: rationale, pending work and examples count; never remove a file someone still relies on.");
   return lines.join("\n");
 }
 
 export function toJson(a: ContextAudit) {
-  return { ...a, totals: totals(a), files: a.files.map(({ abs: _abs, ...f }) => f) };
+  const summary = totals(a);
+  const { healthScore, alwaysLoadedTokensPerSession, estimatedSaveableTokensPerSession, projectedSavings100Sessions } = summary;
+  return { ...a, healthScore, alwaysLoadedTokensPerSession, estimatedSaveableTokensPerSession, projectedSavings100Sessions,
+    totals: summary, files: a.files.map(({ abs: _abs, ...f }) => f) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -864,12 +947,33 @@ export interface ArchiveManifest {
 }
 
 const archiveRoot = (projectDir: string) => join(resolve(projectDir), ".snout", "archive");
+const ARCHIVE_ID = /^[0-9TZ-]{16,40}$/;
+const archivePath = (root: string, path: string) => {
+  const file = containedPath(root, resolve(root, path));
+  const rel = relative(root, file);
+  if (!rel || isAbsolute(path) || /^(?:\.git|\.snout)(?:[/\\]|$)/i.test(rel)) throw new Error("Invalid archive path.");
+  return file;
+};
+
+function readArchive(projectDir: string, id: string): ArchiveManifest | null {
+  if (!ARCHIVE_ID.test(id)) return null;
+  try {
+    const root = realpathSync(projectDir);
+    const rel = `.snout/archive/${id}/manifest.json`;
+    const file = projectTextFile(root, rel, 2 * 1024 * 1024, undefined, true);
+    if (!file || lstatSync(join(root, rel)).isSymbolicLink()) return null;
+    const manifest = JSON.parse(readFileSync(file.abs, "utf8")) as ArchiveManifest;
+    if (manifest?.id !== id || typeof manifest.created !== "string" || !Array.isArray(manifest.files) ||
+        !manifest.files.every((f) => typeof f?.path === "string" && typeof f.bytes === "number" && /^[a-f0-9]{64}$/.test(f.sha256))) return null;
+    return manifest;
+  } catch { return null; }
+}
 
 /** Moves project files to .snout/archive/<id>/, keeping their paths, with a manifest. Returns the manifest. */
 export function archiveFiles(projectDir: string, paths: string[], now = new Date()): ArchiveManifest {
   const dir = realpathSync(resolve(projectDir));
   const id = now.toISOString().replace(/[:.]/g, "-");
-  const base = join(archiveRoot(dir), id);
+  const base = containedPath(dir, join(archiveRoot(dir), id));
   const files: ArchiveManifest["files"] = [];
   const todo: [string, string][] = [];
   for (const p of paths) {
@@ -881,14 +985,17 @@ export function archiveFiles(projectDir: string, paths: string[], now = new Date
     const realAbs = realpathSync(abs);
     const realRel = relative(dir, realAbs);
     if (!realRel || realRel.startsWith("..") || isAbsolute(realRel)) throw new Error(`${p} is outside the project`);
+    if (/^(?:\.git|\.snout)(?:[/\\]|$)/i.test(realRel)) throw new Error("Snout state and Git files cannot be archived.");
+    const target = containedPath(dir, join(base, rel));
+    if (target === join(base, "manifest.json") || todo.some(([from, to]) => from === realAbs || to === target) || existsSync(target)) throw new Error("Duplicate or reserved archive path.");
     const buf = readFileSync(realAbs);
     files.push({ path: rel.split(sep).join("/"), bytes: buf.length, sha256: createHash("sha256").update(buf).digest("hex") });
-    todo.push([realAbs, join(base, rel)]);
+    todo.push([realAbs, target]);
   }
   if (!todo.length) throw new Error("no files given");
   mkdirSync(base, { recursive: true });
   const manifest: ArchiveManifest = { id, created: now.toISOString(), files };
-  writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  writeFileSync(containedPath(dir, join(base, "manifest.json")), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx" });
   for (const [from, to] of todo) {
     mkdirSync(dirname(to), { recursive: true });
     renameSync(from, to);
@@ -897,11 +1004,12 @@ export function archiveFiles(projectDir: string, paths: string[], now = new Date
 }
 
 export function listArchives(projectDir: string): ArchiveManifest[] {
-  const root = archiveRoot(projectDir);
+  const root = containedPath(projectDir, archiveRoot(projectDir));
   if (!existsSync(root)) return [];
   const out: ArchiveManifest[] = [];
   for (const id of readdirSync(root).sort()) {
-    try { out.push(JSON.parse(readFileSync(join(root, id, "manifest.json"), "utf8"))); } catch { /* not an archive */ }
+    const manifest = readArchive(projectDir, id);
+    if (manifest) out.push(manifest);
   }
   return out;
 }
@@ -909,21 +1017,23 @@ export function listArchives(projectDir: string): ArchiveManifest[] {
 /** Puts an archive's files back. A file that exists again at its old path is left in the archive and reported. */
 export function restoreArchive(projectDir: string, id: string): { restored: string[]; skipped: string[] } {
   const dir = realpathSync(resolve(projectDir));
-  if (!/^[0-9TZ-]+$/.test(id)) throw new Error(`no archive ${id}`);
-  const base = join(archiveRoot(dir), id);
-  let manifest: ArchiveManifest;
-  try { manifest = JSON.parse(readFileSync(join(base, "manifest.json"), "utf8")); } catch { throw new Error(`no archive ${id}`); }
+  const manifest = readArchive(dir, id);
+  if (!manifest) throw new Error("no archive with that id");
+  const base = containedPath(dir, join(archiveRoot(dir), id));
   const restored: string[] = [], skipped: string[] = [];
   for (const f of manifest.files) {
-    const from = join(base, f.path), to = resolve(dir, f.path);
-    const relTo = relative(dir, to);
-    if (!relTo || relTo.startsWith("..") || isAbsolute(relTo)) { skipped.push(f.path); continue; }
+    let from: string, to: string;
+    try {
+      from = archivePath(base, f.path);
+      to = archivePath(dir, f.path);
+      if (existsSync(from) && !lstatSync(from).isFile()) throw new Error("Invalid archive source.");
+      let parent = dirname(to);
+      while (!existsSync(parent)) parent = dirname(parent);
+      if (/^(?:\.git|\.snout)(?:[/\\]|$)/i.test(relative(dir, realpathSync(parent)))) throw new Error("Invalid restore target.");
+    } catch { skipped.push(f.path); continue; }
     if (!existsSync(from)) { if (!existsSync(to)) skipped.push(f.path); continue; } // already back, or lost
     if (existsSync(to)) { skipped.push(f.path); continue; } // something else is at that path now
     mkdirSync(dirname(to), { recursive: true });
-    const realParent = realpathSync(dirname(to));
-    const relParent = relative(dir, realParent);
-    if (relParent.startsWith("..") || isAbsolute(relParent)) { skipped.push(f.path); continue; }
     renameSync(from, to);
     restored.push(f.path);
   }

@@ -32,6 +32,10 @@ export { gateEntries, squeezeEntries, fileHistoryEntries, starterEntries, instal
 export { commandFiles, fileCommits, fileHistoryLine, fileHistoryNotes, isSourceFile, FILE_HISTORY_COMMITS, FILE_HISTORY_DAYS, FILE_HISTORY_NOTES, FILE_HISTORY_TOKENS } from "./memory/file-history.js";
 export { mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 export { auditContext, classifyContextPath, claudeImports, staleRefs, normalize, shingles, overlap, authorOf, readClaudeTranscript, renderAudit, renderMap, toJson, totals, archiveFiles, restoreArchive, listArchives, OVERSIZED_TOKENS } from "./audit/context.js";
+export { routeTask, routeInProject, renderRoute, type RouteProvider, type RouteInput, type TaskRoute, type ModelProfiles } from "./context/route.js";
+export { sendTask, buildSendInvocation, resolveSendBin, type SendInvocation, type SendOptions, type SendRequest, type SendTarget } from "./context/send.js";
+export { desktopConfigFile } from "./agents/mcp-init.js";
+export { startUiServer, type UiOptions } from "./ui/server.js";
 export { auditCi, renderCi, cronPerMonth } from "./audit/ci.js";
 export { parseYaml } from "./audit/yaml.js";
 export { codexRows } from "./compact/codex.js";

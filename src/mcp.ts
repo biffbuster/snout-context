@@ -11,7 +11,7 @@
  * Claude Code and Codex get through their hooks, for any MCP client, under the same access rule.
  */
 import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { Config } from "./config.js";
 import { bandOf, searchHint, worthGating } from "./gate/decide.js";
 import { outline } from "./gate/outline.js";
@@ -23,12 +23,15 @@ import { sessionViewer, storesFor, userPrincipal } from "./memory/store.js";
 import { appendRow } from "./ledger/store.js";
 import { recordError } from "./util/log.js";
 import { safeText } from "./util/safe.js";
+import { containedPath } from "./util/project-file.js";
 import { memoryFetch, memoryIndex, memoryPropose, memorySave, memorySearch, prepareHistorySearch, type MemoryContext } from "./memory/tools.js";
 import { semanticOn } from "./memory/semantic.js";
 import { renderCodeSearch } from "./map/symbols.js";
 import { renderDocSearch } from "./map/docs.js";
 import { queryContext, renderContextPacket, type TaskStage } from "./context/engine.js";
-import { loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { checkpointHead, handoffView, loadLatestHandoff, renderHandoff, writeHandoff, type HandoffDrift } from "./context/handoff.js";
+import { renderRoute, routeInProject } from "./context/route.js";
+import { scrub } from "./memory/history.js";
 
 const HEAD_LINES = 60;
 const HEAD_BYTES = 6 * 1024;
@@ -191,14 +194,26 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "snout_route",
+    description: "Recommend a local model profile for a task.",
+    inputSchema: {
+      type: "object",
+      properties: { task: { type: "string" }, from: { type: "string", description: "Current harness" } },
+      required: ["task"],
+    },
+    annotations: { readOnlyHint: true },
+  },
 ];
 
 type Json = Record<string, any>;
 
 function configStamp(projectDir: string): string {
-  const paths = resolvePaths(projectDir);
+  const paths = resolvePaths(projectDir, { readOnly: true });
   const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { return -1; } };
-  return `${mtime(paths.config)}:${mtime(userConfigPath())}`;
+  let config = "";
+  try { config = containedPath(process.env.SNOUT_DIR ? paths.snoutDir : projectDir, paths.config); } catch { /* outside project */ }
+  return `${config ? mtime(config) : -1}:${mtime(userConfigPath({ readOnly: true }))}`;
 }
 
 export function startMcp(projectDir: string, initialCfg: Config, version: string, write: (s: string) => void, only?: Set<string>): void {
@@ -208,7 +223,10 @@ export function startMcp(projectDir: string, initialCfg: Config, version: string
     const next = configStamp(projectDir);
     if (next !== stamp) {
       stamp = next;
-      cfg = loadConfig(resolvePaths(projectDir));
+      const paths = resolvePaths(projectDir, { readOnly: true });
+      try { containedPath(process.env.SNOUT_DIR ? paths.snoutDir : projectDir, paths.config); }
+      catch { paths.config = ""; }
+      cfg = loadConfig(paths, { readOnly: true });
     }
     return cfg;
   };
@@ -265,6 +283,7 @@ function instructionsFor(tools: Json[]): string {
     has("snout_context_query") ? " Use snout_context_query to look up relevant project evidence within a token budget." : "",
     has("snout_handoff_read") ? " Use snout_handoff_read when a first-prompt handoff is absent or needs more detail." : "",
     has("snout_handoff_write") ? " Use snout_handoff_write to record portable state with file hashes." : "",
+    has("snout_route") ? " Use snout_route to choose a model profile locally." : "",
   ].join("");
   if (!has("snout_read") && !has("snout_memory_index") && !has("snout_memory_search") && extra) return extra.trim();
   if (has("snout_read") && !has("snout_memory_index") && has("snout_memory_search")) return `Snout keeps bulky files out of context (use snout_read for reads) and remembers this project across sessions and agents. ${memory}${propose}${extra}`;
@@ -358,19 +377,29 @@ function logged(ctx: MemoryContext, kind: "search" | "fetch" | "propose", asked:
 }
 
 function callTool(name: string, args: Json, projectDir: string, cfg: Config): string {
+  if (name === "snout_route") {
+    if (typeof args.task !== "string" || (args.from !== undefined && typeof args.from !== "string")) throw new Error("task must be text and from must name a harness.");
+    const route = routeInProject(projectDir, args.task, args.from, cfg.routeProfiles);
+    const body = renderRoute(route);
+    return `${summaryHeader(projectDir, 1, body)}\n${body}`;
+  }
   if (name.startsWith("snout_memory_")) {
     if (cfg.memory === false) throw new Error("Snout memory is off in this project (snout memory on turns it back on).");
     const ctx = memoryContext(projectDir);
     if (name === "snout_memory_index") return memoryIndex(ctx, typeof cfg.memoryBudget === "number" ? cfg.memoryBudget : undefined);
-    if (name === "snout_memory_search") return logged(ctx, "search", String(args.query ?? ""), () => memorySearch(ctx, String(args.query ?? ""), Number(args.limit) || 5, searchFiles(args.files)));
+    if (name === "snout_memory_search") return logged(ctx, "search", String(args.query ?? ""), () => {
+      const text = memorySearch(ctx, String(args.query ?? ""), Number(args.limit) || 5, searchFiles(args.files));
+      const count = Number(/^(\d+) of \d+ match/.exec(text)?.[1] ?? 0);
+      return withSummary(projectDir, text, count);
+    });
     if (name === "snout_memory_fetch") return logged(ctx, "fetch", String(args.id ?? ""), () => memoryFetch(ctx, String(args.id ?? "")));
     if (name === "snout_memory_propose") return logged(ctx, "propose", String(args.text ?? ""), () => memoryPropose(ctx, args));
     if (name === "snout_memory_save") return memorySave(ctx, args);
   }
   if (name === "snout_audit_context") {
     const days = Number.isFinite(args.days) && args.days > 0 ? Math.min(365, Math.floor(args.days)) : 30;
-    const audit = auditContext(projectDir, { days });
-    return cap(args.format === "map" ? renderMap(audit) : renderAudit(audit));
+    const audit = auditContext(projectDir, { days, cfg, projectOnly: true });
+    return withSummary(projectDir, args.format === "map" ? renderMap(audit) : renderAudit(audit), audit.files.length);
   }
   if (name === "snout_code_search") {
     const q = String(args.query ?? "").trim();
@@ -402,8 +431,8 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
       includeDocs: args.include_docs !== false,
       cfg,
     });
-    if (packet.abstained) return `No high-value context admitted for "${safeText(q, 80)}" (${packet.reason}).`;
-    return cap(renderContextPacket(packet));
+    if (packet.abstained) return withSummary(projectDir, `No high-value context admitted for "${safeText(scrub(q), 80)}" (${packet.reason}).`, 0);
+    return withSummary(projectDir, renderContextPacket(packet), packet.items.length);
   }
   if (name === "snout_handoff_write") {
     const paths = resolvePaths(projectDir);
@@ -433,8 +462,10 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
       ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
       ...(typeof args.branch === "string" && args.branch.trim() ? { branch: args.branch.trim() } : {}),
     });
-    if (!loaded) return "No v2 handoff recorded for this project yet.";
-    return cap(renderHandoff(loaded.packet, loaded.drift));
+    if (!loaded) return withSummary(projectDir, "No v2 handoff recorded for this project yet.", 0);
+    const view = handoffView(loaded, projectDir, cfg);
+    const body = renderHandoff(view.packet, view.drift);
+    return `${summaryHeader(projectDir, 1, body, loaded.drift)}\n${body}`;
   }
   const { abs, root } = inProject(String(args.path ?? ""), projectDir);
   const rel = toRel(abs, root);
@@ -450,8 +481,10 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
     return `${rel}: ${d.rule} · confidence ${d.confidence.toFixed(2)} · band ${band} · ~${fmtTokens(tokens)} tokens if read whole.\n${d.reason}`;
   }
   if (name !== "snout_read") throw new Error(`Unknown tool: ${name}`);
-  if (d?.rule === "secret") throw new Error(`${rel} looks like a secret or credential. Ask the user before reading it.`);
-  if (d?.rule === "binary" || d?.rule === "binary-content") throw new Error(`${rel} is binary; reading it yields nothing usable.`);
+  const safety = tier0({ absPath: abs, projectDir: root, cfg: { ...cfg, alwaysAllow: [] } });
+  if (safety?.rule === "secret") throw new Error(`${safeText(rel)} looks like a secret or credential. Ask the user before reading it.`);
+  if (safety?.rule === "binary" || safety?.rule === "binary-content") throw new Error(`${safeText(rel)} is binary; reading it yields nothing usable.`);
+  if (safety?.rule === "crafted-path") throw new Error("Snout refuses paths with control characters.");
   const READ_MAX_BYTES = 16 * 1024 * 1024;
   if (bytes > READ_MAX_BYTES) throw new Error(`${rel} is ${(bytes / (1024 * 1024)).toFixed(1)} MB, above snout_read's ${READ_MAX_BYTES / (1024 * 1024)} MB safety cap.`);
 
@@ -481,6 +514,20 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
     return `${note} Showing lines 1–${n} of ${lines.length}.${map} Call snout_read again with offset and limit for other lines.${hint}\n\n${lines.slice(0, n).join("\n")}`;
   }
   return cap(text);
+}
+
+function summaryHeader(projectDir: string, count: number, body: string, drift?: HandoffDrift): string {
+  const project = safeText(scrub(basename(projectDir)), 55);
+  const branch = safeText(scrub(drift?.currentBranch ?? checkpointHead(projectDir).branch ?? "no branch"), 55);
+  const status = !drift ? "n/a" : drift.driftedFiles.length ? `${drift.driftedFiles.length} drifted` : "clean";
+  return `Snout · ${project} · ${branch} · SHA-256 ${status} · ${count} result${count === 1 ? "" : "s"} · ~${estimateTokens(Buffer.byteLength(body), "summary.md")} tokens`;
+}
+
+function withSummary(projectDir: string, body: string, count: number): string {
+  // Keep the existing heading and result line offsets for parsers.
+  const heading = body.indexOf("\n");
+  const header = summaryHeader(projectDir, count, body);
+  return cap(heading < 0 ? `${body} · ${header}` : `${body.slice(0, heading)} · ${header}${body.slice(heading)}`);
 }
 
 function readBoundedUtf8(abs: string, maxBytes: number): string {

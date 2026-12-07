@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.0 (2026-12-06)
+
+- **Multi-harness `snout init` auto-detect**: running `snout init` (or `--all`, `--dry-run`, `--json`)
+  detects installed workspaces and CLIs (`claude`, `codex`, `antigravity`/`agy`, `gemini`, `cursor`,
+  `vscode`) and configures hooks, MCP, and skills safely without touching unrelated entries. Adds
+  explicit opt-in Claude Desktop MCP registration (`snout init desktop` / `--desktop`, with
+  `--remove` and `SNOUT_CLAUDE_DESKTOP_CONFIG` override).
+- **Local task router & one-command handoffs**: `snout route "<task>"` (and read-only `snout_route`
+  MCP tool) classifies task shape locally (`fast`, `balanced`, `deep`) and recommends a harness and
+  configured model profile. `snout handoff to <agent>` renders a bounded ~450-token resume prompt
+  with live SHA-256 file-drift warnings (`--print`, `--copy`, `--json`).
+- **One-terminal multi-agent relay (`snout send`)**: `snout send <claude|codex|agy|gemini|auto> "<task>"`
+  automatically attaches the latest drift-checked handoff packet, routes `auto` to a runnable CLI
+  with explicit model profiles, parses Windows npm `.cmd` shims safely without `cmd.exe`, preserves
+  native tool permissions, and refreshes the handoff on clean exit (`--dry-run`, `--no-handoff`, `--json`).
+- **Local 4-tab Control Plane (`snout ui`)**: zero-dependency loopback web UI (`127.0.0.1`) with
+  strict `Host`/`Origin`/`X-Snout-Token`/CSP hardening and four views — Overview & Spend, Handoffs &
+  Route, Memory & Skills review inbox, and Context Audit with safe archive/restore.
+- **Upgraded read-only `snout audit context --json` & MCP headers**: adds Antigravity and Gemini
+  inventory, cross-harness duplicate detection (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`),
+  a 0–100 health score with projected 100-session savings, concise MCP summary headers, and stricter
+  symlink containment and secret/binary refusal even under `alwaysAllow`.
+- **Leaner shipped skills & strict CI claims check**: trimmed shipped skill/command markdown,
+  embedded the memory skill directly in the bundle, and enforced `npm run check:claims` in CI.
+
 ## 0.5.0 (2026-12-04)
 
 - First-class **Antigravity** continuity (`snout init antigravity` / `snout init agy`): installs the

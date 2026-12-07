@@ -12,6 +12,12 @@ Restart Claude Code, or run `/reload-plugins`.
 No account or API key is needed. After installation, Snout's default features run locally;
 the optional prompt coach and local memory-model download use the network only when enabled.
 
+From a project with the Snout CLI installed, use `snout init --dry-run --json` to preview
+detected harnesses and their config files. Run `snout init` to apply the plan. Claude Code
+still needs the plugin for lifecycle hooks. Run `snout init desktop` explicitly to add
+the project's MCP server to Claude Desktop. `SNOUT_CLAUDE_DESKTOP_CONFIG` overrides its
+config path.
+
 ## Check it is working
 
 ```text
@@ -22,6 +28,9 @@ the optional prompt coach and local memory-model download use the network only w
 [troubleshooting.md](troubleshooting.md).
 
 ## See what it found
+
+Run `snout ui` to open the local workspace dashboard for spend, handoffs, memory and context audits.
+Use `snout ui --no-open` to print the loopback URL without launching a browser.
 
 ```text
 /snout:report
@@ -67,6 +76,18 @@ one left off and its first prompt also gets a short note on where that session s
 (`snout memory leftoff off` turns it off). `snout memory` lists the records and shows
 whether agents used them. Using Codex in the same project too? `snout init codex` gives it the same
 memory, and each agent can search the other's records. More in [memory](memory.md).
+
+Use `snout route "debug the intermittent test" --from claude` for a local profile
+recommendation. `snout handoff to codex --print` gives you a bounded resume prompt with
+live file drift warnings. `--copy` tries the local clipboard and still prints the prompt.
+
+Run `snout send codex "Continue the retry fix"` to dispatch the task with the latest checkpoint.
+Use `auto` to route to an installed CLI, `--dry-run` to preview, or `--no-handoff` to send just the task.
+
+Run `snout audit context --json` for the health score and estimated tokens per session.
+The score uses instruction size, flagged waste and cross-harness overlap. The estimate
+uses the largest single-harness session. Copies read by different harnesses contribute to
+the overlap report without counting twice in one session.
 
 ## When it gets something wrong
 

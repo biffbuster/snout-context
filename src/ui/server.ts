@@ -1,0 +1,346 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { detectHarnesses, projectHarness } from "../agents/init.js";
+import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
+import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
+import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, prepareHandoff, targetHandoff } from "../context/handoff.js";
+import { routeInProject } from "../context/route.js";
+import { changeMode, starterPath } from "../gate/install.js";
+import { readDecisions } from "../ledger/store.js";
+import { dailyAggregates } from "../ledger/summary.js";
+import { cite } from "../memory/facts.js";
+import { scrub } from "../memory/history.js";
+import { approveLesson, editLesson, lessonCite, proposals, rejectLesson, replaceLesson } from "../memory/review.js";
+import { admit, addObservation, archiveObservation, deleteObservation, KINDS, listObservations, localViewer, MAX_TEXT, storesFor, supersedeObservation, userPrincipal, type ObsKind, type Observation } from "../memory/store.js";
+import { promote, promotionPreview, SKILL_NAME } from "../memory/skill.js";
+import { summarizeSpend } from "../spend/summary.js";
+import { readSpend, type SpendReadOptions } from "../spend/usage.js";
+import { containedPath, inside, projectTextFile } from "../util/project-file.js";
+import { looksCrafted, safeText } from "../util/safe.js";
+import { page, uiAssets } from "./page.js";
+
+const HOST = "127.0.0.1";
+export const UI_PORT = 4317;
+const SECURITY = {
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
+};
+const MAX_BODY = 16 * 1024;
+const MAX_TEXT_FILE = 2 * 1024 * 1024;
+const API = "application/json; charset=utf-8";
+const ENV_PATH = /(?:^|[/\\])\.env[^/\\]*(?:[/\\]|$)/i;
+const ID = /^o_[a-f0-9]{12}$/;
+const HANDOFF_ID = /^ho_[\w-]{6,64}$/;
+
+type Body = Record<string, unknown>;
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+// Display paths are relative. Free text still describes history, with credentials and local paths removed.
+function display(value: string): string {
+  return scrub(value)
+    .replace(/(?:[A-Za-z]:[/\\]|\\\\)[^\s"`'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b)[\w.~-][^\s"`'<>]*/gi, "[local path]")
+    .replace(/(?<![\w-])\.env[\w.-]*/gi, "[credential file]");
+}
+
+function responseData(value: unknown): unknown {
+  if (typeof value === "string") return display(value);
+  if (Array.isArray(value)) return value.map(responseData);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, responseData(item)]));
+  return value;
+}
+
+function safeFile(root: string, path: string, cfg: Config, opts: { missing?: boolean; directory?: boolean; max?: number } = {}): string | null {
+  try {
+    const local = containedPath(root, path);
+    const permitted = (rel: string) => !ENV_PATH.test(rel) && !looksCrafted(rel) && !/(?:^|[/\\])\.git(?:[/\\]|$)/i.test(rel);
+    const rel = relative(root, local);
+    if (!permitted(rel)) return null;
+    if (!existsSync(local)) return opts.missing ? local : null;
+    const actualRoot = realpathSync(root);
+    if (!permitted(relative(actualRoot, realpathSync(local)))) return null;
+    if (opts.directory) return statSync(local).isDirectory() ? local : null;
+    const text = projectTextFile(actualRoot, rel, opts.max ?? MAX_TEXT_FILE, cfg, true);
+    return text && !lstatSync(local).isSymbolicLink() ? text.abs : null;
+  } catch { return null; }
+}
+
+function text(body: Body, key: string, max: number, required = true): string | undefined {
+  const value = body[key];
+  if (value === undefined && !required) return undefined;
+  if (typeof value !== "string" || !value.trim() || value.length > max) throw new HttpError(400, `Provide ${key} (up to ${max} characters).`);
+  return value.trim();
+}
+
+function confirmed(body: Body): void {
+  if (body.confirmed !== true) throw new HttpError(400, "Confirm this change first.");
+}
+
+async function readBody(req: IncomingMessage): Promise<Body> {
+  if (req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") throw new HttpError(415, "Use application/json.");
+  if (Number(req.headers["content-length"]) > MAX_BODY) throw new HttpError(413, "Request is too large.");
+  const parts: Buffer[] = [];
+  let bytes = 0;
+  for await (const part of req.iterator({ destroyOnReturn: false })) {
+    bytes += part.length;
+    if (bytes > MAX_BODY) { req.resume(); throw new HttpError(413, "Request is too large."); }
+    parts.push(part);
+  }
+  try {
+    const body: unknown = JSON.parse(Buffer.concat(parts).toString("utf8"));
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
+    return body as Body;
+  } catch { throw new HttpError(400, "Expected a JSON object."); }
+}
+
+export interface UiOptions {
+  port?: number;
+  bin?: string;
+  configDir?: string;
+  spendRoots?: SpendReadOptions["roots"];
+}
+
+function projectApi(root: string, opts: UiOptions) {
+  const paths = resolvePaths(root, { projectOnly: true, readOnly: true });
+  const configRoot = resolve(opts.configDir ?? configDir());
+  const userFile = opts.configDir ? join(configRoot, "config.json") : resolve(userConfigPath({ readOnly: true }));
+  const spendCache: NonNullable<SpendReadOptions["cache"]> = Object.create(null);
+  const user = userPrincipal(root);
+  const rel = (path: string) => relative(root, path).split(sep).join("/");
+  const stores = storesFor(root, paths.snoutDir, configRoot);
+  const viewer = localViewer(root, stores.project, user);
+  const canSee = (o: Observation) => o.project === stores.project && admit({ ...o, status: "active" }, [viewer], stores.project);
+  const expose = (o: Observation) => ({
+    id: o.id, kind: o.kind, status: o.status, scope: o.scope, text: o.text, created: o.created, updated: o.updated,
+    citation: o.lesson ? lessonCite(o) : cite(o),
+    evidence: o.lesson?.checked ?? o.source.evidence,
+    lesson: o.lesson ? { basis: o.lesson.basis, applies: o.lesson.applies, check: o.lesson.check, review: o.lesson.review?.verdict } : undefined,
+  });
+  const matches: Record<string, (body: Body, url: URL, config: Config, safe: Config) => unknown> = {
+    "GET /api/overview": (_, _url, cfg, safe) => {
+      const audit = auditResult(safe);
+      const now = new Date();
+      const since = new Date(now.getTime() - 29 * 86_400_000).toISOString().slice(0, 10);
+      const prices = safeFile(configRoot, join(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : undefined;
+      const rows = [...readSpend(root, null, prices, {
+        roots: opts.spendRoots, cache: spendCache,
+        allow: (dir, file, directory) => !!safeFile(dir, file, safe, { directory, max: 256 * 1024 * 1024 }),
+      }).values()].flat();
+      const { requests, costUsd, tokens, unpriced, byModel } = summarizeSpend(rows, since, now, prices);
+      const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
+      const daily = dailyAggregates(ledger ? readDecisions(ledger, 20_000) : [], since);
+      return { project: basename(root), branch: checkpointHead(root).branch ?? null, mode: cfg.mode, harnesses: detectHarnesses(root),
+        spend: { requests, costUsd, tokens, unpriced, byModel }, heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
+        pendingProposals: proposals(memory(safe)).filter(canSee).length,
+        latestHandoff: recent(safe, 1)[0] ?? null, health: audit.totals, findings: audit.files.filter((f) => f.flags.length).slice(0, 5),
+        overlaps: audit.crossHarnessDuplicates.slice(0, 5) };
+    },
+    "POST /api/mode": (body, _url, cfg, safe) => {
+      const next = body.mode;
+      if (next !== "observe" && next !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
+      for (const file of [paths.config, join(root, ".claude", "settings.json"), join(root, ".claude", "settings.local.json")]) {
+        const path = mustFile(root, file, safe, true);
+        if (!existsSync(path)) continue;
+        try {
+          const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+        } catch { throw new HttpError(400, "Review the existing JSON settings before changing mode."); }
+      }
+      if (next === "enforce" && cfg.fastHooks !== false) mustFile(configRoot, starterPath(configRoot), safe, true);
+      const message = changeMode(paths, next, opts.bin ?? fileURLToPath(new URL("./snout.mjs", import.meta.url)), { configRoot, fastHooks: cfg.fastHooks !== false });
+      const mode = load().mode;
+      return { mode, message: mode === next ? message : `Saved ${next}. An environment override keeps the effective mode at ${mode}.` };
+    },
+    "GET /api/handoffs": (_, _url, _cfg, safe) => {
+      const handoffs = recent(safe, 20);
+      const latest = handoffs[0];
+      const preview = latest && targetHandoff("codex", latest, root, safe);
+      return { handoffs, latest: latest && preview ? { ...latest, preview: preview.prompt, tokensEst: preview.tokensEst } : null };
+    },
+    "POST /api/handoffs/render": (body, _url, _cfg, safe) => {
+      const target = projectHarness(text(body, "target", 32));
+      const source = text(body, "from", 32, false), from = projectHarness(source);
+      const id = text(body, "id", 68, false);
+      const objective = text(body, "objective", 2_000, false);
+      if (!target || target === "vscode" || (source && !from) || (id && !HANDOFF_ID.test(id)) || (id && objective)) throw new HttpError(400, "Choose a valid harness and either an objective or a checkpoint.");
+      checkRecords(".snout/handoffs");
+      return prepareHandoff(paths, safe, { target, id, from, objective: objective && display(objective) });
+    },
+    "POST /api/route": (body, _url, cfg) => routeInProject(root, text(body, "task", 8_000)!, text(body, "from", 32, false), cfg.routeProfiles),
+    "GET /api/memory": (_, url, _cfg, safe) => {
+      const s = memory(safe);
+      const q = (url.searchParams.get("q") ?? "").slice(0, 240).trim().toLowerCase();
+      const kind = url.searchParams.get("kind");
+      const entries = listObservations(s).filter((o) => canSee(o) && o.status !== "proposed")
+        .filter((o) => (!kind || o.kind === kind) && (!q || display(`${o.text} ${o.source.evidence ?? ""} ${o.lesson?.applies ?? ""}`).toLowerCase().includes(q)));
+      return { observations: entries.slice(0, 150).map(expose), total: entries.length, proposals: proposals(s).filter(canSee).slice(0, 100).map(expose) };
+    },
+    "POST /api/memory/create": (body, _url, _cfg, safe) => {
+      const kind = text(body, "kind", 16) as ObsKind;
+      if (!KINDS.includes(kind)) throw new HttpError(400, "Choose a supported memory kind.");
+      return expose(addObservation(memory(safe), user, { kind, text: safeText(display(text(body, "text", MAX_TEXT)!), MAX_TEXT), via: "manual" }));
+    },
+    "POST /api/memory/action": (body, _url, _cfg, safe) => {
+      const s = memory(safe);
+      const id = text(body, "id", 14)!;
+      const action = text(body, "action", 24);
+      const entry = ID.test(id) ? listObservations(s).find((o) => o.id === id && canSee(o)) : undefined;
+      if (!entry) throw new HttpError(404, "No such project memory entry.");
+      const clean = (key: string, max: number, required = true) => {
+        const value = text(body, key, max, required);
+        return value === undefined ? undefined : safeText(display(value), max);
+      };
+      if (action === "approve") return expose(approveLesson(s, id));
+      if (action === "reject") return expose(rejectLesson(s, id, clean("note", 200, false)));
+      if (action === "edit") {
+        if (entry.status === "proposed") return expose(editLesson(s, id, { text: clean("text", 240, false), applies: clean("applies", 200, false) }));
+        if (entry.lesson) return expose(replaceLesson(s, user, id, clean("text", 240)!, clean("applies", 200, false)));
+        return expose(supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+      }
+      if (action === "supersede") {
+        if (entry.status !== "active") throw new HttpError(400, "Choose an active memory entry.");
+        return expose(entry.lesson ? replaceLesson(s, user, id, clean("text", 240)!) : supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+      }
+      if (action === "delete" || action === "archive") {
+        confirmed(body);
+        if (action === "delete") { deleteObservation(s, id); return { deleted: id }; }
+        return expose(archiveObservation(s, id)!);
+      }
+      if (action === "promote") {
+        const name = text(body, "name", 41)!;
+        if (!SKILL_NAME.test(name)) throw new HttpError(400, "Use a lowercase skill name with digits or dashes.");
+        for (const dir of [".agents", ".claude"]) mustFile(root, join(root, dir, "skills", name, "SKILL.md"), safe, true);
+        const preview = promotionPreview(root, s, [id], name);
+        if (preview.files.some((f) => display(f.content) !== f.content)) throw new HttpError(400, "Remove credentials or absolute paths from the lesson before promoting.");
+        const code = text(body, "code", 8, false);
+        if (code) {
+          confirmed(body);
+          return { paths: promote(preview, code).map(rel) };
+        }
+        return { code: preview.code, files: preview.files.map((f) => ({ path: rel(f.path), content: f.content, replaces: f.existing !== null })) };
+      }
+      throw new HttpError(400, "Unknown memory action.");
+    },
+    "GET /api/audit": (_, _url, _cfg, safe) => ({ ...auditResult(safe), archives: archives(safe) }),
+    "POST /api/audit/archive": (body, _url, _cfg, safe) => {
+      confirmed(body);
+      if (!Array.isArray(body.paths) || !body.paths.length || body.paths.length > 50 || !body.paths.every((p) => typeof p === "string" && archiveRel(p))) throw new HttpError(400, "Choose project-relative files to archive.");
+      checkRecords(".snout/archive");
+      for (const path of body.paths) mustFile(root, join(root, path), safe);
+      return archiveFiles(root, body.paths);
+    },
+    "POST /api/audit/restore": (body, _url, _cfg, safe) => {
+      confirmed(body);
+      const id = text(body, "id", 40)!;
+      if (!archives(safe).some((archive) => archive.id === id)) throw new HttpError(404, "No restorable archive with that id.");
+      return restoreArchive(root, id);
+    },
+  };
+
+  function mustFile(base: string, path: string, cfg: Config, missing = false) {
+    const safe = safeFile(base, path, cfg, { missing });
+    if (!safe) throw new HttpError(400, "File must be a safe text file inside its project or record directory.");
+    return safe;
+  }
+  function load() {
+    const config = safeFile(root, paths.config, DEFAULTS) ?? "";
+    return loadConfig({ ...paths, config }, { readOnly: true, userFile: safeFile(dirname(userFile), userFile, DEFAULTS) ?? "" });
+  }
+  function checkRecords(dir: string) { containedPath(root, join(root, dir)); }
+  function memory(cfg: Config) {
+    return { ...stores, fileGuard(file: string, write: boolean) {
+      const base = inside(root, file) ? root : configRoot;
+      const directory = [stores.privateDir, stores.globalDir, stores.sharedDir].includes(file);
+      return safeFile(base, file, cfg, { directory, missing: write });
+    } };
+  }
+  function recent(cfg: Config, limit: number) {
+    checkRecords(".snout/handoffs");
+    return listHandoffs(paths.snoutDir, { limit, cfg }).map((packet) => handoffView({ packet, drift: checkHandoffDrift(root, packet, cfg) }, root, cfg));
+  }
+  function auditResult(cfg: Config) {
+    return { ...toJson(auditContext(root, { cfg, projectOnly: true })), projectDir: basename(root) };
+  }
+  function archiveRel(path: string) {
+    return !!path && path.length <= 512 && !isAbsolute(path) && !/^(?:[A-Za-z]:|[/\\])/.test(path) && !looksCrafted(path) &&
+      !path.split(/[/\\]/).some((part) => /^(?:\.\.?|\.env.*|\.snout|\.git)$/i.test(part));
+  }
+  function archives(cfg: Config) {
+    checkRecords(".snout/archive");
+    return listArchives(root).filter((archive) => archive.files.every((f) => {
+      if (!archiveRel(f.path)) return false;
+      const base = join(root, ".snout", "archive", archive.id);
+      return !!safeFile(root, join(base, f.path), cfg, { missing: true }) &&
+        !!safeFile(root, join(root, f.path), cfg, { missing: true });
+    }));
+  }
+  return async (req: IncomingMessage, url: URL) => {
+    const run = matches[`${req.method} ${url.pathname}`];
+    if (!run) throw new HttpError(404, "Unknown endpoint.");
+    const body = req.method === "POST" ? await readBody(req) : {};
+    const cfg = load();
+    const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
+    return run(body, url, cfg, safe);
+  };
+}
+
+/** Bind one project to loopback. Tests can ask the OS for a port and close the returned server. */
+export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
+  const root = realpathSync(projectDir);
+  if (!statSync(root).isDirectory()) throw new Error("Choose a project directory.");
+  const token = randomBytes(24).toString("hex");
+  const tokenBytes = Buffer.from(token);
+  let port = opts.port ?? UI_PORT;
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) throw new Error("Port must be an integer from 0 to 65535.");
+  const api = projectApi(root, opts);
+  const [{ createServer }, assets] = await Promise.all([import("node:http"), uiAssets()]);
+  const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, async (req: IncomingMessage, res: ServerResponse) => {
+    const send = (status: number, content: string, mime = API) => {
+      res.writeHead(status, { ...SECURITY, "Content-Type": mime });
+      res.end(content);
+    };
+    try {
+      const host = req.headers.host;
+      if (req.headersDistinct.host?.length !== 1 || (host !== `${HOST}:${port}` && host !== `localhost:${port}`)) throw new HttpError(403, "Host rejected.");
+      const path = req.url ?? "";
+      if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) throw new HttpError(400, "Invalid request target.");
+      const origin = `http://${host}`;
+      const url = new URL(path, origin);
+      if (url.pathname.startsWith("/api/") || path.startsWith("/api/")) {
+        if (req.headers.origin !== undefined && req.headers.origin !== origin) throw new HttpError(403, "Origin rejected.");
+        const sent = Buffer.from(String(req.headers["x-snout-token"] ?? ""));
+        if (req.headersDistinct["x-snout-token"]?.length !== 1 || sent.length !== tokenBytes.length || !timingSafeEqual(sent, tokenBytes)) throw new HttpError(403, "Token rejected.");
+        return send(200, JSON.stringify(responseData(await api(req, url))));
+      }
+      if (req.method === "GET" && url.pathname === "/") return send(200, page(token), "text/html; charset=utf-8");
+      if (req.method === "GET" && url.pathname === "/ui.js") return send(200, assets.script, "text/javascript; charset=utf-8");
+      if (req.method === "GET" && url.pathname === "/ui.css") return send(200, assets.style, "text/css; charset=utf-8");
+      throw new HttpError(404, "Not found.");
+    } catch (err) {
+      if (res.destroyed) return;
+      req.resume();
+      const e = err instanceof Error ? err : new Error("Request failed.");
+      const status = e instanceof HttpError ? e.status : (e as NodeJS.ErrnoException).code ? 500 : 400;
+      send(status, JSON.stringify({ error: status === 500 ? "The local operation could not complete. Check file permissions." : safeText(display(e.message), 280) }));
+    }
+  });
+  const listen = (n: number) => new Promise<void>((done, fail) => {
+    server.once("error", fail);
+    server.listen(n, HOST, () => { server.off("error", fail); done(); });
+  });
+  try { await listen(port); } catch (err) {
+    if (opts.port !== undefined || (err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+    await listen(0);
+  }
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Could not bind the UI to loopback.");
+  port = address.port;
+  return { server, url: `http://${HOST}:${port}`, port };
+}

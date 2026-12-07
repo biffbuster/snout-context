@@ -6,16 +6,21 @@
  * `<snoutDir>/handoffs/` with SHA-256 file hashes so the receiving agent immediately sees
  * which files or decisions drifted on disk since the handoff was written.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { projectHarness, type ProjectHarness } from "../agents/init.js";
 import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
-import type { Config } from "../config.js";
+import type { Config, Paths } from "../config.js";
 import type { SessionAgent } from "../types.js";
 import { writeAtomic } from "../util/atomic.js";
-import { projectTextFile } from "../util/project-file.js";
-import { safeText } from "../util/safe.js";
+import { containedPath, inside, projectTextFile } from "../util/project-file.js";
+import { looksCrafted, safeText } from "../util/safe.js";
+import { scrub } from "../memory/history.js";
+import { estimateTokens, ratioFor } from "../ledger/tokens.js";
+import { recordedSession } from "../ledger/store.js";
+import { cardsDir, readCard, workingState } from "../memory/memory.js";
 
 export interface HandoffFileRef {
   path: string;
@@ -85,14 +90,21 @@ export interface LoadedHandoff {
 }
 
 const SAFE_ID = /^ho_[A-Za-z0-9_-]{6,64}$/;
+export const isHandoffId = (id: string): boolean => SAFE_ID.test(id);
+const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const MAX_HASH_BYTES = 2 * 1024 * 1024;
+const MAX_PACKET_BYTES = 128 * 1024;
 const normRel = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+const safeRel = (path: string) => !!path && !/^(?:[A-Za-z]:|\/)/.test(path) && !path.split("/").includes("..") && !looksCrafted(path) && scrub(path) === path;
+const isHash = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{16}|[a-f0-9]{64})$/i.test(value);
+const cleanText = (text: string, max: number) => safeText(scrub(text), max);
 
 export const handoffsDir = (snoutDir: string): string => join(snoutDir, "handoffs");
 
 function gitValue(projectDir: string, args: string[]): string | undefined {
   try {
-    const out = execFileSync("git", args, { cwd: projectDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000 }).trim();
+    const out = execFileSync("git", args, { cwd: projectDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 3000,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" } }).trim();
     return out || undefined;
   } catch {
     return undefined;
@@ -107,25 +119,61 @@ function looseGitValue(root: string, path: string): string | undefined {
   return stat.isFile() && stat.size <= 1024 ? readFileSync(file, "utf8").trim() : undefined;
 }
 
-function checkpointHead(root: string): { branch?: string; commit?: string } {
-  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+type CheckoutHead = { branch?: string; commit?: string };
+
+function readGitHead(git: string, common: string, packed = false): CheckoutHead {
+  const head = looseGitValue(git, "HEAD");
+  if (head && OID.test(head)) return { branch: "HEAD", commit: head.slice(0, 12) };
+  const ref = /^ref: (refs\/heads\/[^\x00-\x20\x7f]+)$/.exec(head ?? "")?.[1];
+  if (!ref) return {};
+  const branch = ref.slice("refs/heads/".length);
+  let value: string | undefined;
+  try { value = looseGitValue(common, ref); } catch { /* unborn branch or packed ref */ }
+  if (!value && packed) {
+    try {
+      const file = containedPath(common, join(common, "packed-refs"));
+      const stat = statSync(file);
+      if (stat.isFile() && stat.size <= 4 * 1024 * 1024) {
+        const line = readFileSync(file, "utf8").split(/\r?\n/).find((row) => row.slice(row.indexOf(" ") + 1) === ref);
+        value = line?.split(" ")[0];
+      }
+    } catch { /* no readable packed ref */ }
+  }
+  return { branch, ...(value && OID.test(value) ? { commit: value.slice(0, 12) } : {}) };
+}
+
+/** Read ordinary and linked checkouts without launching Git, for strictly read-only previews. */
+export function checkpointHead(root: string, noSpawn = false): CheckoutHead {
+  if (noSpawn) {
+    try {
+      let dir = realpathSync(root);
+      while (!existsSync(join(dir, ".git"))) {
+        if (dir === dirname(dir)) return {};
+        dir = dirname(dir);
+      }
+      const marker = realpathSync(containedPath(dir, join(dir, ".git")));
+      if (statSync(marker).isDirectory()) return readGitHead(marker, marker, true);
+      const pointer = /^gitdir: (.+)$/.exec(looseGitValue(dir, ".git") ?? "")?.[1];
+      if (!pointer) return {};
+      const git = realpathSync(resolve(dir, pointer));
+      const common = existsSync(join(git, "commondir")) ? looseGitValue(git, "commondir") : undefined;
+      return readGitHead(git, common ? realpathSync(resolve(git, common)) : git, true);
+    } catch { return {}; }
+  }
   try {
     // Regular clones with a loose branch ref are the common case. Use Git for worktrees,
     // packed refs, nested project roots and alternate Git storage formats.
     const git = join(root, ".git");
     if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && realpathSync(git) === git) {
-      const head = looseGitValue(git, "HEAD");
-      if (head && oid.test(head)) return { branch: "HEAD", commit: head.slice(0, 12) };
-      const ref = /^ref: (refs\/heads\/[^\x00-\x1f]+)$/.exec(head ?? "")?.[1];
-      const value = ref ? looseGitValue(git, ref) : undefined;
-      if (ref && value && oid.test(value)) return { branch: ref.slice("refs/heads/".length), commit: value.slice(0, 12) };
+      const head = readGitHead(git, git);
+      if (head.commit) return head;
     }
   } catch { /* Git resolves all remaining checkout layouts */ }
   const format = "%H%x1f%(decorate:prefix=,suffix=,separator=%x1f,pointer=%x1e)";
   const line = gitValue(root, ["log", "-1", `--format=${format}`, "--decorate=full", "--decorate-refs=HEAD",
     "--decorate-refs=refs/heads/*", "HEAD"]);
   const [hash, ...refs] = line?.split("\x1f") ?? [];
-  if (!hash || !oid.test(hash)) return {};
+  if (!hash || !OID.test(hash)) return { branch: gitValue(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) };
   const prefix = "HEAD\x1erefs/heads/";
   const branch = refs.find((ref) => ref.startsWith(prefix))?.slice(prefix.length) ??
     (refs.includes("HEAD") ? "HEAD" : gitValue(root, ["rev-parse", "--abbrev-ref", "HEAD"]));
@@ -149,7 +197,7 @@ function cleanList(items: string[] | undefined, maxItems: number, maxLen: number
   const out: string[] = [];
   for (const raw of items) {
     if (typeof raw !== "string") continue;
-    const text = safeText(raw, maxLen);
+    const text = cleanText(raw, maxLen);
     if (!text) continue;
     const key = text.toLowerCase();
     if (seen.has(key)) continue;
@@ -167,7 +215,7 @@ function makeId(now = new Date()): string {
 
 /** Writes an atomic, versioned HandoffPacket v2 to `<snoutDir>/handoffs/<id>.json`. */
 export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string } = {}): HandoffPacket {
-  const objective = safeText(input.objective ?? "", 2000);
+  const objective = cleanText(input.objective ?? "", 2000).trim();
   if (!objective) throw new Error("handoff objective is required");
 
   const now = new Date();
@@ -182,11 +230,11 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     const rawPath = typeof entry === "string" ? entry : entry?.path;
     if (typeof rawPath !== "string") continue;
     const rel = normRel(rawPath);
-    if (!rel || seenFiles.has(rel.toLowerCase())) continue;
+    if (!safeRel(rel) || seenFiles.has(rel.toLowerCase())) continue;
     seenFiles.add(rel.toLowerCase());
-    const explicitHash = typeof entry === "object" && typeof entry.sha256 === "string" ? entry.sha256 : undefined;
+    const explicitHash = typeof entry === "object" && isHash(entry.sha256) ? entry.sha256 : undefined;
     const hashed = hashProjectFile(root, rel, opts.cfg);
-    if (opts.sessionId && !hashed.exists) continue;
+    if (!hashed.exists) continue;
     const sha256 = hashed.exists ? explicitHash ?? hashed.sha256 : undefined;
     changedFiles.push(sha256 ? { path: rel, sha256 } : { path: rel });
     if (changedFiles.length >= 40) break;
@@ -194,9 +242,11 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
 
   const decisions: HandoffDecision[] = [];
   for (const d of input.decisions ?? []) {
-    const text = safeText(typeof d === "string" ? d : d?.text ?? "", 400);
+    const text = cleanText(typeof d === "string" ? d : d?.text ?? "", 400);
     if (!text) continue;
-    const files = typeof d === "object" && Array.isArray(d.files) ? cleanList(d.files.map(normRel), 8, 160) : undefined;
+    const files = typeof d === "object" && Array.isArray(d.files)
+      ? cleanList(d.files.filter((path) => typeof path === "string").map(normRel).filter((path) => safeRel(path) && hashProjectFile(root, path, opts.cfg).exists), 8, 160)
+      : undefined;
     decisions.push(files?.length ? { text, files } : { text });
     if (decisions.length >= 12) break;
   }
@@ -205,10 +255,10 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     v: 2,
     id: opts.sessionId ? `ho_auto_${createHash("sha256").update(opts.sessionId).digest("hex").slice(0, 32)}` : makeId(now),
     createdAt: now.toISOString(),
-    ...(branch ? { branch: safeText(branch, 120) } : {}),
-    ...(baseCommit ? { baseCommit: safeText(baseCommit, 40) } : {}),
-    sourceHarness: safeText(input.sourceHarness || "unknown", 40) || "unknown",
-    ...(input.sourceModel ? { sourceModel: safeText(input.sourceModel, 80) } : {}),
+    ...(branch ? { branch: cleanText(branch, 120) } : {}),
+    ...(baseCommit ? { baseCommit: cleanText(baseCommit, 64) } : {}),
+    sourceHarness: cleanText(input.sourceHarness || "unknown", 40) || "unknown",
+    ...(input.sourceModel ? { sourceModel: cleanText(input.sourceModel, 80) } : {}),
     ...(opts.sessionId ? { auto: true, sessionId: opts.sessionId } : {}),
     objective,
     hardConstraints: cleanList(input.hardConstraints, 12, 320),
@@ -216,8 +266,8 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     ...(input.testStatus?.command
       ? {
           testStatus: {
-            command: safeText(input.testStatus.command, 200),
-            result: safeText(input.testStatus.result ?? "", 200),
+            command: cleanText(input.testStatus.command, 200),
+            result: cleanText(input.testStatus.result ?? "", 200),
             passed: Boolean(input.testStatus.passed),
           },
         }
@@ -229,12 +279,14 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     nextPointers: cleanList(input.nextPointers, 10, 200),
   };
 
-  const dir = handoffsDir(snoutDir);
+  if (inside(projectDir, snoutDir)) containedPath(projectDir, snoutDir);
+  const dir = containedPath(snoutDir, handoffsDir(snoutDir));
+  const file = containedPath(snoutDir, join(dir, `${packet.id}.json`));
   mkdirSync(dir, { recursive: true });
-  const file = join(dir, `${packet.id}.json`);
   if (packet.auto) {
     try {
-      const previous = JSON.parse(readFileSync(file, "utf8")) as HandoffPacket;
+      const previous = readPacket(snoutDir, file, opts.cfg);
+      if (!previous) throw new Error("No previous packet");
       if (JSON.stringify(previous) === JSON.stringify({ ...packet, createdAt: previous.createdAt })) return previous;
     } catch { /* first checkpoint or an unreadable prior packet */ }
   }
@@ -267,35 +319,45 @@ export function handoffFromFacts(
 }
 
 /** Lists stored v2 handoffs, newest first. */
-export function listHandoffs(snoutDir: string, opts: { branch?: string; limit?: number } = {}): HandoffPacket[] {
-  const dir = handoffsDir(snoutDir);
+export function listHandoffs(snoutDir: string, opts: { branch?: string; limit?: number; cfg?: Config } = {}): HandoffPacket[] {
+  const dir = containedPath(snoutDir, handoffsDir(snoutDir));
   if (!existsSync(dir)) return [];
   const packets: HandoffPacket[] = [];
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as HandoffPacket;
-      if (parsed?.v === 2 && typeof parsed.id === "string" && typeof parsed.objective === "string" &&
-          typeof parsed.createdAt === "string" && Array.isArray(parsed.changedFiles) &&
-          parsed.changedFiles.every((f) => typeof f?.path === "string") &&
-          Array.isArray(parsed.decisions) && parsed.decisions.every((d) => typeof d?.text === "string" &&
-            (!d.files || Array.isArray(d.files) && d.files.every((f) => typeof f === "string"))) &&
-          [parsed.hardConstraints, parsed.openTasks, parsed.unresolvedErrors, parsed.triedAndFailed, parsed.nextPointers]
-            .every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"))) {
-        if (!opts.branch || parsed.branch === opts.branch) packets.push(parsed);
-      }
-    } catch {
-      /* skip corrupt packet */
-    }
+    const parsed = readPacket(snoutDir, join(dir, name), opts.cfg);
+    if (parsed && (!opts.branch || parsed.branch === opts.branch)) packets.push(parsed);
   }
   packets.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   return opts.limit ? packets.slice(0, Math.max(1, opts.limit)) : packets;
 }
 
+function readPacket(snoutDir: string, file: string, cfg?: Config): HandoffPacket | null {
+  try {
+    const target = containedPath(snoutDir, file);
+    const local = projectTextFile(realpathSync(snoutDir), relative(snoutDir, target), MAX_PACKET_BYTES, cfg, true);
+    if (!local) return null;
+    const parsed = JSON.parse(readFileSync(local.abs, "utf8")) as HandoffPacket;
+    if (parsed?.v === 2 && typeof parsed.id === "string" && SAFE_ID.test(parsed.id) && typeof parsed.objective === "string" &&
+          typeof parsed.sourceHarness === "string" &&
+          [parsed.branch, parsed.baseCommit, parsed.sourceModel].every((value) => value === undefined || typeof value === "string") &&
+          (!parsed.testStatus || (typeof parsed.testStatus.command === "string" && typeof parsed.testStatus.result === "string")) &&
+          typeof parsed.createdAt === "string" && Array.isArray(parsed.changedFiles) &&
+          parsed.changedFiles.every((f) => typeof f?.path === "string" && (f.sha256 === undefined || typeof f.sha256 === "string")) &&
+          Array.isArray(parsed.decisions) && parsed.decisions.every((d) => typeof d?.text === "string" &&
+            (!d.files || Array.isArray(d.files) && d.files.every((f) => typeof f === "string"))) &&
+          [parsed.hardConstraints, parsed.openTasks, parsed.unresolvedErrors, parsed.triedAndFailed, parsed.nextPointers]
+            .every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"))) {
+      return parsed;
+    }
+  } catch { /* skip unreadable or corrupt packets */ }
+  return null;
+}
+
 /** Compares a handoff's recorded branch, HEAD, and SHA-256 hashes against the live repository. */
-export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg?: Config): HandoffDrift {
+export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg?: Config, head?: CheckoutHead): HandoffDrift {
   const root = existsSync(projectDir) ? realpathSync(projectDir) : resolve(projectDir);
-  const { branch: currentBranch, commit: currentCommit } = checkpointHead(root);
+  const { branch: currentBranch, commit: currentCommit } = head ?? checkpointHead(root);
   const branchChanged = !!(packet.branch && currentBranch && packet.branch !== currentBranch);
   const commitChanged = !!(packet.baseCommit && currentCommit && !currentCommit.startsWith(packet.baseCommit) && !packet.baseCommit.startsWith(currentCommit));
   const driftedFiles: { path: string; reason: "modified" | "missing" }[] = [];
@@ -333,23 +395,118 @@ export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg
 export function loadLatestHandoff(
   projectDir: string,
   snoutDir: string,
-  opts: { branch?: string; id?: string; cfg?: Config; select?: (packet: HandoffPacket) => boolean } = {},
+  opts: { branch?: string; id?: string; cfg?: Config; head?: CheckoutHead; select?: (packet: HandoffPacket) => boolean } = {},
 ): LoadedHandoff | null {
+  if (inside(projectDir, snoutDir)) containedPath(projectDir, snoutDir);
   if (opts.id) {
     if (!SAFE_ID.test(opts.id)) throw new Error(`Invalid handoff id: ${safeText(opts.id, 60)}`);
     const file = join(handoffsDir(snoutDir), `${opts.id}.json`);
-    if (!existsSync(file)) return null;
-    const packet = JSON.parse(readFileSync(file, "utf8")) as HandoffPacket;
-    if (packet.v !== 2) return null;
-    return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg) };
+    const packet = readPacket(snoutDir, file, opts.cfg);
+    if (!packet || packet.id !== opts.id) return null;
+    return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg, opts.head) };
   }
 
-  const packets = listHandoffs(snoutDir);
+  const packets = listHandoffs(snoutDir, { cfg: opts.cfg });
   const all = opts.select ? packets.filter(opts.select) : packets;
   if (!all.length) return null;
-  const targetBranch = opts.select ? opts.branch : opts.branch ?? gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const targetBranch = opts.branch ?? (opts.select ? undefined : opts.head ? opts.head.branch : gitValue(projectDir, ["rev-parse", "--abbrev-ref", "HEAD"]));
   const chosen = (targetBranch ? all.find((p) => p.branch === targetBranch) : undefined) ?? all[0]!;
-  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen, opts.cfg) };
+  return { packet: chosen, drift: checkHandoffDrift(projectDir, chosen, opts.cfg, opts.head) };
+}
+
+/** Safe view for model-facing renders. */
+export function handoffView(loaded: LoadedHandoff, projectDir: string, cfg?: Config, compact = false): LoadedHandoff {
+  const { packet, drift } = loaded;
+  const allowed = new Set<string>();
+  for (const file of packet.changedFiles) {
+    const path = normRel(file.path);
+    if (!safeRel(path)) continue;
+    try {
+      const abs = containedPath(projectDir, join(projectDir, path));
+      if (projectTextFile(realpathSync(projectDir), path, MAX_HASH_BYTES, cfg) ||
+          (!existsSync(abs) && file.sha256 && drift.driftedFiles.some((entry) => entry.path === file.path))) allowed.add(file.path);
+    } catch { /* refused path */ }
+  }
+  const view: HandoffPacket = {
+    v: 2, id: packet.id, createdAt: cleanText(packet.createdAt, 32),
+    branch: packet.branch && cleanText(packet.branch, 80), baseCommit: packet.baseCommit && cleanText(packet.baseCommit, 64),
+    sourceHarness: cleanText(packet.sourceHarness, 32), sourceModel: packet.sourceModel && cleanText(packet.sourceModel, 60),
+    objective: cleanText(packet.objective, compact ? 320 : 2_000),
+    hardConstraints: cleanList(packet.hardConstraints, compact ? 4 : 12, compact ? 140 : 320),
+    changedFiles: packet.changedFiles.filter((file) => allowed.has(file.path)).slice(0, compact ? 8 : 40)
+      .map(({ path, sha256 }) => ({ path: cleanText(path, 100), sha256: isHash(sha256) ? sha256 : undefined })),
+    testStatus: packet.testStatus && { command: cleanText(packet.testStatus.command, 100), result: cleanText(packet.testStatus.result, 100), passed: !!packet.testStatus.passed },
+    unresolvedErrors: cleanList(packet.unresolvedErrors, compact ? 2 : 6, compact ? 120 : 260),
+    openTasks: cleanList(packet.openTasks, compact ? 3 : 12, compact ? 120 : 240),
+    decisions: packet.decisions.slice(0, compact ? 3 : 12).map((d) => ({ text: cleanText(d.text, compact ? 120 : 400), files: d.files?.filter((path) => allowed.has(path)).map((path) => cleanText(path, 100)) })),
+    triedAndFailed: cleanList(packet.triedAndFailed, compact ? 2 : 10, compact ? 120 : 260),
+    nextPointers: cleanList(packet.nextPointers, compact ? 2 : 10, compact ? 100 : 200),
+  };
+  const driftView = { ...drift, currentBranch: drift.currentBranch && cleanText(drift.currentBranch, 80),
+    driftedFiles: drift.driftedFiles.map((file) => ({ ...file, path: allowed.has(file.path) ? cleanText(file.path, 100) : "[unavailable file]" })) };
+  return { packet: view, drift: driftView };
+}
+
+/** Stable stored text first, live drift last. */
+export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, projectDir: string, cfg?: Config) {
+  const view = handoffView(loaded, projectDir, cfg, true);
+  const prefix = `Resume in ${target}. Use the following project checkpoint as evidence.\n\n`;
+  const budget = Math.floor(450 * ratioFor("resume.md"));
+  const prompt = prefix + renderHandoff(view.packet, view.drift, budget - Buffer.byteLength(prefix), { dirty: new Set(), utf8: true });
+  return { target, ...view, prompt, tokensEst: estimateTokens(Buffer.byteLength(prompt), "resume.md") };
+}
+
+/** Render an existing checkpoint or capture the current work, for CLI and UI. */
+export function prepareHandoff(paths: Paths, cfg: Config, request: { target: ProjectHarness; from?: ProjectHarness; objective?: string; id?: string }) {
+  const { projectDir, snoutDir } = paths;
+  const { target, from, objective, id } = request;
+  const storeRoot = inside(projectDir, snoutDir) ? projectDir : snoutDir;
+  containedPath(storeRoot, paths.config);
+  const loaded = objective ? null : loadLatestHandoff(projectDir, snoutDir, {
+    cfg, id,
+    ...(from ? { branch: checkpointHead(projectDir).branch, select: (p: HandoffPacket) => projectHarness(p.sourceHarness) === from } : {}),
+  });
+  if (loaded) {
+    if (from && projectHarness(loaded.packet.sourceHarness) !== from) throw new Error("This checkpoint was written by another harness.");
+    return targetHandoff(target, loaded, projectDir, cfg);
+  }
+  if (id && !objective) throw new Error("Checkpoint no longer exists.");
+  const ws = workingState(projectDir);
+  let card: ReturnType<typeof readCard> = null;
+  try {
+    containedPath(storeRoot, paths.state);
+    const root = realpathSync(snoutDir);
+    const state = projectTextFile(root, "state.json", 128 * 1024, cfg, true);
+    const session = state && recordedSession(state.abs);
+    if (session) {
+      const file = join(cardsDir(snoutDir), `${session.replace(/[^\w.-]/g, "_").slice(0, 80)}.json`);
+      containedPath(storeRoot, file);
+      const candidate = projectTextFile(root, relative(snoutDir, file), 128 * 1024, cfg, true) ? readCard(snoutDir, session) : null;
+      if (candidate?.session === session && (!from || candidate.agent === from) &&
+          (!candidate.branch || !ws.branch || candidate.branch === ws.branch)) card = candidate;
+    }
+  } catch { /* use working tree state when no session is available */ }
+  const packet = writeHandoff(projectDir, snoutDir, {
+    objective: objective ?? card?.request ?? card?.task ?? "Continue the current project work.",
+    sourceHarness: from ?? card?.agent ?? "cli",
+    changedFiles: [...new Set([...ws.dirty, ...(Array.isArray(card?.changed) ? card.changed : [])])],
+    hardConstraints: card?.rules, openTasks: card?.open,
+    unresolvedErrors: typeof card?.error?.line === "string" ? [card.error.line] : [],
+    ...(typeof card?.test?.command === "string" && typeof card.test.result === "string" ?
+      { testStatus: { ...card.test, passed: PASSED(card.test.result) } } : {}),
+  }, { cfg });
+  return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg);
+}
+
+export function copyHandoff(prompt: string): boolean {
+  const unixDisplay = /^(?:unix)?:\d+(?:\.\d+)?$/.test(process.env.DISPLAY ?? "");
+  const tools: string[][] = process.platform === "win32" ? [[join(process.env.SystemRoot || "C:\\Windows", "System32", "clip.exe")]]
+    : process.platform === "darwin" ? [["/usr/bin/pbcopy"]]
+    : [...(process.env.WAYLAND_DISPLAY ? [["wl-copy"]] : []),
+      ...(unixDisplay ? [["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]] : [])]
+      .flatMap(([tool, ...args]) => ["/usr/bin", "/usr/local/bin", "/bin"].map((dir) => [join(dir, tool!), ...args]));
+  const input = process.platform === "win32" ? Buffer.from("\ufeff" + prompt, "utf16le") : prompt;
+  return tools.some(([tool, ...args]) => !!tool && spawnSync(tool, args, { input, stdio: ["pipe", "ignore", "ignore"], timeout: 1500, windowsHide: true }).status === 0);
 }
 
 /**
@@ -358,7 +515,7 @@ export function loadLatestHandoff(
  * open tasks, test status, errors, pointers) FIRST and live working-tree drift status LAST so
  * prompt-cache prefixes remain byte-identical across edits on disk.
  */
-export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxChars = 4000, resume?: { dirty: Set<string> }): string {
+export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxChars = 4000, resume?: { dirty: Set<string>; utf8?: boolean }): string {
   const from = [packet.sourceHarness, packet.sourceModel].filter(Boolean).join("/");
   const meta = [
     `id=${packet.id}`,
@@ -413,7 +570,14 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   }
   // Reserve the same space for drift on every render so the stored prefix stays byte-identical.
   const reserve = Math.min(340, Math.floor(maxChars / 3));
-  const clip = (text: string, width: number) => width < 1 ? "" : text.length > width ? `${text.slice(0, width - 1)}…` : text;
+  const size = (s: string) => resume?.utf8 ? Buffer.byteLength(s) : s.length;
+  const clip = (text: string, width: number) => {
+    if (width < 1) return "";
+    if (size(text) <= width) return text;
+    if (!resume?.utf8) return `${text.slice(0, width - 1)}…`;
+    if (width < 3) return "";
+    return new TextDecoder().decode(Buffer.from(text).subarray(0, width - 3), { stream: true }) + "…";
+  };
   const body = clip(lines.join("\n"), maxChars - reserve);
   let tail = "";
   if (resume && packet.changedFiles.length) {
@@ -430,7 +594,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     const files = drift.driftedFiles.map((f) => `${safeText(f.path, 100)} [${f.reason} since handoff]`);
     const decisions = drift.driftedDecisions.length ? " [related file drifted — re-verify]" : "";
     const warning = `\n- Drift warning: ${warns.join("; ")}.${decisions}${files.length ? ` ${files.join(", ")}` : ""}`;
-    tail += clip(warning, reserve - tail.length);
+    tail += clip(warning, reserve - size(tail));
   }
 
   return body + tail;

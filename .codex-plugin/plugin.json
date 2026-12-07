@@ -1,6 +1,6 @@
 {
   "name": "snout",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Smarter context for coding agents, carried across sessions. Save and resume local project handoffs across Claude Code, Codex, Antigravity, and Gemini CLI, with file change checks.",
   "author": {
     "name": "Snout contributors",

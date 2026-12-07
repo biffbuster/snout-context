@@ -34,9 +34,8 @@ shows what it *would* have saved. `/snout:mode advise` when you want it to act.
 
 ## It blocked a file I needed
 
-`/snout:allow <path>` — it will never be flagged again. Then tell us: a file the agent
-genuinely needed is the failure mode that matters most, and the rule that caught it is
-probably too broad.
+`/snout:allow <path>` exempts a needed file from low-value read checks. Credential and
+crafted-path checks still apply. Report an incorrect classification so we can review the rule.
 
 `/snout:mode observe` turns off all blocking immediately. `export SNOUT_DISABLE=1` is the
 harder kill switch.

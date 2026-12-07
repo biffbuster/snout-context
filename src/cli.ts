@@ -16,7 +16,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, DEFAULTS, type Config, type Paths } from "./config.js";
+import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, writeConfigKey, DEFAULTS, type Config, type Paths } from "./config.js";
 import { applyMode, bandOf, decide, searchHint, withOverride, worthGating, THRESHOLDS, type Band } from "./gate/decide.js";
 import { fingerprintOf, scoreFile, sizeOf, tier0, toRel } from "./gate/tier0.js";
 import { labelOf } from "./gate/rules.js";
@@ -26,7 +26,7 @@ import { boundedPowerShellRead, powerShellDumpTargets, powerShellRangeRead, powe
 import { outline } from "./gate/outline.js";
 import { splitGrepOutput } from "./gate/grep.js";
 import { outputSavedAside, responseBytes, responseText } from "./gate/response.js";
-import { appendRow, loadState, readDecisions, readRows, readTurns, rotateIfLarge, saveState, type SessionState } from "./ledger/store.js";
+import { appendRow, loadState, readDecisions, readRows, readTurns, recordedSession, rotateIfLarge, saveState, type SessionState } from "./ledger/store.js";
 import { estimateTokens, fmtTokens, readTranscriptUsage } from "./ledger/tokens.js";
 import { percentile, renderReport, totalsOf, JEV_USD_PER_MTOK } from "./ledger/report.js";
 import { claudeMdLine, tipsOf, type Tip } from "./ledger/tips.js";
@@ -37,14 +37,14 @@ import { safePath, safeText } from "./util/safe.js";
 import { writeAtomic } from "./util/atomic.js";
 import { AGENTS, canonicalAgent, fromInternal, isAgent, toInternal } from "./agents/adapt.js";
 import { version as VERSION } from "../package.json";
-import { codexHooksBesidePlugin, initAgent, needsSharedSkill, PLUGIN_FLAG, removeAgent } from "./agents/init.js";
-import { addMcp, removeMcp, type McpClient } from "./agents/mcp-init.js";
+import { agentHooksFile, codexHooksBesidePlugin, detectHarnesses, initAgent, needsSharedSkill, PLUGIN_FLAG, projectHarness, removeAgent, type ProjectHarness } from "./agents/init.js";
+import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
 import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
-import { installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
+import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
 import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
@@ -60,14 +60,15 @@ import { docWindow, type DocWindow } from "./gate/longdoc.js";
 import { afterCompaction, asksToContinue, captureSession, COMMITS, continuesWork, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, LEFT_OFF_DAYS, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
 import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
-import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, type ImportResult } from "./memory/history.js";
+import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, scrub, type ImportResult } from "./memory/history.js";
 import { applyDistilled, installedFor, keepSuggestion, rejectSuggestion, replaceOlder, retireElsewhere, retireInstalled, retireOneOff, suggestions } from "./memory/distill.js";
 import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation, retireUnused, verification } from "./memory/quality.js";
 import { lessonQuestion, parseLessons } from "./memory/lessons.js";
 import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "./memory/review.js";
-import { installMemorySkill, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
+import { installMemorySkill, memorySkillPath, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
+import { containedPath } from "./util/project-file.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
@@ -77,7 +78,10 @@ import { prepareMeaning, semanticOn } from "./memory/semantic.js";
 import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
-import { handoffFromFacts, listHandoffs, loadLatestHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { renderRoute, routeInProject } from "./context/route.js";
+import { sendTask, type SendRequest } from "./context/send.js";
+import { startUiServer } from "./ui/server.js";
 import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
 import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
@@ -102,15 +106,29 @@ let pending = false;
 
 function main(): void {
   const command = process.argv[2] ?? "status";
+  if (command === "send") {
+    pending = true;
+    void cmdSend(process.argv.slice(3));
+    return;
+  }
+  if (command === "ui") {
+    pending = true;
+    void cmdUi(process.argv.slice(3)).catch((err) => {
+      process.stderr.write(`snout ui: ${safeText((err as Error).message, 200)}\n`);
+      process.exitCode = 1;
+    });
+    return;
+  }
   // The MCP server owns stdin for its whole life, so it must start before the one-shot read.
   if (command === "mcp") {
     // `snout mcp [dir] [--tools snout_memory_search,snout_memory_fetch]`: only those tools are offered.
     const rest = process.argv.slice(3);
     const t = rest.indexOf("--tools");
     const only = t >= 0 ? new Set(String(rest[t + 1] ?? "").split(",").map((s) => s.trim()).filter(Boolean)) : undefined;
-    const paths = resolvePaths(rest.find((a, i) => !a.startsWith("--") && (t < 0 || i !== t + 1)));
+    const paths = resolvePaths(rest.find((a, i) => !a.startsWith("--") && (t < 0 || i !== t + 1)), { readOnly: true });
+    containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.config);
     attach(paths);
-    return startMcp(paths.projectDir, loadConfig(paths), VERSION, writeOut, only);
+    return startMcp(paths.projectDir, loadConfig(paths, { readOnly: true }), VERSION, writeOut, only);
   }
   if (command === "serve") {
     if (process.argv.includes("--ensure")) {
@@ -133,7 +151,16 @@ function main(): void {
   }
   // Only hook invocations read JSON payloads from stdin; CLI commands must not block on open non-TTY pipes.
   const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
-  if (command === "init") return cmdInit(process.argv[3], input.cwd);
+  if (command === "route") return cmdRoute(process.argv.slice(3));
+  if (command === "handoff" && process.argv[3] === "to") {
+    return cmdHandoffTo(resolvePaths(process.cwd(), { readOnly: true }), process.argv.slice(4));
+  }
+  if (command === "init") {
+    const args = process.argv.slice(3);
+    const activation = !args[0] || args[0].startsWith("--") || args[0] === "desktop" ||
+      args.some((a) => ["--all", "--desktop", "--desktop-config", "--dry-run", "--json"].includes(a));
+    return activation ? cmdActivation(args) : cmdInit(args[0], input.cwd);
+  }
   const run = () => (command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>) : dispatch(command, input));
   // With meaning on (memory/semantic.ts), a prompt waits for its vectors first; the hook itself stays synchronous.
   const promptInput = command === "hook" && process.argv[3] === "gemini" && process.argv[4] === "BeforeAgent" && input
@@ -145,6 +172,34 @@ function main(): void {
     return;
   }
   run();
+}
+
+async function cmdUi(args: string[]): Promise<void> {
+  const portAt = args.indexOf("--port");
+  const value = portAt < 0 ? undefined : args[portAt + 1];
+  if ((portAt >= 0 && (!value || !/^\d{1,5}$/.test(value))) ||
+      args.some((arg, i) => !["--no-open", "--json"].includes(arg) && (portAt < 0 || (i !== portAt && i !== portAt + 1)))) {
+    throw new Error("Usage: snout ui [--port <0–65535>] [--no-open] [--json]");
+  }
+  const project = resolvePaths(process.cwd(), { readOnly: true }).projectDir;
+  const ui = await startUiServer(project, { port: value === undefined ? undefined : Number(value), bin: BIN });
+  const stop = () => ui.server.close();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  if (process.connected) process.once("disconnect", stop);
+  ui.server.once("close", () => {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    process.removeListener("disconnect", stop);
+  });
+  say(args.includes("--json") ? JSON.stringify({ url: ui.url, port: ui.port }) : ui.url);
+  if (args.includes("--no-open") || !process.stdin.isTTY || !process.stdout.isTTY) return;
+  const [program, ...params] = process.platform === "win32"
+    ? [join(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", ui.url]
+    : process.platform === "darwin" ? ["/usr/bin/open", ui.url] : ["xdg-open", ui.url];
+  const browser = spawn(program!, params, { stdio: "ignore", windowsHide: true });
+  browser.on("error", () => { /* the URL is already printed */ });
+  browser.unref();
 }
 
 function meaningWanted(input: HookInput): boolean {
@@ -281,6 +336,82 @@ function cmdSpend(paths: Paths, args: string[]): void {
   say(lines.join("\n"));
 }
 
+const INIT_USAGE = "Usage: snout init [claude|codex|antigravity|gemini|cursor|vscode|desktop|--all] [--desktop] [--dry-run] [--json] [--remove]";
+
+function cmdActivation(args: string[]): void {
+  const dryRun = args.includes("--dry-run"), json = args.includes("--json"), remove = args.includes("--remove");
+  const configAt = args.indexOf("--desktop-config");
+  const desktopConfig = configAt === -1 ? undefined : args[configAt + 1];
+  const positionals = args.filter((a, i) => !a.startsWith("--") && i !== (configAt === -1 ? -1 : configAt + 1));
+  const name = positionals[0], explicit = projectHarness(name);
+  const desktop = name === "desktop" || args.includes("--desktop");
+  const automatic = !name || args.includes("--all");
+  const { projectDir } = resolvePaths(process.cwd(), { readOnly: true });
+  const detected = detectHarnesses(projectDir);
+  const selected = name === "desktop" || (remove && desktop && !name && !args.includes("--all")) ? []
+    : explicit ? [explicit] : automatic ? detected.map(({ agent }) => agent) : [];
+  type Action = { agent: ProjectHarness | "desktop"; kind: "hooks" | "mcp" | "skill" | "plugin"; file?: string; action: "write" | "remove" | "unchanged" | "manual"; events?: string[] };
+  const collect = (preview: boolean): Action[] => {
+    const actions: Action[] = [];
+    const changes = (changed: boolean) => changed ? remove ? "remove" : "write" : "unchanged";
+    const skillFiles = new Set<string>();
+    for (const agent of selected) {
+      if (isAgent(agent)) {
+        if (remove) {
+          const result = removeAgent(agent, projectDir, preview);
+          actions.push({ agent, kind: "hooks", file: result.file, action: changes(!!result.removed) });
+        } else {
+          const result = initAgent(agent, projectDir, undefined, preview);
+          actions.push({ agent, kind: "hooks", ...result, action: "write" });
+        }
+      }
+      if (agent === "claude" && !automatic && !args.includes("--mcp")) actions.push({ agent, kind: "plugin", action: "manual" });
+      if (agent !== "antigravity" && (agent !== "claude" || automatic || remove || args.includes("--mcp"))) {
+        const result = remove ? removeMcp(agent, projectDir, preview) :
+          { file: addMcp(agent, projectDir, undefined, { dryRun: preview, activation: automatic }), removed: true };
+        actions.push({ agent, kind: "mcp", file: result.file, action: changes(result.removed) });
+      }
+      if (agent !== "codex" && agent !== "gemini" && agent !== "antigravity") continue;
+      const file = memorySkillPath(projectDir, agent);
+      if (skillFiles.has(file)) continue;
+      skillFiles.add(file);
+      const other = agent === "codex" ? "antigravity" : "codex";
+      const keep = remove && agent !== "gemini" && !selected.includes(other) && needsSharedSkill(agent, projectDir);
+      const changed = keep ? null : remove ? removeMemorySkill(projectDir, agent, preview) : installMemorySkill(projectDir, agent, preview);
+      actions.push({ agent, kind: "skill", file, action: changes(!!changed) });
+    }
+    if (desktop) {
+      const { file, changed } = setupDesktop(projectDir, { config: desktopConfig, remove, dryRun: preview });
+      actions.push({ agent: "desktop", kind: "mcp", file, action: changes(changed) });
+    }
+    return actions;
+  };
+  const errors: string[] = [];
+  let actions: Action[] = [];
+  try {
+    const known = new Set(["--all", "--desktop", "--desktop-config", "--dry-run", "--json", "--remove", "--mcp"]);
+    if (positionals.length > 1 || (name && !explicit && name !== "desktop") || (name && args.includes("--all")) ||
+        args.some((a) => a.startsWith("--") && !known.has(a)) ||
+        (configAt >= 0 && (!desktop || !desktopConfig || desktopConfig.startsWith("--")))) throw new Error(INIT_USAGE);
+    actions = collect(true);
+    if (!dryRun) actions = collect(false);
+  } catch (err) {
+    errors.push(safeText((err as Error).message, 240));
+    process.exitCode = 1;
+  }
+  if (json) return say(JSON.stringify({ projectDir, dryRun, detected, actions, errors }, null, 2));
+  if (errors.length) return say(`snout init: ${errors[0]}`);
+  if (!actions.length) return say(`No supported harness detected in this workspace or on PATH.\n${INIT_USAGE}`);
+  const lines = actions.map(({ agent, kind, file, action }) => file
+    ? `${agent} (${kind}): ${dryRun ? "plan " : ""}${action} ${safePath(agent === "desktop" ? file : toRel(file, projectDir))}`
+    : "claude: set up the Claude Code plugin with the marketplace install, or use snout init claude --mcp.");
+  if (!remove && !dryRun && selected.some((a) => a === "codex" || a === "antigravity" || a === "gemini")) {
+    lines.push("Open the harness in this workspace, trust the folder and review the installed hooks with /hooks.");
+  }
+  if (!dryRun && desktop) lines.push("Restart Claude Desktop to reload its MCP config.");
+  say(lines.join("\n"));
+}
+
 function cmdInit(agent: string | undefined, cwd?: string): void {
   agent = canonicalAgent(agent);
   if (process.argv.includes("--remove")) return cmdRemove(agent, cwd);
@@ -292,6 +423,7 @@ function cmdInit(agent: string | undefined, cwd?: string): void {
   if (!isAgent(agent)) return say(`Usage: snout init <claude|vscode|${AGENTS.join("|")}>\n\nSets that agent up in this project: hooks where it has them, and Snout's MCP server (read tool and shared memory).`);
   const paths = resolvePaths(cwd);
   try {
+    validateInitPaths(agent, paths.projectDir);
     const { file, events } = initAgent(agent, paths.projectDir);
     say(`snout init ${agent}: wrote ${toRel(file, paths.projectDir)} (${events.join(", ")}).`);
     if (agent === "antigravity") {
@@ -350,6 +482,7 @@ function cmdRemove(agent: string | undefined, cwd?: string): void {
   if (!isAgent(agent)) return say(`Usage: snout init <claude|vscode|${AGENTS.join("|")}> --remove`);
   const paths = resolvePaths(cwd);
   try {
+    validateInitPaths(agent, paths.projectDir);
     const { file, removed } = removeAgent(agent, paths.projectDir);
     const mcp = agent === "antigravity" ? "" : removeMcpEntry(agent, paths.projectDir);
     const skill = agent === "gemini" || ((agent === "codex" || agent === "antigravity") && !needsSharedSkill(agent, paths.projectDir))
@@ -360,6 +493,12 @@ function cmdRemove(agent: string | undefined, cwd?: string): void {
     recordError("init", err);
     say(`snout init ${agent} --remove failed: ${safeText((err as Error).message, 200)}`);
   }
+}
+
+function validateInitPaths(agent: Parameters<typeof initAgent>[0], dir: string): void {
+  agentHooksFile(agent, dir);
+  if (agent !== "antigravity") containedPath(dir, mcpConfigFile(agent, dir));
+  if (agent !== "cursor") memorySkillPath(dir, agent);
 }
 
 function dispatch(command: string, input: HookInput): void {
@@ -867,7 +1006,7 @@ async function cmdAuditContext(args: string[]): Promise<void> {
   const ai = args.indexOf("--archive");
   const archivePaths = ai >= 0 ? args.slice(ai + 1).filter((a) => !a.startsWith("-")) : [];
   const dir = ai >= 0 ? undefined : args.find((a, i) => !a.startsWith("-") && !valued.has(args[i - 1] ?? ""));
-  const paths = resolvePaths(dir);
+  const paths = resolvePaths(dir, { readOnly: true });
   const projectDir = paths.projectDir;
 
   if (args.includes("--restore")) {
@@ -911,11 +1050,20 @@ async function cmdAuditContext(args: string[]): Promise<void> {
 
   const days = Math.max(1, Number(flag("--days")) || 30);
   const max = Number(flag("--max-tokens")) || undefined;
-  const ledger = readDecisions(paths.ledger, 20_000).map((r) => ({ path: r.path, ts: r.ts }));
-  const audit = auditContext(projectDir, { days, ledger, oversizedTokens: max });
+  const storeRoot = process.env.SNOUT_DIR ? paths.snoutDir : projectDir;
+  let ledger: { path: string; ts: string }[] = [];
+  try {
+    ledger = readDecisions(containedPath(storeRoot, paths.ledger), 20_000).map((r) => ({ path: r.path, ts: r.ts }));
+  } catch { /* records outside the configured boundary do not count */ }
+  const cfg = loadConfig({ ...paths, config: safeProjectConfig(paths, storeRoot) }, { readOnly: true });
+  const audit = auditContext(projectDir, { days, ledger, oversizedTokens: max, cfg });
   if (args.includes("--json")) return say(JSON.stringify(toJson(audit), null, 2));
   if (args.includes("--map")) return say(renderMap(audit));
   say(renderAudit(audit, { all: args.includes("--all") }));
+}
+
+function safeProjectConfig(paths: Paths, root: string): string {
+  try { return containedPath(root, paths.config); } catch { return ""; }
 }
 
 function cmdOutput(paths: Paths, cfg: Config, args: string[]): void {
@@ -959,13 +1107,7 @@ function firstRunReport(paths: Paths, cfg: Config, s: ReturnType<typeof summariz
 
 /** Changes mode and installs or removes the blocking gate to match. Shared by CLI and page. */
 function setMode(paths: Paths, next: "observe" | "advise" | "enforce"): string {
-  setConfigKey(paths.config, "mode", next);
-  if (next === "observe") {
-    removeGate(paths.projectDir);
-    return "Observe: Snout records what agents read and trims nothing.";
-  }
-  installGate(paths.projectDir, BIN, loadConfig(paths).fastHooks !== false);
-  return `${next === "enforce" ? "Enforce: Snout gates what enters context (trims bulky reads and results, sends long docs by section, skips repeats)" : "Advise: Snout asks before a read that would crowd context"}. New agent sessions pick it up; running ones after /reload-plugins.`;
+  return changeMode(paths, next, BIN);
 }
 
 /** Full outputs Squeeze replaced, newest kept, so the agent (or you) can read one in full. */
@@ -2068,6 +2210,87 @@ function cmdDocs(paths: Paths, cfg: Config, args: string[]): void {
 }
 
 /** `snout handoff export|load|list`: portable v2 cross-model handoffs with live drift checks. */
+function cmdRoute(args: string[]): void {
+  const json = args.includes("--json"), fromAt = args.indexOf("--from");
+  const source = fromAt < 0 ? undefined : args[fromAt + 1];
+  const task = args.filter((word, i) => word !== "--json" && (fromAt < 0 || (i !== fromAt && i !== fromAt + 1))).join(" ");
+  try {
+    if (fromAt >= 0 && (!source || source.startsWith("--"))) throw new Error("Expected a harness after --from.");
+    const paths = resolvePaths(process.cwd(), { readOnly: true });
+    containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.config);
+    const route = routeInProject(paths.projectDir, task, source, loadConfig(paths, { readOnly: true }).routeProfiles);
+    say(json ? JSON.stringify(route, null, 2) : renderRoute(route));
+  } catch (err) {
+    process.exitCode = 1;
+    const error = safeText((err as Error).message, 160);
+    say(json ? JSON.stringify({ error }) : `snout route: ${error}\nUsage: snout route "<task>" [--from <agent>] [--json]`);
+  }
+}
+
+async function cmdSend(args: string[]): Promise<void> {
+  const [target = "", task = "", ...flags] = args;
+  const json = flags.includes("--json");
+  try {
+    if (!target || !task) throw new Error('Usage: snout send <claude|codex|agy|gemini|auto> "<task>" [--dry-run] [--json]');
+    const request: SendRequest = { target, task, json };
+    const seen = new Set<string>();
+    for (let i = 0; i < flags.length; i++) {
+      const flag = flags[i]!;
+      if (seen.has(flag)) throw new Error("Send options may only be supplied once.");
+      seen.add(flag);
+      if (flag === "--json") continue;
+      if (flag === "--dry-run") { request.dryRun = true; continue; }
+      if (flag === "--no-handoff") { request.noHandoff = true; continue; }
+      if (flag !== "--from" && flag !== "--model" && flag !== "--id") throw new Error("Unknown send option. See snout help.");
+      const value = flags[++i];
+      if (!value) throw new Error(`Expected a value after ${flag}.`);
+      if (flag === "--from") request.from = value;
+      else if (flag === "--model") request.model = value;
+      else request.id = value;
+    }
+    const result = await sendTask(process.cwd(), request);
+    process.exitCode = result.exitCode ?? 0;
+    if (json) say(JSON.stringify(result, null, 2));
+    else if (result.dryRun) {
+      const { command, target, handoffTokensEst, promptTokensEst } = result;
+      say(`Would run ${target} · ~${handoffTokensEst} handoff tokens · ~${promptTokensEst} total prompt tokens\n${JSON.stringify([command.file, ...command.args])}`);
+    } else if (result.postHandoffError) {
+      process.stderr.write(`snout send: could not save a handoff. ${result.postHandoffError}\n`);
+    }
+  } catch (err) {
+    process.exitCode = 1;
+    const error = safeText(scrub((err as Error).message), 240);
+    if (json) say(JSON.stringify({ error, exitCode: 1 }));
+    else process.stderr.write(`snout send: ${error}\n`);
+  }
+}
+
+function cmdHandoffTo(paths: Paths, args: string[]): void {
+  const json = args.includes("--json");
+  try {
+    const target = projectHarness(args[0]);
+    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|cursor> [--objective "…"] [--from <agent>] [--print] [--json] [--copy]');
+    const option = (flag: string) => {
+      const i = args.indexOf(flag);
+      if (i < 0) return undefined;
+      const value = args[i + 1];
+      if (!value?.trim() || value.startsWith("--")) throw new Error(`Expected a value after ${flag}.`);
+      return value;
+    };
+    const source = option("--from"), from = projectHarness(source), objective = option("--objective");
+    if (source && !from) throw new Error("Unsupported source harness.");
+    const result = prepareHandoff(paths, loadConfig(paths, { readOnly: true }), { target, from, objective });
+    const copied = args.includes("--copy") ? copyHandoff(result.prompt) : undefined;
+    if (json) return say(JSON.stringify({ ...result, ...(copied !== undefined ? { copied } : {}) }, null, 2));
+    if (copied !== undefined) process.stderr.write(copied ? "Handoff copied.\n" : "Clipboard unavailable. Copy the prompt below.\n");
+    say(result.prompt);
+  } catch (err) {
+    process.exitCode = 1;
+    const error = safeText((err as Error).message, 220);
+    say(json ? JSON.stringify({ error }) : `snout handoff: ${error}`);
+  }
+}
+
 function cmdHandoff(paths: Paths, args: string[]): void {
   const sub = args[0] ?? "load";
   const rest = args.slice(1);
@@ -3183,12 +3406,7 @@ function cmdReport(paths: Paths, cfg: Config, args: string[]): void {
 
 /** The session the hooks last saw, or null before any hook has run. */
 function currentSession(paths: Paths): string | null {
-  try {
-    const s = JSON.parse(readFileSync(paths.state, "utf8")) as Partial<SessionState>;
-    return typeof s.session === "string" ? s.session : null;
-  } catch {
-    return null;
-  }
+  return recordedSession(paths.state);
 }
 
 function cmdStatusline(paths: Paths, cfg: Config): void {
@@ -3254,12 +3472,15 @@ function cmdAllow(paths: Paths, cfg: Config, target?: string): void {
     say("Usage: /snout:allow <path-or-glob>");
     return;
   }
-  if (cfg.alwaysAllow.includes(target)) {
-    say(`${target} is already on the always-allow list.`);
-    return;
+  const alreadyAllowed = cfg.alwaysAllow.includes(target);
+  if (!alreadyAllowed) {
+    setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
   }
-  setConfigKey(paths.config, "alwaysAllow", [...cfg.alwaysAllow, target]);
-  say(`Added ${target} to always-allow. It will never be flagged again.`);
+  const label = safePath(target);
+  say(alreadyAllowed ? `${label} is already on the always-allow list.` : `Added ${label} to always-allow.`);
+  if (target.includes("**")) {
+    say("Warning: this recursive glob can allow reads across many directories. Credential and crafted-path checks still apply.");
+  }
 }
 
 // ---------------------------------------------------------------- apply
@@ -3732,7 +3953,8 @@ function cmdDoctor(paths: Paths, cfg: Config): void {
 const HELP = `snout ${VERSION} · the context gate for coding agents
 
   snout                      status: mode, what's been kept out, what it saved
-  snout init [agent]         set up claude, codex, cursor or gemini in this project
+  snout init [agent|--all]   detect or set up project harnesses [--dry-run] [--json]
+  snout init desktop        opt in to Claude Desktop MCP [--desktop-config <file>] [--remove]
   snout scan                 how much of this repo is low-value context
   snout report               what was read, kept out and saved, with spend (--all for every session)
   snout replay [files]       what Snout would have saved on past sessions, offline (--last N, --compact-at 300k, --json)
@@ -3743,6 +3965,12 @@ const HELP = `snout ${VERSION} · the context gate for coding agents
   snout symbols "<q>"        exact SQLite symbol & block search
   snout docs "<q>"           cited document section search
   snout handoff [load|list|export]  portable cross-model handoffs with live file drift checks
+  snout handoff to <agent>   resume prompt [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
+  snout route "<task>"       local task and model profile recommendation [--from <agent>] [--json]
+  snout send <claude|codex|agy|gemini|auto> "<task>"  run a local CLI with the latest handoff
+                             [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--dry-run] [--json]
+  snout audit context        context health and estimated savings [--json]
+  snout ui                   local workspace dashboard [--port <n>] [--no-open] [--json]
   snout economics <file.jsonl>  CPST/TPST economic comparison across benchmark arms
   snout import               read this project's history: git, PRs and CI runs (gh), past sessions
   snout import github on     also read GitHub in the daily background import (off by default)
@@ -4045,11 +4273,7 @@ function gateMatcher(paths: Paths): string | null {
  */
 function setConfigKey<K extends keyof Config>(file: string, key: K, value: Config[K] | undefined): void {
   try {
-    const layer = readLayer(file) as Record<string, unknown>;
-    if (value === undefined) delete layer[key];
-    else layer[key] = value;
-    mkdirSync(dirname(file), { recursive: true });
-    writeAtomic(file, JSON.stringify(layer, null, 2) + "\n");
+    writeConfigKey(file, key, value);
   } catch (err) {
     recordError("writeConfig", err);
   }
@@ -4062,4 +4286,7 @@ try {
   recordError("main", err);
 }
 // The MCP server keeps running until its client closes stdin; everything else is one-shot.
-if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) process.exit(0);
+if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) {
+  const command = process.argv[2];
+  process.exit(command === "init" || command === "route" || (command === "handoff" && process.argv[3] === "to") ? process.exitCode ?? 0 : 0);
+}
