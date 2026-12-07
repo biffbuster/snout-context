@@ -18,10 +18,13 @@ still needs the plugin for lifecycle hooks. Run `snout init desktop` explicitly 
 the project's MCP server to Claude Desktop. `SNOUT_CLAUDE_DESKTOP_CONFIG` overrides its
 config path.
 
+Use `snout --help` for core commands and `snout help --all` for the full reference.
+Re-run `snout init` to apply the current project MCP profile after updating Snout.
+
 ## Check it is working
 
 ```text
-/snout:doctor
+snout doctor
 ```
 
 `decisions` climbs as the agent reads files. If it stays at 0 after several reads, see
@@ -41,13 +44,9 @@ read anything.
 
 ## Put the counter on screen
 
-```text
-/snout:statusline
-```
-
-This edits your `~/.claude/settings.json`, because the status line is a user setting rather
-than something a plugin can claim on its own. If you already have one, you will be asked
-before anything is changed.
+To show the counter in Claude Code, use `snout statusline` as the command for
+`statusLine` in `~/.claude/settings.json`. If you already have a status line, add
+the Snout counter to that command to keep both.
 
 ## Turn it on
 
@@ -64,7 +63,7 @@ gated calls go to Snout's local server on `127.0.0.1`, started with the session.
 is unavailable, the agent continues without gating. If you also installed the CLI,
 `snout fast off` switches to command hooks, which start Node for each gated call.
 
-`/snout:mode observe` removes the hook again. `/snout:doctor` tells you whether it is installed and
+`/snout:mode observe` removes the hook again. `snout doctor` tells you whether it is installed and
 whether that matches your mode.
 
 ## Memory between sessions
@@ -92,8 +91,8 @@ the overlap report without counting twice in one session.
 ## When it gets something wrong
 
 ```text
-/snout:explain path/to/file      # why was this classified that way?
-/snout:allow  path/to/file       # never flag this again
+snout explain path/to/file      # why was this classified that way?
+snout allow path/to/file        # exempt a file from low-value gating
 ```
 
 An override is our false positive, and `/snout:report` lists them. If that list is long,

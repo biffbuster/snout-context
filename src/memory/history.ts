@@ -95,6 +95,11 @@ export function scrub(text: string): string {
   return text.replace(SECRETS, REDACTED);
 }
 
+/** Keep source citations stable when a credential spans several lines. */
+export function scrubLines(text: string): string {
+  return text.replace(SECRETS, (secret) => REDACTED + secret.replace(/[^\n]/g, ""));
+}
+
 const cap = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const clean = (s: unknown, n: number) => cap(scrub(String(s ?? "")).replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim(), n);
 

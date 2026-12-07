@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 (2026-12-07)
+
+- **Lower static per-turn overhead**: trimmed shipped Claude slash commands to the three core
+  commands (`mode`, `report`, `audit`), shortened MCP tool schemas and server instructions, and
+  removed redundant read/handoff MCP tools from hooked Claude Code and Codex activation profiles
+  while keeping full read tools for Desktop and IDE clients.
+- **Focused CLI help**: narrowed default `snout --help` to the core workflow commands and moved
+  diagnostic and advanced commands under `snout help --all` with full backward compatibility.
+- **Zero-noise enforce startup**: `SessionStart` in `enforce` mode now adds zero extraneous context
+  on a clean project while preserving heartbeats, observe-mode hints, and explicit user preferences.
+- **1-call cited search excerpts**: `snout_doc_search` and `snout_code_search` now return bounded,
+  secret-masked, line-numbered excerpts (`path:start-end`) so agents can answer or edit without an
+  extra file-read round-trip.
+
 ## 0.6.0 (2026-12-06)
 
 - **Multi-harness `snout init` auto-detect**: running `snout init` (or `--all`, `--dry-run`, `--json`)

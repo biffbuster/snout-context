@@ -14,6 +14,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { configDir, DEFAULTS, type Config } from "../config.js";
 import { inside, projectTextFile } from "../util/project-file.js";
 import { estimateTokens } from "../ledger/tokens.js";
+import { scrub, scrubLines } from "../memory/history.js";
+import { safeText } from "../util/safe.js";
+import { numberedExcerpt } from "./excerpt.js";
 import { listFiles } from "./map.js";
 
 export interface SymbolEntry {
@@ -375,19 +378,19 @@ export function extractSymbolBlock(projectDir: string, hit: Pick<SymbolEntry, "p
   if (!file) return null;
   let text = "";
   try { text = readFileSync(file.abs, "utf8"); } catch { return null; }
-  const lines = text.split(/\r?\n/);
+  const lines = scrubLines(text).split(/\r?\n/);
   const from = Math.max(1, hit.startLine);
   const fullEnd = Math.min(lines.length, Math.max(from, hit.endLine));
-  const clippedEnd = Math.min(fullEnd, from + maxLines - 1);
-  const body = lines.slice(from - 1, clippedEnd).map((l, idx) => `${from + idx}: ${l}`).join("\n");
-  const tail = clippedEnd < fullEnd ? `\n... (${fullEnd - clippedEnd} more lines; read ${hit.path} offset=${clippedEnd + 1} limit=${fullEnd - clippedEnd})` : "";
-  return `### ${hit.symbol} (${hit.kind}) — ${hit.path}:${from}-${clippedEnd}\n${body}${tail}`;
+  if (fullEnd < from) return null;
+  const { body, last } = numberedExcerpt(lines, from, Math.min(fullEnd, from + maxLines - 1));
+  const tail = last < fullEnd ? `\n[… ${fullEnd - last} more lines]` : "";
+  return `### ${safeText(scrub(hit.symbol), 100)} (${safeText(hit.kind, 32)}) — ${safeText(scrub(hit.path), 240)}:${from}-${last}\n${body}${tail}`;
 }
 
 /** Renders concise cited symbol blocks for top matches + 1-line index of remaining matches. */
 export function renderCodeSearch(projectDir: string, query: string, opts: { limit?: number; blocks?: number; maxLines?: number; pathFilter?: string; cfg?: Config; configDir?: string } = {}): string {
   const hits = searchSymbols(projectDir, query, opts);
-  if (!hits.length) return `No code symbols matched "${query.slice(0, 80)}".`;
+  if (!hits.length) return `No code symbols matched "${safeText(scrub(query), 80)}".`;
   const maxBlocks = Math.max(0, Math.min(5, opts.blocks ?? 3));
   const parts: string[] = [];
   let usedChars = 0;
@@ -395,7 +398,7 @@ export function renderCodeSearch(projectDir: string, query: string, opts: { limi
   const rest: SymbolHit[] = [];
   for (const h of hits) {
     if (shownBlocks < maxBlocks) {
-      const block = extractSymbolBlock(projectDir, h, { maxLines: opts.maxLines, cfg: opts.cfg });
+      const block = extractSymbolBlock(projectDir, h, { maxLines: opts.maxLines ?? 36, cfg: opts.cfg });
       if (block && usedChars + block.length <= MAX_SEARCH_CHARS) {
         parts.push(block);
         usedChars += block.length + 2;
@@ -405,9 +408,15 @@ export function renderCodeSearch(projectDir: string, query: string, opts: { limi
     }
     rest.push(h);
   }
-  if (rest.length) {
-    parts.push("Other matches:\n" + rest.map((h) => `- ${h.path}:${h.startLine}-${h.endLine}  ${h.kind} ${h.symbol}  (${h.signature})`).join("\n"));
+  const other: string[] = [];
+  usedChars += "Other matches:\n".length + 2;
+  for (const h of rest) {
+    const row = `- ${safeText(scrub(h.path), 240)}:${h.startLine}-${h.endLine} ${safeText(h.kind, 32)} ${safeText(scrub(h.symbol), 100)}`;
+    if (usedChars + row.length + 1 > MAX_SEARCH_CHARS) break;
+    usedChars += row.length + 1;
+    other.push(row);
   }
+  if (other.length) parts.push("Other matches:\n" + other.join("\n"));
   const out = parts.join("\n\n");
   return `${hits.length} symbol match${hits.length === 1 ? "" : "es"} (~${estimateTokens(Buffer.byteLength(out), "code.ts")} tokens):\n\n${out}`;
 }

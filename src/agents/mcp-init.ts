@@ -24,8 +24,9 @@ export const isMcpClient = (c: string | undefined): c is McpClient => (MCP_CLIEN
 
 type Json = Record<string, any>;
 const NAME = "snout";
-const ACTIVATION_TOOLS = "snout_memory_search,snout_memory_fetch,snout_context_query,snout_handoff_read,snout_audit_context,snout_route";
-const DESKTOP_TOOLS = `snout_read,${ACTIVATION_TOOLS}`;
+const MEMORY_TOOLS = "snout_memory_search,snout_memory_fetch,snout_memory_propose";
+const ACTIVATION_TOOLS = `${MEMORY_TOOLS},snout_route`;
+const DESKTOP_TOOLS = "snout_read,snout_memory_search,snout_memory_fetch,snout_context_query,snout_handoff_read,snout_audit_context,snout_route";
 
 /** This bundle's absolute path: what the client runs with node. */
 export function selfScript(): string {
@@ -50,13 +51,12 @@ export function mcpConfigFile(client: McpClient, projectDir: string): string {
 const serverKey = (client: McpClient) => (client === "vscode" ? "servers" : "mcpServers");
 
 /**
- * The server's arguments. Claude Code and Codex already have Snout's hooks gating their reads, so they
- * get memory search and fetch only; other clients get the default tools (snout_read among them).
+ * Hooked clients get memory, plus routing on activation. Other clients can read through MCP.
  */
 function serverArgs(client: McpClient, script: string, projectDir: string, activation: boolean): string[] {
   const hooks = client === "claude" || client === "codex";
-  const tools = activation ? (hooks ? `${ACTIVATION_TOOLS},snout_memory_propose` : `${DESKTOP_TOOLS},snout_memory_propose,snout_memory_save,snout_classify`)
-    : hooks ? "snout_memory_search,snout_memory_fetch,snout_memory_propose" : undefined;
+  const tools = hooks ? (activation ? ACTIVATION_TOOLS : MEMORY_TOOLS)
+    : activation ? `${DESKTOP_TOOLS},snout_memory_propose,snout_memory_save,snout_classify` : undefined;
   return [script, "mcp", projectDir, ...(tools ? ["--tools", tools] : [])];
 }
 

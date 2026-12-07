@@ -1,5 +1,5 @@
 ---
-description: Show or change the Snout mode
+description: Show or set mode.
 argument-hint: "[observe|advise|enforce]"
 ---
 

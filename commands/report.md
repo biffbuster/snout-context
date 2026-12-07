@@ -1,5 +1,5 @@
 ---
-description: Show what Snout classified this session and what it cost in context
+description: Show context savings.
 argument-hint: "[--all] [--by-agent]"
 ---
 

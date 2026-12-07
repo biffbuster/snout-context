@@ -165,8 +165,8 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
       }
       const exact = hit.matchKind === "exact" || hit.matchKind === "exact-ci";
       const relevance = exact ? 1.0 : hit.matchKind === "prefix" ? 0.78 : Math.min(0.82, hit.score / 70);
-      const block = extractSymbolBlock(ctx.projectDir, hit, { maxLines: 36, cfg: req.cfg });
-      const snippet = block ?? `${hit.startLine}: ${hit.signature}`;
+      const snippet = extractSymbolBlock(ctx.projectDir, hit, { maxLines: 36, cfg: req.cfg });
+      if (!snippet) continue;
       const tokensEst = Math.max(15, estimateTokens(Buffer.byteLength(snippet), hit.path));
       const omissionRisk = exact ? 0.85 : 0.45;
       const evoi = computeEvoi("symbol", stage, relevance, 1.0, omissionRisk, tokensEst);
@@ -197,7 +197,7 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
         dropped.push({ id, reason: "already-read" });
         continue;
       }
-      const snippet = extractDocBlock(ctx.projectDir, hit, { maxLines: 36, cfg: req.cfg });
+      const snippet = extractDocBlock(ctx.projectDir, hit, { query, maxLines: 36, cfg: req.cfg });
       if (!snippet) continue;
       const tokensEst = Math.max(15, estimateTokens(Buffer.byteLength(snippet), hit.path));
       const omissionRisk = hit.exact ? 0.8 : 0.45;

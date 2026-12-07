@@ -46,7 +46,7 @@ export function worthGating(d: Decision, isFile: boolean, estimatedTokens: numbe
  *   - `observe` never blocks anything. It is the default so that a user sees their own
  *     numbers before they hand us the power to act on them.
  *
- * `t` exists for what-if views (`/snout:scan --deny`). The hooks
+ * `t` exists for what-if views (`snout scan --deny`). The hooks
  * always pass the shipped THRESHOLDS.
  */
 export function applyMode(d: Decision, mode: Mode, t: Thresholds = THRESHOLDS): Decision {

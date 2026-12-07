@@ -35,13 +35,13 @@ whatever mode you are in:
 A marginal rule (snapshot, oversized) is never in the act band, whatever its confidence:
 its verdict is ask by construction. A secret is always ask, at any threshold.
 
-`/snout:explain <path>` prints the band and the thresholds. `/snout:scan` prints files and
+`snout explain <path>` prints the band and the thresholds. `snout scan` prints files and
 tokens per band for a whole folder, and `--deny` / `--ask` preview other values without
 changing anything.
 
 ## Scores per label
 
-`/snout:explain` also prints a score for every label, not just the winner. Each rule runs on
+`snout explain` also prints a score for every label. Each rule runs on
 its own, so scores are independent — a lockfile inside `vendor/` is 1.00 on both — and
 `read` is 1 minus the strongest flag. The winner is still the first rule in authority
 order; the scores explain a verdict and never change one.
