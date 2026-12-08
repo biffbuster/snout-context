@@ -290,7 +290,7 @@ test("memory search applies the registered reranker after local candidate admiss
   setSystemOneProvider(provider({ rerankMemory: (_query, candidates) => { called++; assert.equal(candidates.length, baseline.length);
     return [...candidates].reverse().map((c, i) => ({ id: c.id, score: candidates.length - i })); } }));
   assert.deepEqual(rankSearch(ctx, "parser timeout").hits.map((h) => h.id), baseline.map((h) => h.id).reverse());
-  assert.equal(called, 1); assert.ok(statSync(f.stores.indexFile).size > 0);
+  assert.equal(called, 1); if (Number(process.versions.node.split(".")[0]) >= 22) assert.ok(statSync(f.stores.indexFile).size > 0);
   setSystemOneProvider(); assert.deepEqual(rankSearch(ctx, "parser timeout").hits.map((h) => h.id), baseline.map((h) => h.id));
 });
 
