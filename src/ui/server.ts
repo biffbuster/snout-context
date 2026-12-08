@@ -14,6 +14,7 @@ import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile
 import { SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
 import { changeMode, installGate, removeGate, starterPath } from "../gate/install.js";
 import { readDecisions } from "../ledger/store.js";
+import { harnessOf } from "../ledger/report.js";
 import { dailyAggregates } from "../ledger/summary.js";
 import { estimateTokens } from "../ledger/tokens.js";
 import { cite } from "../memory/facts.js";
@@ -248,9 +249,12 @@ function projectApi(root: string, opts: UiOptions) {
       }).values()].flat();
       const { requests, costUsd, tokens, unpriced, byModel } = summarizeSpend(rows, since, now, prices);
       const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
-      const daily = dailyAggregates(ledger ? readDecisions(ledger, 20_000) : [], since);
+      const decisions = ledger ? readDecisions(ledger, 20_000) : [], daily = dailyAggregates(decisions, since), harness = harnessOf(decisions);
+      const flagged = harness.reads.filter((r) => r.ts.slice(0, 10) >= since && r.value <= 1 && r.rule !== "unclassified");
+      const overridden = new Set(harness.overridden);
       return { project: basename(root), branch: checkpointHead(root).branch ?? null, mode: cfg.mode, harnesses: detectHarnesses(root),
         spend: { requests, costUsd, tokens, unpriced, byModel }, heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
+        flaggedReadSavings: { flagged: flagged.length, heldBack: flagged.filter((r) => !r.observedOnly && r.decision !== "allow" && !overridden.has(r) && r.tokensAvoidedEst > 0).length },
         pendingProposals: proposals(memory(safe)).filter(canSee).length,
         latestHandoff: recent(safe, 1)[0] ?? null, health: audit.totals, findings: audit.files.filter((f) => f.flags.length).slice(0, 5),
         overlaps: audit.crossHarnessDuplicates.slice(0, 5), profileSummary: { packageManager: profile.packageManager ?? null,

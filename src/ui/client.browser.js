@@ -6,6 +6,8 @@ const names = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemi
 const kinds = ["fact","decision","gotcha","convention","command","preference"];
 const views = {overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
 let tab = "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
+let chainStrip, overviewMetrics, sessionStream, sessionSignature;
+const relayTurns = [];
 const num = (n) => Number(n || 0).toLocaleString();
 const money = (n) => new Intl.NumberFormat(undefined,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(n);
 const date = (v) => v && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleString() : "Unknown time";
@@ -21,6 +23,34 @@ function el(tag, cls, ...children) {
   return node;
 }
 const badge = (s, tone) => el("span","badge " + (tone || ""),s);
+function aiIcon(agent) {
+  const marks = {
+    claude: [["circle",{cx:12,cy:12,r:3}], ["path",{d:"M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3M5 19l3-3m8-8 3-3",fill:"none",stroke:"currentColor","stroke-width":2,"stroke-linecap":"round"}]],
+    codex: [["path",{d:"m12 2 9 5v10l-9 5-9-5V7l9-5Zm0 0v6l6 3v6l-6 3m9-13-5 3v7l-4 3-5-3V7m-4 10 5-3 6 3 4-2M7 7l5 3v7",fill:"none",stroke:"currentColor","stroke-width":1.5,"stroke-linejoin":"round"}]],
+    gemini: [["path",{d:"M12 1c1.4 7 4 9.6 11 11-7 1.4-9.6 4-11 11C10.6 16 8 13.4 1 12 8 10.6 10.6 8 12 1Z"}]],
+    antigravity: [["polygon",{points:"12,2 23,21 1,21 12,2 12,15 23,21 12,15 1,21",fill:"none",stroke:"currentColor","stroke-width":1.8,"stroke-linejoin":"round"}]],
+    cursor: [["path",{d:"m4 2 16 9-7 2-3 8L4 2Zm9 11 7 7M4 2v14l6 5m10-10v9l-10 1",fill:"none",stroke:"currentColor","stroke-width":1.8,"stroke-linejoin":"round"}]],
+    vscode: [["path",{d:"m15 3 6 2v14l-6 2L3 12l5-5 7 5V3Zm0 0L3 12l5 5 7-5m0-9v18",fill:"none",stroke:"currentColor","stroke-width":1.8,"stroke-linejoin":"round"}]],
+    auto: [["path",{d:"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2Z",fill:"none",stroke:"currentColor","stroke-width":1.7}], ["circle",{cx:12,cy:12,r:2}]],
+  };
+  const key = Object.hasOwn(marks,agent) ? agent : "auto", cls = "ai-logo ai-logo-"+key;
+  if (typeof document.createElementNS !== "function") {
+    const fallback = el("span",cls,{claude:"C",codex:"CX",gemini:"G",antigravity:"A",cursor:"CU",vscode:"VS",auto:"S"}[key]);
+    fallback.setAttribute("aria-hidden","true");
+    return fallback;
+  }
+  // This XML namespace identifies SVG elements; it is never fetched.
+  const namespace = ["http:","","www.w3.org","2000","svg"].join("/");
+  const svg = document.createElementNS(namespace,"svg");
+  for (const [attr,value] of Object.entries({class:cls,viewBox:"0 0 24 24",width:20,height:20,fill:"currentColor","aria-hidden":"true",focusable:"false"})) svg.setAttribute(attr,String(value));
+  for (const [tag,attrs] of marks[key]) {
+    const shape = document.createElementNS(namespace,tag);
+    for (const [attr,value] of Object.entries(attrs)) shape.setAttribute(attr,String(value));
+    svg.append(shape);
+  }
+  return svg;
+}
+const aiBadge = (agent,label = agent === "auto" ? "Auto" : name(agent)) => el("span","ai-badge",aiIcon(agent),el("span","ai-label",label));
 const empty = (s) => el("p","empty",s);
 const field = (label, input) => el("label","",label,input);
 const card = (title, ...body) => el("section","card",el("header","",el("h2","",title)),...body);
@@ -89,8 +119,16 @@ function table(headers,rows) {
   return el("div","table",el("table","",el("thead","",el("tr","",headers.map((s) => el("th","",s)))),
     el("tbody","",rows.map((row) => el("tr","",row.map((v) => el("td","text",v)))))));
 }
+function overviewKpis(data) {
+  const savings = data.flaggedReadSavings, sessions = hub?.sessions || [], drifted = sessions.filter((s) => s.status === "attention").length;
+  const share = savings?.flagged ? Math.round(savings.heldBack / savings.flagged * 100)+"% of flagged reads gated" : "No flagged reads";
+  return [kpi("Context Saved",el("span","token-value","~"+num(data.heldBack),el("small","kpi-unit","tokens held back")),share+" · 30d estimate"),
+    kpi("30-Day Spend",money(Math.round(data.spend.costUsd*100)/100),num(data.spend.requests)+" requests · API-equivalent list prices"),
+    kpi("Shared Handoffs",num(sessions.length)+" sessions",num(sessions.length-drifted)+" SHA-256 clean / "+num(drifted)+" drifted"),
+    kpi("Context Health",data.health.healthScore+"/100",num(data.pendingProposals)+" pending proposals")];
+}
 function showOverview(data) {
-  const s = data.spend, h = data.latestHandoff, health = data.health, p = data.profileSummary;
+  const s = data.spend, h = data.latestHandoff, p = data.profileSummary;
   const findings = [
     ...data.findings.map((f) => el("div","row",el("code","text",f.path),badge(f.flags[0].code,"warn"))),
     ...data.overlaps.map((p) => el("div","row",el("code","text",p.a+" ↔ "+p.b),badge("Overlap","warn"))),
@@ -101,32 +139,29 @@ function showOverview(data) {
     const result = await api("/api/mode",{mode:modes.value});
     await load(); say(result.message);
   };
+  overviewMetrics = el("section","grid kpis",overviewKpis(data));
   content.replaceChildren(
-    ...(onboarding?.needsSetup ? [el("div","setup-banner",el("div","",el("strong","","Your workspace, connected in 60 seconds"),el("p","","Bring your own AIs. No account or API key needed.")),button("Start setup",openSetup,"primary"))] : []),
-    el("section","grid kpis",kpi("30-day API-equivalent spend",s.requests ? money(s.costUsd) : "—",s.requests ? num(s.requests)+(s.requests === 1 ? " request" : " requests")+" · list prices" : "No local spend records"),
-      kpi("Tokens held back","~"+num(data.heldBack),"Estimated over 30 days"),kpi("Context health",health.healthScore+"/100","Inventory-based estimate"),
-      kpi("Pending proposals",num(data.pendingProposals),"Awaiting your review")),
+    overviewMetrics,
     sharedCanvas(),
+    ...(onboarding?.needsSetup ? [el("div","setup-banner",el("div","",el("strong","","Your workspace, connected in 60 seconds"),el("p","","Bring your own AIs. No account or API key needed.")),button("Start setup",openSetup,"primary"))] : []),
     el("div","grid two",
-      el("div","stack",card("Connected harnesses", el("div","stack",Object.keys(names).map((key) => {
-        const d = data.harnesses.find((h) => h.agent === key);
-        const connected = onboarding?.harnesses.find((h) => h.agent === key)?.configured;
-        return el("div","row",el("strong","",names[key]),badge(connected ? "Connected" : d ? (d.workspace.length ? "Workspace detected" : "On PATH") : "Absent",connected || d ? "good" : ""));
-      }),el("div","row line",field("Project mode",modes),button("Apply mode",setMode,"primary")))),activityCard()),
-      el("div","stack",
         card("Living Repo Profile",el("div","stack",el("div","row wrap",el("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ") || "Toolchain not detected"),
           badge(p.driftedCount ? num(p.driftedCount)+" entrypoints drifted" : "SHA-256 clean",p.driftedCount ? "warn" : "good")),
           description(num(p.verifiedCommandsCount)+" verified commands · "+num(p.gotchasCount)+" pinned gotchas"),
           el("div","actions",button("Edit repo profile",() => openTab("memory"))))),
-        card("Latest handoff",h ? el("div","stack",el("div","row",el("strong","text",h.packet.objective),drift(h.drift)),
-          description((h.packet.branch || data.branch || "No branch")+" · "+name(h.packet.sourceHarness)),el("div","actions",button("Open handoffs",() => openTab("handoffs")))) :
-          empty("No checkpoint yet. Create one from Handoffs & route.")),
-        card("Context findings",findings.length ? el("div","stack",findings,
+        card("Context Findings",findings.length ? el("div","stack",findings,
           el("div","actions",button("Open context audit",() => openTab("audit")))) : empty("No instruction bloat or duplication flagged."))),
-      el("div","wide",card("Spend by model",s.byModel.length ? table(["Model","Harness","Requests","Tokens","API equivalent"],s.byModel.map((m) => [
-        el("code","",m.key),name(m.client),num(m.requests),num(m.tokens),money(m.costUsd)
-      ])) : empty("Model totals appear when local session logs contain usage."),s.unpriced.length ? description("Some model prices are unavailable. Their tokens are included.") : null))
-    ));
+    el("details","card workspace-details",el("summary","","Workspace details, connected AIs & model spend"),el("div","grid two workspace-tables",
+        card("Connected harnesses & mode",el("div","stack",Object.keys(names).map((key) => {
+          const d = data.harnesses.find((h) => h.agent === key), connected = onboarding?.harnesses.find((h) => h.agent === key)?.configured;
+          return el("div","row",aiBadge(key),badge(connected ? "Connected" : d ? (d.workspace.length ? "Workspace detected" : "On PATH") : "Absent",connected || d ? "good" : ""));
+        }),el("div","row line",field("Project mode",modes),button("Apply mode",setMode,"primary")))),activityCard(),
+        card("Spend by model",s.byModel.length ? table(["Model","Harness","Requests","Tokens","API equivalent"],s.byModel.map((m) => [
+          el("code","",m.key),aiBadge(m.client),num(m.requests),num(m.tokens),money(m.costUsd)
+        ])) : empty("Model totals appear when local session logs contain usage."),s.unpriced.length ? description("Some model prices are unavailable. Their tokens are included.") : null),
+        card("Latest handoff",h ? el("div","stack",el("div","row",el("strong","text",h.packet.objective),drift(h.drift)),
+          el("div","actions",aiBadge(h.packet.sourceHarness),description(h.packet.branch || data.branch || "No branch")),el("div","actions",button("Open handoffs",() => openTab("handoffs")))) :
+          empty("No checkpoint yet. Create one from Handoffs & route.")))));
 }
 function currentSession() { return hub?.sessions.find((s) => s.id === selectedSession) || hub?.sessions[0]; }
 function renderRail() {
@@ -141,58 +176,126 @@ function renderRail() {
       const node = button("",async () => { selectedSession = s.id; await openTab("overview"); },"session-item");
       node.className = "session-item";
       node.setAttribute("aria-pressed",String(s.id === selectedSession));
-      node.replaceChildren(el("span","session-objective",s.objective),el("span","session-meta",badge(name(s.sourceHarness)),el("span","actions",dot,badge(s.status,s.status === "attention" ? "warn" : s.status === "settled" ? "good" : ""))));
+      node.replaceChildren(el("span","session-objective",s.objective),el("span","session-meta",aiBadge(s.sourceHarness),el("span","actions",dot,badge(s.status,s.status === "attention" ? "warn" : s.status === "settled" ? "good" : ""))));
       return node;
     }) : el("p","rail-empty",title === "Settled" ? "Finished work lands here." : "Ready for your next session."))));
 }
-function renderSession() {
+function sessionSequence() {
+  const active = currentSession();
+  if (!active) return [];
+  return hub.sessions.filter((s) => s.id === active.id || (active.branch ? s.branch === active.branch :
+    !s.branch && Math.abs(Date.parse(s.updatedAt)-Date.parse(active.updatedAt)) <= 86400000))
+    .sort((a,b) => Date.parse(a.updatedAt)-Date.parse(b.updatedAt));
+}
+function sessionFiles(session) {
+  return session?.changedFiles.length ? el("div","file-chips",session.changedFiles.map((f) => {
+    const changed = session.drift.driftedFiles.find((d) => d.path === f.path);
+    const hash = badge(changed ? "SHA-256 · "+changed.reason : f.sha256 ? "SHA-256 verified" : "No saved hash",changed ? "warn" : f.sha256 ? "good" : "");
+    if (f.sha256) hash.setAttribute("title","Saved SHA-256: "+f.sha256);
+    return el("div","file-chip",el("code","text",f.path),hash);
+  })) : empty("No file changes recorded.");
+}
+function checkpointTurn(session) {
+  const notes = [["Hard constraints",session.hardConstraints],["Tried & failed",session.triedAndFailed]].filter(([,items]) => items.length);
+  return el("article","thread-turn checkpoint-turn",
+    el("div","turn-heading",aiBadge(session.sourceHarness),badge("Checkpoint · ~"+num(session.tokensEst)+" tok"),drift(session.drift)),
+    description((session.branch || "No git branch")+" · "+date(session.updatedAt)),el("p","turn-objective text",session.objective),
+    session.changedFiles.length ? sessionFiles(session) : null,
+    session.testStatus ? el("div","actions",badge(session.testStatus.command,session.testStatus.passed ? "good" : "bad"),description(session.testStatus.passed ? "Last test passed" : "Last test failed"),description(session.testStatus.result)) : null,
+    notes.length ? el("details","turn-notes",el("summary","","Constraints & attempts"),notes.map(([title,items]) =>
+      el("div","stack",el("h3","",title),el("ul","file-list",items.map((s) => el("li","text",s)))))) : null);
+}
+function driftNotice(session) {
+  const files = session.drift.driftedFiles;
+  if (!files.length && !session.drift.branchChanged && !session.drift.commitChanged) return null;
+  const notice = el("div","thread-drift",el("strong","",files.length ? "SHA-256 Drift · "+num(files.length)+(files.length === 1 ? " file" : " files")+" changed since handoff" : "Branch / HEAD changed since handoff"),
+    files.length ? el("div","file-chips",files.map((f) => el("code","text",f.path))) : null,
+    files.length && (session.drift.branchChanged || session.drift.commitChanged) ? description("Branch / HEAD also changed since handoff.") : null);
+  notice.setAttribute("role","note");
+  return notice;
+}
+function relayReply(turn) {
+  const result = turn.result;
+  return el("article","thread-turn ai-turn",el("div","turn-heading",aiBadge(turn.target),badge(turn.model),badge(turn.tier,"pink"),
+    badge(turn.error ? "Failed" : result ? "Exit "+result.exitCode : "Running",turn.error || result?.exitCode ? "bad" : result ? "good" : "")),
+    description((turn.branch || "No git branch")+" · "+date(turn.completedAt || turn.createdAt)),
+    result ? el("div","actions",badge(result.postHandoffId ? "Updated handoff: "+result.postHandoffId : "No new handoff",result.postHandoffId ? "good" : "")) : null,
+    description(turn.error || (result ? result.exitCode === 0 ? "Task completed. Execution receipt below." : "Task finished with an error. Review the execution receipt." : "Working on your task…")),
+    result?.stdout ? el("pre","reply-text text",result.stdout.slice(0,1200)+(result.stdout.length > 1200 ? "…" : "")) : null,
+    result ? el("details","turn-receipt",el("summary","","stdout / stderr receipt"),el("div","stack",el("h3","","stdout"),el("pre","receipt",result.stdout || "No stdout."),
+      el("h3","","stderr"),el("pre","receipt",result.stderr || "No stderr."),result.outputTruncated ? description("Output limited to 16 KB.") : null,result.postHandoffError ? description(result.postHandoffError) : null)) : null);
+}
+function sessionThread(sequence) {
+  const live = relayTurns.filter((turn) => sequence.some((s) => turn.sessionIds.includes(s.id)) || (!sequence.length && !turn.originId));
+  const entries = sequence.map((s) => ({time:s.updatedAt,nodes:[
+    live.some((turn) => turn.result?.postHandoffId === s.id) ? null : checkpointTurn(s),driftNotice(s)].filter(Boolean)}));
+  for (const turn of live) {
+    entries.push({time:turn.createdAt,nodes:[el("article","thread-turn user-turn",el("div","turn-heading",el("strong","","You · "+(turn.requestedTarget === "auto" ? "Auto / " : "")+name(turn.target))),
+      description((turn.branch || "No git branch")+" · "+date(turn.createdAt)),el("p","text",turn.task))]});
+    entries.push({time:turn.completedAt || turn.createdAt,nodes:[relayReply(turn)]});
+  }
+  entries.sort((a,b) => Date.parse(a.time)-Date.parse(b.time));
+  const thread = el("section","session-thread",el("h3","thread-label","Session Thread"),entries.length ? entries.flatMap((e) => e.nodes) :
+    description("Send your first task below. Snout carries the context, checks file changes and saves a checkpoint for the next AI."));
+  thread.setAttribute("aria-label","Session Thread"); thread.setAttribute("tabindex","0");
+  return thread;
+}
+function renderSession(follow = false) {
   if (!sessionDetail) return;
-  const session = currentSession(), p = hubProfile?.profile;
+  const session = currentSession(), p = hubProfile?.profile, sequence = sessionSequence();
+  if (overviewMetrics && overview) overviewMetrics.replaceChildren(...overviewKpis(overview));
+  const signature = JSON.stringify([session?.id,sequence,p,relayTurns]);
+  if (signature === sessionSignature) return;
+  sessionSignature = signature;
+  const scroll = sessionStream?.scrollTop || 0, atBottom = !sessionStream || sessionStream.scrollHeight-sessionStream.clientHeight-scroll < 40;
   const list = (items,message) => items?.length ? el("ul","file-list",items.map((s) => el("li","text",s))) : empty(message);
   const block = (title,node) => el("div","fact-block",el("h3","",title),node);
+  const chain = sequence.map((s) => s.sourceHarness).filter((agent,index,all) => !index || agent !== all[index-1]);
+  if (chainStrip) {
+    chainStrip.replaceChildren(...(chain.length > 1 ? [el("span","chain-label","Cross-AI Chain"),...chain.flatMap((agent,i) => i ? [el("span","chain-arrow","→"),aiBadge(agent)] : [aiBadge(agent)])] : []));
+    chainStrip.hidden = chain.length < 2;
+  }
+  sessionStream = sessionThread(sequence);
   sessionDetail.replaceChildren(...[
-    el("div","session-overline",badge(session ? name(session.sourceHarness) : "Shared workspace"),session ? drift(session.drift) : badge("Local & private","good"),session?.branch || overview?.branch || "No git branch",session ? date(session.updatedAt) : null),
     el("p","session-title text",session?.objective || "One place to keep every AI on the same page."),
-    !session ? description("Send your first task below. Snout carries the context, checks file changes and saves a checkpoint for the next AI.") : null,
+    sessionStream,
     el("div","session-facts",block("Open tasks",list(session?.openTasks,"No open tasks recorded.")),
-      block("Changed files",session?.changedFiles.length ? el("div","stack",session.changedFiles.map((f) => {
-        const changed = session.drift.driftedFiles.find((d) => d.path === f.path);
-        return el("div","row wrap",el("code","text",f.path),badge(changed ? changed.reason : f.sha256 ? "SHA-256 verified" : "No saved hash",changed ? "warn" : f.sha256 ? "good" : ""));
-      })) : empty("No file changes recorded.")),
-      block("Verified commands",p?.verifiedCommands.length ? list(p.verifiedCommands.map((c) => c.command),"") : empty("No passing runs recorded yet.")),
-      block("Hard constraints",list(session?.hardConstraints,"No constraints recorded."))),
-    session?.testStatus ? el("div","row wrap",el("code","text",session.testStatus.command),badge(session.testStatus.passed ? "Last test passed" : "Last test failed",session.testStatus.passed ? "good" : "bad"),description(session.testStatus.result)) : null,
-    session?.triedAndFailed.length ? el("details","",el("summary","","Tried and failed"),list(session.triedAndFailed,"")) : null,
-    p?.gotchas.length ? el("div","session-gotchas",el("h3","","Pinned gotchas"),list(p.gotchas,"")) : null].filter(Boolean));
+      block("Changed files",sessionFiles(session)),
+      block("Verified commands",p?.verifiedCommands.length ? el("div","actions",p.verifiedCommands.map((c) => badge(c.command,"good"))) : empty("No passing runs recorded yet.")),
+      block("Pinned gotchas",list(p?.gotchas,"No pinned gotchas.")))].filter(Boolean));
+  sessionStream.scrollTop = follow || atBottom ? sessionStream.scrollHeight || 0 : scroll;
 }
 function sharedCanvas() {
+  sessionStream = undefined; sessionSignature = undefined;
   sessionDetail = el("div","session-detail");
+  chainStrip = el("div","cross-ai-chain");
   renderSession();
   const canvas = card("Shared Session Canvas",sessionDetail,quickRelay());
   canvas.className = "card session-canvas hub";
   sessionCounter = badge(num(hub?.activeCount)+" active · "+num(hub?.settledCount)+" settled");
-  canvas.children[0].append(sessionCounter);
+  canvas.children[0].append(sessionCounter,chainStrip);
   return canvas;
 }
 function activityCard() {
   const activity = hub?.recentActivity || [], outcomes = Object.entries(hub?.routeOutcomes || {});
-  return card("Recent AI activity",activity.length ? el("div","activity-list",activity.map((s) => el("div","row line wrap",
-    el("div","",el("strong","",name(s.client)),description((s.model || "Model not recorded")+" · "+date(s.lastSeen))),
+  return card("Recent ledger activity",activity.length ? el("div","activity-list",activity.map((s) => el("div","row line wrap",
+    el("div","",aiBadge(s.client),description((s.model || "Model not recorded")+" · "+date(s.lastSeen))),
     badge(num(s.reads)+" reads · ~"+num(s.withheldTokens)+" tokens held back")))) : empty("Local AI activity appears here as your AIs read this project."),
     outcomes.length ? el("details","line",el("summary","","Route outcomes"),table(["Task","Passed","Attempts"],outcomes.map(([shape,s]) => [shape,num(s.passes),num(s.attempts)]))) : null);
 }
 function quickRelay() {
-  const task = textarea("What should your AI do next?",8000), target = select([["auto","Auto (Smartest & Cheapest)"],...relayHarnesses],"auto");
-  task.setAttribute("aria-label","Quick relay task"); target.setAttribute("aria-label","Quick relay target AI");
+  const task = textarea("What should your AI do next?",8000), picker = el("div","actions target-picker quick-targets");
+  task.setAttribute("aria-label","Quick relay task");
+  picker.setAttribute("role","group"); picker.setAttribute("aria-label","Quick relay target AI");
   const preview = el("div","quick-preview",description("Preview a task to see its model, cost tier and live drift.")), output = el("div","stack");
   preview.setAttribute("aria-live","polite"); output.setAttribute("aria-live","polite");
-  let revision = 0, timer, sending = false;
-  const request = () => ({ target:target.value,task:task.value,id:currentSession()?.id,noHandoff:!currentSession() });
+  let revision = 0, timer, sending = false, target = "auto";
+  const request = () => ({ target,task:task.value,id:currentSession()?.id,noHandoff:!currentSession() });
   const model = (plan) => plan.model || (plan.target === "antigravity" ? "Native model picker" : "CLI default model");
   const driftText = (plan) => plan.driftedFiles.length ? "Live drift warning: "+plan.driftedFiles.map((f) => f.path+" ("+f.reason+")").join(", ")
     : currentSession()?.drift.branchChanged || currentSession()?.drift.commitChanged ? "Branch / HEAD changed" : "SHA-256 clean";
   function show(plan) {
-    preview.replaceChildren(badge(plan.tier,"pink"),badge(name(plan.target)+" · "+model(plan)),badge("~"+num(plan.promptTokensEst)+" tokens"),
+    preview.replaceChildren(aiBadge(plan.target),badge(plan.tier,"pink"),badge(model(plan)),badge("~"+num(plan.promptTokensEst)+" tokens"),
       badge(driftText(plan),plan.driftedFiles.length || currentSession()?.status === "attention" ? "warn" : "good"));
   }
   async function prepare() { const run = ++revision, plan = await api("/api/send",{...request(),dryRun:true}); if (run === revision) show(plan); return plan; }
@@ -200,24 +303,38 @@ function quickRelay() {
     revision++; clearTimeout(timer); preview.replaceChildren(description("Preview updates as you type."));
     if (task.value.trim()) timer = setTimeout(() => { void prepare().catch((e) => { preview.replaceChildren(description(e.message)); }); },400);
   };
-  task.addEventListener("input",changed); target.addEventListener("change",changed);
-  return el("div","quick-relay",field("Quick relay",task),preview,el("div","quick-controls",target,
+  task.addEventListener("input",changed);
+  for (const [agent] of [["auto"],...relayHarnesses]) {
+    const choice = button(aiBadge(agent),() => {
+      target = agent;
+      for (const child of picker.children) child.setAttribute("aria-pressed",String(child === choice));
+      changed();
+    },"pill");
+    choice.setAttribute("aria-pressed",String(agent === target));
+    if (agent === "auto") choice.setAttribute("aria-label","Auto (Smartest & Cheapest)");
+    picker.append(choice);
+  }
+  return el("div","quick-relay",field("Quick relay",task),picker,preview,el("div","quick-controls",
     button("Preview Plan",prepare),button("Send",async () => {
       if (sending) return;
       clearTimeout(timer);
-      const body = request(), plan = await api("/api/send",{...body,dryRun:true}); show(plan);
+      const body = request(), source = currentSession(), plan = await api("/api/send",{...body,dryRun:true}); show(plan);
       confirm("Send to "+name(plan.target)+" using "+model(plan)+" ("+plan.tier+")? "+driftText(plan)+". Standard CLI permissions.",async () => {
         if (sending) return;
         sending = true;
+        const turn = {task:body.task,requestedTarget:body.target,target:plan.target,model:model(plan),tier:plan.tier,
+          branch:source?.branch || overview?.branch,originId:body.id,sessionIds:[body.id].filter(Boolean),createdAt:new Date().toISOString()};
+        relayTurns.push(turn); renderSession(true);
         try {
           output.replaceChildren(description("Task running in "+name(plan.target)+"…"));
           const result = await api("/api/send",{...body,target:plan.target,model:plan.model || undefined,id:plan.usedHandoffId || undefined,noHandoff:!plan.usedHandoffId,confirmed:true});
-          output.replaceChildren(el("div","actions",badge("Exit "+result.exitCode,result.exitCode === 0 ? "good" : "bad"),badge(result.postHandoffId ? "Updated handoff: "+result.postHandoffId : "No new handoff")),
-            el("pre","receipt",result.stdout || "No stdout."),result.stderr ? el("pre","receipt",result.stderr) : description(""),
-            result.outputTruncated ? description("Output limited to 16 KB.") : description(""),result.postHandoffError ? description(result.postHandoffError) : description(""));
+          turn.result = result; turn.completedAt = new Date().toISOString();
+          if (result.postHandoffId) turn.sessionIds.push(result.postHandoffId);
+          renderSession(true);
+          output.replaceChildren(description("Receipt added to Session Thread · Exit "+result.exitCode));
           selectedSession = result.postHandoffId || selectedSession;
-          await Promise.all([loadOverview(),loadHub()]); renderSession(); say("Task finished with exit status "+result.exitCode+".");
-        } catch (e) { output.replaceChildren(empty(e.message)); throw e; } finally { sending = false; }
+          await Promise.all([loadOverview(),loadHub()]); renderSession(true); say("Task finished with exit status "+result.exitCode+".");
+        } catch (e) { if (!turn.result) { turn.error = e.message; turn.completedAt = new Date().toISOString(); } renderSession(true); output.replaceChildren(empty(e.message)); throw e; } finally { sending = false; }
       });
     },"primary")),output,el("div","hub-footer",el("span","drift-dot"),"Local execution · Your AI account · Drift-checked context"));
 }
@@ -242,7 +359,7 @@ async function openSetup() {
     } else if (step === 2) {
       body.append(el("h3","","Connect your AIs"),el("p","","Bring the tools you already use. Snout connects them to this workspace."),
         el("div","wizard-harnesses",data.harnesses.map((h) => {
-          const choice = toggle(name(h.agent),chosen.has(h.agent));
+          const choice = toggle(aiBadge(h.agent),chosen.has(h.agent));
           choice.box.addEventListener("change",() => choice.box.checked ? chosen.add(h.agent) : chosen.delete(h.agent));
           return el("div","harness-choice",choice.node,badge(h.configured ? "Connected" : h.detected ? "Detected" : "Not detected",h.configured ? "good" : h.detected ? "pink" : ""));
         })),description("Connections stay in this project. Your AI may ask you to trust the folder and approve its tools."),

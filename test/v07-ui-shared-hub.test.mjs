@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { startUiServer, updateRepoProfileFromFacts, writeHandoff } from "../dist/lib.mjs";
+import { claudeSlug, startUiServer, updateRepoProfileFromFacts, writeHandoff } from "../dist/lib.mjs";
 
 const marker = '<img src=x onerror="alert(1)">';
 const secret = "hub-test-credential-728192";
@@ -327,7 +327,7 @@ test("injected connector summaries are scrubbed and failed connections remain re
 });
 
 // Minimal DOM fixture: no markup parser exists, so stored strings can only become text.
-function client(ui) {
+function client(ui, { svg = false } = {}) {
   class Element {
     constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.value = ""; }
     append(...nodes) { this.children.push(...nodes); }
@@ -343,11 +343,12 @@ function client(ui) {
     async emit(type) { for (const fn of this.events[type] ?? []) await fn({ preventDefault() {}, currentTarget: this }); }
   }
   const ids = Object.fromEntries(["content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme"].map((id) => [id, new Element("div")]));
-  const root = new Element("html"), saved = new Map(), sent = [];
+  const root = new Element("html"), saved = new Map(), sent = [], svgCalls = [];
   const nav = ["overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
   const context = createContext({ Node: Element, URLSearchParams, setTimeout, clearTimeout,
     navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     document: { documentElement: root, createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
+      ...(svg ? { createElementNS: (namespace, tag) => { svgCalls.push({ namespace, tag }); const node = new Element(tag); node.namespaceURI = namespace; return node; } } : {}),
       querySelector: () => ({ content: ui.token }), querySelectorAll: () => nav },
     fetch: async (path, options) => { assert.match(path, /^\/api\//); sent.push({ path, body: options.body && JSON.parse(options.body) }); return fetch(ui.url + path, options); } });
   runInContext(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), context);
@@ -360,9 +361,119 @@ function client(ui) {
     for (let i = 0; i < 300; i++) { if (fn()) return; await new Promise((done) => setTimeout(done, 10)); }
     assert.fail("Client did not settle: " + ids.status.textContent);
   };
-  return { ids, root, saved, sent, nav, all, find, wait, click: (node, text) => find(node, "button", text).emit("click"),
+  return { ids, root, saved, sent, svgCalls, nav, all, find, wait, click: (node, text) => find(node, "button", text).emit("click"),
     card: (title) => all(ids.content).find((n) => n.tagName === "section" && n.children[0]?.textContent.startsWith(title)) };
 }
+
+test("provider badges render only local SVG geometry and retain safe monograms without namespace support", async (t) => {
+  const f = fixture(t); f.json(".snout/config.json", {});
+  for (const agent of agents) writeHandoff(f.root, f.snout, { objective: "Continue with " + agent, sourceHarness: agent });
+  f.put(join(f.base, "claude", claudeSlug(f.root), "usage.jsonl"), JSON.stringify({ timestamp: new Date().toISOString(), cwd: f.root,
+    message: { id: "local", model: "claude-haiku-4-5", usage: { input_tokens: 1200, output_tokens: 100 } } }) + "\n");
+  const ui = await f.start();
+  for (const svg of [true, false]) {
+    const c = client(ui, { svg }); await c.wait(() => c.card("Shared Session Canvas"));
+    const logos = (node) => c.all(node).filter((n) => (n.attributes.class || n.className || "").split(" ").includes("ai-logo"));
+    const canvas = c.card("Shared Session Canvas"), picker = c.all(canvas).find((n) => n.attributes["aria-label"] === "Quick relay target AI");
+    for (const agent of [...agents, "auto"]) assert.ok(logos(c.ids.content).some((n) => (n.attributes.class || n.className).includes("ai-logo-" + agent)), agent);
+    for (const row of c.all(c.ids["session-rail"]).filter((n) => n.tagName === "button")) assert.equal(logos(row).length, 1);
+    for (const choice of picker.children) assert.equal(logos(choice).length, 1);
+    assert.equal(logos(c.card("Connected harnesses & mode")).length, 6);
+    assert.equal(logos(c.card("Spend by model")).length, 1);
+    const details = c.all(c.ids.content).find((n) => n.className === "card workspace-details");
+    assert.ok(details); assert.equal(details.tagName, "details"); assert.ok(!details.open);
+    assert.equal(details.children[0].textContent, "Workspace details, connected AIs & model spend");
+    assert.deepEqual(c.ids.content.children[0].children.map((n) => n.children[0].textContent), ["Context Saved", "30-Day Spend", "Shared Handoffs", "Context Health"]);
+    assert.equal(c.ids.content.children[1], canvas);
+    const factsRow = c.ids.content.children[2];
+    assert.equal(factsRow.className, "grid two"); assert.deepEqual(factsRow.children.map((n) => n.children[0].textContent), ["Living Repo Profile", "Context Findings"]);
+    await c.ids.setup.emit("click"); await c.wait(() => c.ids.dialog.open);
+    await c.click(c.ids.dialog, "Continue 100% Local");
+    assert.equal(logos(c.ids.dialog).length, 6);
+    const nodes = [...c.all(c.ids.content), ...c.all(c.ids["session-rail"]), ...c.all(c.ids.dialog)];
+    assert.ok(!nodes.some((n) => ["img", "script", "image", "use", "foreignObject"].includes(n.tagName)));
+    for (const node of nodes) for (const value of Object.values(node.attributes)) assert.doesNotMatch(String(value), /https?:\/\/|url\(/i);
+    for (const logo of nodes.filter((n) => (n.attributes.class || n.className || "").split(" ").includes("ai-logo"))) {
+      assert.equal(logo.tagName, svg ? "svg" : "span"); assert.equal(logo.attributes["aria-hidden"], "true");
+      if (svg) { assert.equal(logo.attributes.viewBox, "0 0 24 24"); assert.ok(logo.children.length); assert.ok(c.all(logo).every((n) => ["svg", "path", "circle", "polygon"].includes(n.tagName))); }
+      else assert.match(logo.textContent, /^[A-Z]{1,2}$/);
+    }
+    if (svg) {
+      assert.ok(c.svgCalls.length); assert.ok(c.svgCalls.every((call) => call.namespace === "http://www.w3.org/2000/svg" && ["svg", "path", "circle", "polygon"].includes(call.tag)));
+      const signatures = [...agents, "auto"].map((agent) => JSON.stringify(logos(c.ids.content).find((n) => n.attributes.class === "ai-logo ai-logo-" + agent).children.map((n) => n.attributes)));
+      assert.equal(new Set(signatures).size, 7);
+    } else assert.equal(c.svgCalls.length, 0);
+  }
+  const source = readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML|\beval\s*\(|https?:\/\//);
+  const css = readFileSync(new URL("../src/ui/style.css", import.meta.url), "utf8");
+  for (const tint of ["#e07b53", "#10b981", "#60a5fa", "#ff3b9a", "#cbd5e1", "#38bdf8"]) assert.ok(css.includes(tint), tint);
+});
+
+test("session thread shows chronological cross-AI checkpoints, exact drift and confirmed user and AI relay turns", async (t) => {
+  const f = fixture(t);
+  for (const args of [["init", "-q", "-b", "topic"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@local.test", "commit", "--allow-empty", "-qm", "start"]]) {
+    const result = cp.spawnSync("git", args, { cwd: f.root, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr);
+  }
+  f.file("src/index.ts", "export const n = 1;");
+  f.json(".snout/config.json", { routeProfiles: { codex: { fast: "gpt-6.1-terra" } } });
+  updateRepoProfileFromFacts(f.root, f.snout, { pins: ["Keep exports stable."], verifiedCommands: [{ command: "npm test", kind: "test", exitCode: 0 }] });
+  const packets = ["claude", "codex", "gemini"].map((agent, i) => {
+    const packet = writeHandoff(f.root, f.snout, { objective: agent + " checkpoint", sourceHarness: agent, changedFiles: ["src/index.ts"],
+      openTasks: ["Finish tests"], hardConstraints: ["Keep exports stable."], triedAndFailed: ["Old parser"], testStatus: { command: "npm test", result: "passed", passed: true } });
+    f.file(".snout/handoffs/" + packet.id + ".json", JSON.stringify({ ...packet, createdAt: new Date(Date.now() - (3 - i) * 60000).toISOString() }));
+    return packet;
+  });
+  writeHandoff(f.root, f.snout, { objective: "Other branch", branch: "unrelated", sourceHarness: "antigravity" });
+  f.file("src/index.ts", "export const n = 2;");
+  const stamp = new Date().toISOString(), row = { session: "metrics", ts: stamp, tool: "Read", path: "lock.json", tier: 0, rule: "lockfile", value: 0, confidence: 1, mode: "enforce", tokensAvoidedEst: 100, tokensReadEst: 0 };
+  f.file(".snout/ledger.jsonl", [
+    { ...row, turn: 1, decision: "deny" }, { ...row, turn: 2, decision: "deny", observedOnly: true },
+    { ...row, turn: 3, path: "override.json", decision: "deny" }, { ...row, turn: 4, path: "override.json", decision: "allow", rule: "reversal" },
+    { ...row, turn: 5, decision: "deny", ts: "2020-01-01T00:00:00Z" }, { ...row, turn: 6, decision: "allow", value: 3, rule: "tool-output" },
+  ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const ui = await f.start(), c = client(ui, { svg: true }); await c.wait(() => c.card("Shared Session Canvas"));
+  const gemini = c.all(c.ids["session-rail"]).find((n) => n.tagName === "button" && n.textContent.includes("gemini checkpoint"));
+  await gemini.emit("click");
+  const canvas = c.card("Shared Session Canvas"), hasClass = (n, cls) => (n.className || "").split(" ").includes(cls);
+  const thread = () => c.all(canvas).find((n) => hasClass(n, "session-thread"));
+  const chain = c.all(canvas).find((n) => hasClass(n, "cross-ai-chain"));
+  assert.deepEqual(c.all(chain).filter((n) => n.className === "ai-label").map((n) => n.textContent), ["Claude Code", "Codex", "Gemini"]);
+  assert.match(chain.textContent, /Cross-AI Chain/); assert.equal(c.all(chain).filter((n) => n.className === "chain-arrow").length, 2);
+  const checkpoints = c.all(thread()).filter((n) => hasClass(n, "checkpoint-turn"));
+  assert.equal(checkpoints.length, 3);
+  assert.deepEqual(checkpoints.map((n) => c.all(n).find((child) => child.className === "ai-label").textContent), ["Claude Code", "Codex", "Gemini"]);
+  assert.ok(!thread().textContent.includes("Other branch"));
+  for (const checkpoint of checkpoints) for (const text of ["Checkpoint · ~", "tok", "topic", "src/index.ts", "SHA-256", "npm test", "Hard constraints", "Tried & failed", "Old parser"]) assert.ok(checkpoint.textContent.includes(text), text);
+  const dividers = c.all(thread()).filter((n) => hasClass(n, "thread-drift")); assert.equal(dividers.length, 3);
+  assert.ok(dividers.every((n) => n.textContent.includes("SHA-256 Drift · 1 file changed since handoff") && n.textContent.includes("src/index.ts")));
+  for (const text of ["Open tasks", "Changed files", "Verified commands", "Pinned gotchas"]) assert.ok(canvas.textContent.includes(text), text);
+  const metrics = await success(ui, "overview"); assert.deepEqual(metrics.flaggedReadSavings, { flagged: 3, heldBack: 1 });
+  assert.match(c.ids.content.children[0].textContent, /33% of flagged reads gated/);
+  const task = c.all(canvas).find((n) => n.tagName === "textarea"); task.value = "Fix a typo " + marker;
+  await c.click(canvas, "Send"); assert.equal(f.runs.length, 0);
+  assert.equal(c.all(thread()).filter((n) => hasClass(n, "user-turn")).length, 0);
+  await c.click(c.ids.dialog, "Cancel"); assert.equal(c.all(thread()).filter((n) => hasClass(n, "user-turn")).length, 0);
+  await c.click(canvas, "Send"); await c.click(c.ids.dialog, "Confirm");
+  assert.equal(f.runs.length, 1);
+  const user = c.all(thread()).filter((n) => hasClass(n, "user-turn")), reply = c.all(thread()).filter((n) => hasClass(n, "ai-turn"));
+  assert.equal(user.length, 1); assert.equal(reply.length, 1);
+  assert.match(user[0].textContent, /You · Auto \/ Codex/); assert.ok(user[0].textContent.includes(task.value));
+  for (const text of ["Codex", "gpt-6.1-terra", "fast", "Exit 0", "Updated handoff: ho_", "done", "stdout / stderr receipt", "No stderr."]) assert.ok(reply[0].textContent.includes(text), text);
+  assert.ok(c.all(reply[0]).some((n) => n.tagName === "svg" && n.attributes.class === "ai-logo ai-logo-codex"));
+  assert.ok(c.all(reply[0]).some((n) => n.tagName === "details" && n.className === "turn-receipt" && !n.open));
+  assert.ok(thread().children.indexOf(user[0]) < thread().children.indexOf(reply[0]));
+  assert.equal(c.sent.find((r) => r.path === "/api/send" && r.body.confirmed === true).body.id, packets[2].id);
+  assert.ok(!c.all(canvas).some((n) => ["img", "script"].includes(n.tagName)));
+  await c.nav[1].emit("click"); await c.wait(() => c.card("Send & Switch AI"));
+  await c.nav[0].emit("click"); await c.wait(() => c.card("Shared Session Canvas"));
+  assert.equal(c.all(c.card("Shared Session Canvas")).filter((n) => hasClass(n, "user-turn")).length, 1);
+  assert.equal(c.all(c.card("Shared Session Canvas")).filter((n) => hasClass(n, "ai-turn")).length, 1);
+  f.file("src/index.ts", "export const n = 3;");
+  await c.ids.refresh.emit("click");
+  await c.wait(() => c.all(c.card("Shared Session Canvas")).filter((n) => hasClass(n, "thread-drift")).length === 4);
+  assert.equal(c.all(c.card("Shared Session Canvas")).filter((n) => hasClass(n, "ai-turn")).length, 1, "drift after a relay remains visible beside its reply");
+});
 
 test("client first-run wizard continues locally, toggles theme, selects AIs and applies setup through native confirmation", async (t) => {
   const f = fixture(t); f.file("AGENTS.md", "Use tests");
