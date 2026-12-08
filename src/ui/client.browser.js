@@ -4,8 +4,8 @@ const token = document.querySelector('meta[name="snout-token"]').content;
 const content = $("content"), dialog = $("dialog"), status = $("status");
 const names = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"};
 const kinds = ["fact","decision","gotcha","convention","command","preference"];
-const views = {overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
-let tab = "overview", overview, ticket = 0;
+const views = {overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
+let tab = "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
 const num = (n) => Number(n || 0).toLocaleString();
 const money = (n) => new Intl.NumberFormat(undefined,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(n);
 const date = (v) => v && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleString() : "Unknown time";
@@ -61,9 +61,9 @@ function form(body,label,onSubmit) {
   f.addEventListener("submit",(e) => { e.preventDefault(); void perform(submit,onSubmit); });
   return f;
 }
-function confirm(message, task) {
+function confirm(message, task, onCancel) {
   dialog.replaceChildren(el("div","stack",dialogTitle("Confirm change"),el("p","text",message),
-    el("div","actions",button("Cancel",() => dialog.close()),button("Confirm",async () => { dialog.close(); await task(); },"primary"))));
+    el("div","actions",button("Cancel",() => { dialog.close(); if (onCancel) onCancel(); }),button("Confirm",async () => { dialog.close(); await task(); },"primary"))));
   if (!dialog.open) dialog.showModal();
 }
 function dialogTitle(text) { const h = el("h2","",text); h.id = "dialog-title"; return h; }
@@ -73,7 +73,8 @@ function editDialog(title, body) {
 }
 const drift = (d) => {
   const n = d.driftedFiles.length;
-  return badge(n ? n + (n === 1 ? " file drifted" : " files drifted") : "SHA-256 clean",n ? "warn" : "good");
+  const changed = n || d.branchChanged || d.commitChanged;
+  return badge(n ? n + (n === 1 ? " file drifted" : " files drifted") : changed ? "Branch / HEAD changed" : "SHA-256 clean",changed ? "warn" : "good");
 };
 function head() {
   const label = views[tab];
@@ -101,14 +102,17 @@ function showOverview(data) {
     await load(); say(result.message);
   };
   content.replaceChildren(
+    ...(onboarding?.needsSetup ? [el("div","setup-banner",el("div","",el("strong","","Your workspace, connected in 60 seconds"),el("p","","Bring your own AIs. No account or API key needed.")),button("Start setup",openSetup,"primary"))] : []),
     el("section","grid kpis",kpi("30-day API-equivalent spend",s.requests ? money(s.costUsd) : "—",s.requests ? num(s.requests)+(s.requests === 1 ? " request" : " requests")+" · list prices" : "No local spend records"),
       kpi("Tokens held back","~"+num(data.heldBack),"Estimated over 30 days"),kpi("Context health",health.healthScore+"/100","Inventory-based estimate"),
       kpi("Pending proposals",num(data.pendingProposals),"Awaiting your review")),
+    sharedCanvas(),
     el("div","grid two",
-      card("Connected harnesses", el("div","stack",Object.keys(names).map((key) => {
+      el("div","stack",card("Connected harnesses", el("div","stack",Object.keys(names).map((key) => {
         const d = data.harnesses.find((h) => h.agent === key);
-        return el("div","row",el("strong","",names[key]),badge(d ? (d.workspace.length ? "Workspace detected" : "On PATH") : "Absent",d ? "good" : ""));
-      }),el("div","row line",field("Project mode",modes),button("Apply mode",setMode,"primary")))),
+        const connected = onboarding?.harnesses.find((h) => h.agent === key)?.configured;
+        return el("div","row",el("strong","",names[key]),badge(connected ? "Connected" : d ? (d.workspace.length ? "Workspace detected" : "On PATH") : "Absent",connected || d ? "good" : ""));
+      }),el("div","row line",field("Project mode",modes),button("Apply mode",setMode,"primary")))),activityCard()),
       el("div","stack",
         card("Living Repo Profile",el("div","stack",el("div","row wrap",el("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ") || "Toolchain not detected"),
           badge(p.driftedCount ? num(p.driftedCount)+" entrypoints drifted" : "SHA-256 clean",p.driftedCount ? "warn" : "good")),
@@ -123,6 +127,150 @@ function showOverview(data) {
         el("code","",m.key),name(m.client),num(m.requests),num(m.tokens),money(m.costUsd)
       ])) : empty("Model totals appear when local session logs contain usage."),s.unpriced.length ? description("Some model prices are unavailable. Their tokens are included.") : null))
     ));
+}
+function currentSession() { return hub?.sessions.find((s) => s.id === selectedSession) || hub?.sessions[0]; }
+function renderRail() {
+  const rail = $("session-rail");
+  if (!rail || !hub) return;
+  const active = currentSession();
+  selectedSession = active?.id;
+  const groups = [["Needs Attention / Active",hub.sessions.filter((s) => s.status !== "settled")],["Settled",hub.sessions.filter((s) => s.status === "settled")]];
+  rail.replaceChildren(...groups.map(([title,sessions]) => el("div","rail-group",el("h3","",title),
+    sessions.length ? sessions.map((s) => {
+      const dot = el("span","drift-dot "+s.status); dot.setAttribute("aria-label",s.status === "attention" ? "SHA-256 / branch drift" : "SHA-256 clean");
+      const node = button("",async () => { selectedSession = s.id; await openTab("overview"); },"session-item");
+      node.className = "session-item";
+      node.setAttribute("aria-pressed",String(s.id === selectedSession));
+      node.replaceChildren(el("span","session-objective",s.objective),el("span","session-meta",badge(name(s.sourceHarness)),el("span","actions",dot,badge(s.status,s.status === "attention" ? "warn" : s.status === "settled" ? "good" : ""))));
+      return node;
+    }) : el("p","rail-empty",title === "Settled" ? "Finished work lands here." : "Ready for your next session."))));
+}
+function renderSession() {
+  if (!sessionDetail) return;
+  const session = currentSession(), p = hubProfile?.profile;
+  const list = (items,message) => items?.length ? el("ul","file-list",items.map((s) => el("li","text",s))) : empty(message);
+  const block = (title,node) => el("div","fact-block",el("h3","",title),node);
+  sessionDetail.replaceChildren(...[
+    el("div","session-overline",badge(session ? name(session.sourceHarness) : "Shared workspace"),session ? drift(session.drift) : badge("Local & private","good"),session?.branch || overview?.branch || "No git branch",session ? date(session.updatedAt) : null),
+    el("p","session-title text",session?.objective || "One place to keep every AI on the same page."),
+    !session ? description("Send your first task below. Snout carries the context, checks file changes and saves a checkpoint for the next AI.") : null,
+    el("div","session-facts",block("Open tasks",list(session?.openTasks,"No open tasks recorded.")),
+      block("Changed files",session?.changedFiles.length ? el("div","stack",session.changedFiles.map((f) => {
+        const changed = session.drift.driftedFiles.find((d) => d.path === f.path);
+        return el("div","row wrap",el("code","text",f.path),badge(changed ? changed.reason : f.sha256 ? "SHA-256 verified" : "No saved hash",changed ? "warn" : f.sha256 ? "good" : ""));
+      })) : empty("No file changes recorded.")),
+      block("Verified commands",p?.verifiedCommands.length ? list(p.verifiedCommands.map((c) => c.command),"") : empty("No passing runs recorded yet.")),
+      block("Hard constraints",list(session?.hardConstraints,"No constraints recorded."))),
+    session?.testStatus ? el("div","row wrap",el("code","text",session.testStatus.command),badge(session.testStatus.passed ? "Last test passed" : "Last test failed",session.testStatus.passed ? "good" : "bad"),description(session.testStatus.result)) : null,
+    session?.triedAndFailed.length ? el("details","",el("summary","","Tried and failed"),list(session.triedAndFailed,"")) : null,
+    p?.gotchas.length ? el("div","session-gotchas",el("h3","","Pinned gotchas"),list(p.gotchas,"")) : null].filter(Boolean));
+}
+function sharedCanvas() {
+  sessionDetail = el("div","session-detail");
+  renderSession();
+  const canvas = card("Shared Session Canvas",sessionDetail,quickRelay());
+  canvas.className = "card session-canvas hub";
+  sessionCounter = badge(num(hub?.activeCount)+" active · "+num(hub?.settledCount)+" settled");
+  canvas.children[0].append(sessionCounter);
+  return canvas;
+}
+function activityCard() {
+  const activity = hub?.recentActivity || [], outcomes = Object.entries(hub?.routeOutcomes || {});
+  return card("Recent AI activity",activity.length ? el("div","activity-list",activity.map((s) => el("div","row line wrap",
+    el("div","",el("strong","",name(s.client)),description((s.model || "Model not recorded")+" · "+date(s.lastSeen))),
+    badge(num(s.reads)+" reads · ~"+num(s.withheldTokens)+" tokens held back")))) : empty("Local AI activity appears here as your AIs read this project."),
+    outcomes.length ? el("details","line",el("summary","","Route outcomes"),table(["Task","Passed","Attempts"],outcomes.map(([shape,s]) => [shape,num(s.passes),num(s.attempts)]))) : null);
+}
+function quickRelay() {
+  const task = textarea("What should your AI do next?",8000), target = select([["auto","Auto (Smartest & Cheapest)"],...relayHarnesses],"auto");
+  task.setAttribute("aria-label","Quick relay task"); target.setAttribute("aria-label","Quick relay target AI");
+  const preview = el("div","quick-preview",description("Preview a task to see its model, cost tier and live drift.")), output = el("div","stack");
+  preview.setAttribute("aria-live","polite"); output.setAttribute("aria-live","polite");
+  let revision = 0, timer, sending = false;
+  const request = () => ({ target:target.value,task:task.value,id:currentSession()?.id,noHandoff:!currentSession() });
+  const model = (plan) => plan.model || (plan.target === "antigravity" ? "Native model picker" : "CLI default model");
+  const driftText = (plan) => plan.driftedFiles.length ? "Live drift warning: "+plan.driftedFiles.map((f) => f.path+" ("+f.reason+")").join(", ")
+    : currentSession()?.drift.branchChanged || currentSession()?.drift.commitChanged ? "Branch / HEAD changed" : "SHA-256 clean";
+  function show(plan) {
+    preview.replaceChildren(badge(plan.tier,"pink"),badge(name(plan.target)+" · "+model(plan)),badge("~"+num(plan.promptTokensEst)+" tokens"),
+      badge(driftText(plan),plan.driftedFiles.length || currentSession()?.status === "attention" ? "warn" : "good"));
+  }
+  async function prepare() { const run = ++revision, plan = await api("/api/send",{...request(),dryRun:true}); if (run === revision) show(plan); return plan; }
+  const changed = () => {
+    revision++; clearTimeout(timer); preview.replaceChildren(description("Preview updates as you type."));
+    if (task.value.trim()) timer = setTimeout(() => { void prepare().catch((e) => { preview.replaceChildren(description(e.message)); }); },400);
+  };
+  task.addEventListener("input",changed); target.addEventListener("change",changed);
+  return el("div","quick-relay",field("Quick relay",task),preview,el("div","quick-controls",target,
+    button("Preview Plan",prepare),button("Send",async () => {
+      if (sending) return;
+      clearTimeout(timer);
+      const body = request(), plan = await api("/api/send",{...body,dryRun:true}); show(plan);
+      confirm("Send to "+name(plan.target)+" using "+model(plan)+" ("+plan.tier+")? "+driftText(plan)+". Standard CLI permissions.",async () => {
+        if (sending) return;
+        sending = true;
+        try {
+          output.replaceChildren(description("Task running in "+name(plan.target)+"…"));
+          const result = await api("/api/send",{...body,target:plan.target,model:plan.model || undefined,id:plan.usedHandoffId || undefined,noHandoff:!plan.usedHandoffId,confirmed:true});
+          output.replaceChildren(el("div","actions",badge("Exit "+result.exitCode,result.exitCode === 0 ? "good" : "bad"),badge(result.postHandoffId ? "Updated handoff: "+result.postHandoffId : "No new handoff")),
+            el("pre","receipt",result.stdout || "No stdout."),result.stderr ? el("pre","receipt",result.stderr) : description(""),
+            result.outputTruncated ? description("Output limited to 16 KB.") : description(""),result.postHandoffError ? description(result.postHandoffError) : description(""));
+          selectedSession = result.postHandoffId || selectedSession;
+          await Promise.all([loadOverview(),loadHub()]); renderSession(); say("Task finished with exit status "+result.exitCode+".");
+        } catch (e) { output.replaceChildren(empty(e.message)); throw e; } finally { sending = false; }
+      });
+    },"primary")),output,el("div","hub-footer",el("span","drift-dot"),"Local execution · Your AI account · Drift-checked context"));
+}
+async function openSetup() {
+  const data = await api("/api/onboarding"); onboarding = data;
+  const chosen = new Set(data.harnesses.filter((h) => h.detected || h.configured).map((h) => h.agent));
+  let preset = "smart-auto", step = 1, inviteRecorded = data.beta.status === "invite-recorded", failure = "";
+  function render() {
+    const message = el("p","wizard-message",failure); message.setAttribute("role","alert");
+    const progress = el("div","setup-progress",[1,2,3].map((n) => el("span",n <= step ? "done" : "")));
+    progress.setAttribute("aria-label","Step "+step+" of 3");
+    const body = el("div","wizard-step",progress,el("div","wizard-kicker","60-second setup · Step "+step+" of 3"));
+    const move = (next) => { failure = ""; step = next; render(); };
+    if (step === 1) {
+      const code = input("ABCD-1234",17); code.setAttribute("autocomplete","off"); code.setAttribute("spellcheck","false");
+      const invite = form([field("Enter Private Beta Invite Code",code),description("Optional. Recorded only on this computer; team sync arrives in the beta rollout.")],"Record invite & continue",async () => {
+        try { await api("/api/beta/invite",{code:code.value}); inviteRecorded = true; move(2); }
+        catch (e) { failure = e.message; message.textContent = failure; }
+      });
+      body.append(el("h3","","Your workspace. Your choice."),el("p","","Everything works on your computer. No login, no waiting list, no API keys to paste."),
+        button("Continue 100% Local",() => move(2),"primary"),el("details","line",el("summary","","Have a private beta invite?"),el("div","line",invite)));
+    } else if (step === 2) {
+      body.append(el("h3","","Connect your AIs"),el("p","","Bring the tools you already use. Snout connects them to this workspace."),
+        el("div","wizard-harnesses",data.harnesses.map((h) => {
+          const choice = toggle(name(h.agent),chosen.has(h.agent));
+          choice.box.addEventListener("change",() => choice.box.checked ? chosen.add(h.agent) : chosen.delete(h.agent));
+          return el("div","harness-choice",choice.node,badge(h.configured ? "Connected" : h.detected ? "Detected" : "Not detected",h.configured ? "good" : h.detected ? "pink" : ""));
+        })),description("Connections stay in this project. Your AI may ask you to trust the folder and approve its tools."),
+        el("div","wizard-footer",button("Back",() => move(1)),button("Continue",() => move(3),"primary")));
+    } else {
+      const choices = el("div","preset-list");
+      for (const p of data.presets) {
+        const b = button("",() => { preset = p.id; render(); },"preset-choice");
+        b.setAttribute("aria-pressed",String(p.id === preset));
+        b.replaceChildren(el("strong","",p.name),description(p.description)); choices.append(b);
+      }
+      body.append(el("h3","","Choose speed & cost"),el("p","","Start with a sensible default. Change individual models in Handoffs & Route anytime."),choices,
+        el("div","mode-note",chosen.size+" AI connection"+(chosen.size === 1 ? "" : "s")+" · "+(preset === "smart-auto" ? "Current context mode" : "Enforce context gating")+" · Living Repo Profile included"),
+        el("div","wizard-footer",button("Back",() => move(2)),button("Apply Setup",() => {
+          const body = {agents:[...chosen],preset,refreshProfile:true,confirmed:true};
+          confirm("Connect "+chosen.size+" workspace AIs, save "+data.presets.find((p) => p.id === preset).name+" model tiers and build the Living Repo Profile?",async () => {
+            try {
+              const result = await api("/api/onboarding/connect",body);
+              dialog.close(); offeredSetup = true; tab = "overview"; await load();
+              say(result.connected.every((c) => c.connected) ? "Workspace ready. Your AIs can share context locally." : "Setup saved. "+result.connected.filter((c) => !c.connected).map((c) => name(c.agent)+": "+c.summary).join(" "));
+            } catch (e) { failure = e.message; render(); }
+          },render);
+        },"primary")));
+    }
+    body.append(message,el("p","wizard-status",inviteRecorded ? "Private beta invite recorded locally. Local usage is ready now." : "100% local · No account required"));
+    editDialog("Set up your workspace",body);
+  }
+  render();
 }
 const harnessOptions = (blank) => [...(blank ? [["","Detect from project"]] : []),...Object.entries(names).filter(([key]) => blank || key !== "vscode")];
 function showHandoffs(data,profiles) {
@@ -367,13 +515,23 @@ function showAudit(data) {
     el("details","card",el("summary","","Restore archived files ("+num(data.archives.length)+")"),el("div","line",restore))));
 }
 async function loadOverview() { overview = await api("/api/overview"); project(overview); return overview; }
+async function loadHub() {
+  [hub,onboarding,hubProfile] = await Promise.all([api("/api/sessions"),api("/api/onboarding"),api("/api/profile")]);
+  renderRail();
+  if (sessionCounter) sessionCounter.textContent = num(hub.activeCount)+" active · "+num(hub.settledCount)+" settled";
+}
 async function load() {
   const run = ++ticket, selected = tab;
   say("Loading…"); head();
   try {
     if (selected === "overview") {
-      const data = await loadOverview();
-      if (run === ticket) showOverview(data);
+      const [data] = await Promise.all([loadOverview(),loadHub()]);
+      if (run === ticket) {
+        showOverview(data);
+        if (onboarding.needsSetup && $("setup") && !offeredSetup) {
+          offeredSetup = true; void openSetup().catch((e) => say(e.message,true));
+        }
+      }
     } else if (selected === "memory") {
       const profile = await api("/api/profile");
       if (run === ticket) await showMemory(profile);
@@ -388,7 +546,33 @@ async function load() {
 function openTab(next) { if (tab !== next) content.replaceChildren(); tab = next; return load(); }
 document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click",() => openTab(b.dataset.tab)));
 $("refresh").addEventListener("click",() => {
-  if (tab !== "overview") void loadOverview().catch((e) => say(e.message,true));
+  if (tab !== "overview") void Promise.all([loadOverview(),loadHub()]).catch((e) => say(e.message,true));
   void load();
 });
+$("setup")?.addEventListener("click",() => { void openSetup().catch((e) => say(e.message,true)); });
+let theme = "dark";
+try { if (localStorage.getItem("snout-theme") === "light") theme = "light"; } catch { /* Theme still works when local storage is disabled. */ }
+function applyTheme() {
+  document.documentElement?.setAttribute("data-theme",theme);
+  const control = $("theme");
+  if (control) { control.textContent = theme === "dark" ? "Light" : "Dark"; control.setAttribute("aria-label","Switch to "+(theme === "dark" ? "light" : "dark")+" theme"); }
+}
+$("theme")?.addEventListener("click",() => {
+  theme = theme === "dark" ? "light" : "dark"; applyTheme();
+  try { localStorage.setItem("snout-theme",theme); } catch { /* This session keeps the selected theme. */ }
+});
+applyTheme();
+// Poll only in the browser; refreshing details keeps the relay draft and confirmation intact.
+if (document.addEventListener && $("session-rail")) {
+  let refreshing = false;
+  const refreshHub = async () => {
+    if (document.visibilityState !== "visible" || refreshing) return;
+    refreshing = true;
+    try { await loadHub(); if (tab === "overview") renderSession(); } catch (e) { say(e.message,true); }
+    finally { refreshing = false; }
+  };
+  document.addEventListener("visibilitychange",() => { void refreshHub(); });
+  const poll = () => { setTimeout(async () => { await refreshHub(); poll(); },15000); };
+  poll();
+}
 void load();

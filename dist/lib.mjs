@@ -1224,9 +1224,9 @@ function initAgent(agent, projectDir, cmd = selfCommand(), dryRun = false) {
   ] : CODEX_HOOKS;
   for (const [e, matcher] of groups) {
     const kept = withoutSnoutHooks(cfg.hooks[e], agent === "gemini" ? GEMINI_OURS : OURS);
-    const entry = { type: "command", command: hook(e) };
-    if (agent === "gemini") Object.assign(entry, { name: "snout", timeout: 1e4 });
-    kept.push({ ...matcher ? { matcher } : {}, hooks: [entry] });
+    const entry2 = { type: "command", command: hook(e) };
+    if (agent === "gemini") Object.assign(entry2, { name: "snout", timeout: 1e4 });
+    kept.push({ ...matcher ? { matcher } : {}, hooks: [entry2] });
     cfg.hooks[e] = kept;
   }
   if (!dryRun) save(file3, cfg);
@@ -1591,36 +1591,36 @@ function sessionPath2(file3, root, projectDir) {
 }
 function recording(text2) {
   try {
-    const entry = object2(JSON.parse(text2));
-    if (Array.isArray(entry.messages)) return { metadata: entry, messages: entry.messages.map(object2) };
-    if (!Object.keys(entry).length) return;
+    const entry2 = object2(JSON.parse(text2));
+    if (Array.isArray(entry2.messages)) return { metadata: entry2, messages: entry2.messages.map(object2) };
+    if (!Object.keys(entry2).length) return;
   } catch {
   }
   let metadata = {};
   const messages = /* @__PURE__ */ new Map();
   let sequence = 0;
-  const add = (entry) => messages.set(string2(entry.id) ?? "stream-" + sequence++, entry);
-  function patch(entry) {
-    const id = string2(entry.id);
+  const add = (entry2) => messages.set(string2(entry2.id) ?? "stream-" + sequence++, entry2);
+  function patch(entry2) {
+    const id = string2(entry2.id);
     const message = id && messages.get(id);
     if (!message) return;
-    if (entry.content !== void 0) message.content = entry.content;
-    if (entry.displayContent !== void 0) message.displayContent = entry.displayContent;
-    if (Array.isArray(entry.toolCalls)) {
-      const updates = new Map(entry.toolCalls.map(object2).map((tool) => [tool.id, tool]));
+    if (entry2.content !== void 0) message.content = entry2.content;
+    if (entry2.displayContent !== void 0) message.displayContent = entry2.displayContent;
+    if (Array.isArray(entry2.toolCalls)) {
+      const updates = new Map(entry2.toolCalls.map(object2).map((tool) => [tool.id, tool]));
       message.toolCalls = array(message.toolCalls).map(object2).map((tool) => ({ ...tool, ...updates.get(tool.id) }));
     }
   }
   for (const line of text2.split("\n")) {
     if (!line.trim()) continue;
-    let entry;
+    let entry2;
     try {
-      entry = object2(JSON.parse(line));
+      entry2 = object2(JSON.parse(line));
     } catch {
       continue;
     }
-    if (entry.$set) {
-      const update = object2(entry.$set);
+    if (entry2.$set) {
+      const update = object2(entry2.$set);
       metadata = { ...metadata, ...update };
       if (Array.isArray(update.messages)) {
         messages.clear();
@@ -1628,16 +1628,16 @@ function recording(text2) {
       }
       continue;
     }
-    if (entry.$rewindTo !== void 0) {
-      let reached = !messages.has(String(entry.$rewindTo));
+    if (entry2.$rewindTo !== void 0) {
+      let reached = !messages.has(String(entry2.$rewindTo));
       for (const key2 of messages.keys()) {
-        if (key2 === entry.$rewindTo) reached = true;
+        if (key2 === entry2.$rewindTo) reached = true;
         if (reached) messages.delete(key2);
       }
       continue;
     }
-    if (entry.$patch) {
-      const change = object2(entry.$patch);
+    if (entry2.$patch) {
+      const change = object2(entry2.$patch);
       patch(change);
       for (const update of array(change.updates)) patch(object2(update));
       for (const id of array(change.removeIds)) if (typeof id === "string") messages.delete(id);
@@ -1648,9 +1648,9 @@ function recording(text2) {
       }
       continue;
     }
-    if (typeof entry.sessionId === "string" || entry.type === "init") metadata = { ...metadata, ...entry };
-    if (entry.type === "init") continue;
-    if (entry.type || entry.role) add(entry);
+    if (typeof entry2.sessionId === "string" || entry2.type === "init") metadata = { ...metadata, ...entry2 };
+    if (entry2.type === "init") continue;
+    if (entry2.type || entry2.role) add(entry2);
   }
   return messages.size ? { metadata, messages: [...messages.values()] } : void 0;
 }
@@ -1659,9 +1659,9 @@ function textParts(value) {
   if (Array.isArray(value)) return value.map((part) => string2(part) ?? string2(object2(part).text) ?? "").join("\n");
   return string2(object2(value).text) ?? "";
 }
-function userText(entry) {
-  if (entry.displayContent === void 0 && array(entry.content ?? entry.parts).some((part) => object2(part).functionResponse)) return "";
-  return textParts(entry.displayContent ?? entry.content ?? entry.parts).replace(/<hook_context>[\s\S]*?(?:<\/hook_context>|$)/g, "").replace(/<function_response>[\s\S]*?(?:<\/function_response>|$)/g, "").trim();
+function userText(entry2) {
+  if (entry2.displayContent === void 0 && array(entry2.content ?? entry2.parts).some((part) => object2(part).functionResponse)) return "";
+  return textParts(entry2.displayContent ?? entry2.content ?? entry2.parts).replace(/<hook_context>[\s\S]*?(?:<\/hook_context>|$)/g, "").replace(/<function_response>[\s\S]*?(?:<\/function_response>|$)/g, "").trim();
 }
 function shellEvidence(result, failed) {
   if (!failed && !result.failed) return result.output;
@@ -1707,7 +1707,7 @@ function readGeminiTranscript(file3, projectDir, session) {
 }
 function* geminiRows(messages, root, projectDir, model) {
   const emit = (type, content, model2) => JSON.stringify({ type, message: { content, model: model2 } });
-  const streamResults = new Map(messages.filter((entry) => entry.type === "tool_result").map((entry) => [entry.tool_id ?? entry.tool_call_id, entry]));
+  const streamResults = new Map(messages.filter((entry2) => entry2.type === "tool_result").map((entry2) => [entry2.tool_id ?? entry2.tool_call_id, entry2]));
   let nextId = 0;
   if (model) yield JSON.stringify({ type: "model", model });
   for (const message of messages) {
@@ -2462,16 +2462,16 @@ function fileRows(file3, client, cache2, configDir2) {
   const hit = cache2[file3];
   if (hit && hit.stamp === stamp) return hit;
   const text2 = readFileSync5(file3, "utf8");
-  let entry;
+  let entry2;
   if (client === "claude") {
     const reqs = claudeRequests(text2);
-    entry = { stamp, client, cwd: reqs.find((r) => r.cwd)?.cwd ?? null, rows: rollup(reqs, client, configDir2) };
+    entry2 = { stamp, client, cwd: reqs.find((r) => r.cwd)?.cwd ?? null, rows: rollup(reqs, client, configDir2) };
   } else {
     const { cwd, reqs } = codexRequests(text2);
-    entry = { stamp, client, cwd, rows: rollup(reqs, client, configDir2) };
+    entry2 = { stamp, client, cwd, rows: rollup(reqs, client, configDir2) };
   }
-  cache2[file3] = entry;
-  return entry;
+  cache2[file3] = entry2;
+  return entry2;
 }
 var inside3 = (child, parent) => !!child && (child === parent || child.startsWith(parent + sep5));
 function readSpend(projectDir, cachePath, configDir2, opts = {}) {
@@ -6480,8 +6480,8 @@ function pluginFiles(projectDir, claudeDir) {
   for (const [id, on] of Object.entries(enabled)) {
     if (on !== true || !Array.isArray(installed[id])) continue;
     const entries = installed[id];
-    const entry = entries.find((e) => e.projectPath && resolve15(e.projectPath).toLowerCase() === here) ?? entries.find((e) => e.scope === "user") ?? entries[0];
-    const root = entry?.installPath;
+    const entry2 = entries.find((e) => e.projectPath && resolve15(e.projectPath).toLowerCase() === here) ?? entries.find((e) => e.scope === "user") ?? entries[0];
+    const root = entry2?.installPath;
     if (!root || !existsSync13(root)) continue;
     const plugin = id.split("@")[0];
     for (const [sub, re, role] of [["skills", /^[^/]+\/SKILL\.md$/i, "skill"], ["commands", /\.md$/i, "command"], ["agents", /\.md$/i, "agent"]]) {
@@ -6877,7 +6877,7 @@ function auditContext(projectDir, opts = {}) {
   const crossHarnessDuplicates = [];
   const scoped = files.filter((f) => f.scope === "project" && ["instructions", "rules"].includes(f.role) && !f.linkTo).sort((a, b) => a.path.localeCompare(b.path)).slice(0, 200);
   const scopeDir = (path) => /^\.[^/]+\//.test(path) ? "." : dirname9(path);
-  const entries = scoped.map((file3) => ({ file: file3, normalized: normalize(texts.get(file3.abs) ?? "") })).filter((entry) => entry.normalized).map((entry) => ({ ...entry, words: shingles(entry.normalized, 4) }));
+  const entries = scoped.map((file3) => ({ file: file3, normalized: normalize(texts.get(file3.abs) ?? "") })).filter((entry2) => entry2.normalized).map((entry2) => ({ ...entry2, words: shingles(entry2.normalized, 4) }));
   for (let i = 0; i < entries.length; i++) {
     for (const b of entries.slice(i + 1)) {
       const a = entries[i];
@@ -8269,13 +8269,13 @@ function writeHandoff(projectDir, snoutDir, input, opts = {}) {
   const baseCommit = input.baseCommit?.trim() || head.commit;
   const seenFiles = /* @__PURE__ */ new Set();
   const changedFiles = [];
-  for (const entry of input.changedFiles ?? []) {
-    const rawPath = typeof entry === "string" ? entry : entry?.path;
+  for (const entry2 of input.changedFiles ?? []) {
+    const rawPath = typeof entry2 === "string" ? entry2 : entry2?.path;
     if (typeof rawPath !== "string") continue;
     const rel = normRel(rawPath);
     if (!safeRel(rel) || seenFiles.has(rel.toLowerCase())) continue;
     seenFiles.add(rel.toLowerCase());
-    const explicitHash = typeof entry === "object" && isHash(entry.sha256) ? entry.sha256 : void 0;
+    const explicitHash = typeof entry2 === "object" && isHash(entry2.sha256) ? entry2.sha256 : void 0;
     const hashed = hashProjectFile(root, rel, opts.cfg);
     if (!hashed.exists) continue;
     const sha256 = hashed.exists ? explicitHash ?? hashed.sha256 : void 0;
@@ -8429,7 +8429,7 @@ function handoffView(loaded2, projectDir, cfg, compact = false) {
     if (!safeRel(path)) continue;
     try {
       const abs = containedPath(projectDir, join25(projectDir, path));
-      if (projectTextFile(realpathSync9(projectDir), path, MAX_HASH_BYTES, cfg) || !existsSync17(abs) && file3.sha256 && drift.driftedFiles.some((entry) => entry.path === file3.path)) allowed.add(file3.path);
+      if (projectTextFile(realpathSync9(projectDir), path, MAX_HASH_BYTES, cfg) || !existsSync17(abs) && file3.sha256 && drift.driftedFiles.some((entry2) => entry2.path === file3.path)) allowed.add(file3.path);
     } catch {
     }
   }
@@ -8607,13 +8607,13 @@ function npmEntrypoint(shim) {
     const stat = statSync21(shim);
     if (!stat.isFile() || stat.size > 8192) return;
     const script = readFileSync17(shim, "utf8");
-    const entry = /(?:^|[ &\t])"(?:%dp0%|%~dp0)[\\/]?((?:node_modules[\\/]|\.\.[\\/])[a-z0-9@._/\\-]+\.(?:[cm]?js|exe))"[ \t]+%\*[ \t]*\r?$/im.exec(script)?.[1];
-    if (!entry) return;
+    const entry2 = /(?:^|[ &\t])"(?:%dp0%|%~dp0)[\\/]?((?:node_modules[\\/]|\.\.[\\/])[a-z0-9@._/\\-]+\.(?:[cm]?js|exe))"[ \t]+%\*[ \t]*\r?$/im.exec(script)?.[1];
+    if (!entry2) return;
     const dir = dirname11(shim);
-    const local = /^\.\.[\\/]/.test(entry);
+    const local = /^\.\.[\\/]/.test(entry2);
     if (local && basename6(dir) !== ".bin") return;
     const modules = local ? dirname11(dir) : join26(dir, "node_modules");
-    const file3 = containedPath(modules, resolve18(dir, entry));
+    const file3 = containedPath(modules, resolve18(dir, entry2));
     if (!executable(file3)) return;
     return /\.exe$/i.test(file3) ? { file: file3, args: [] } : { file: process.execPath, args: [file3] };
   } catch {
@@ -8819,35 +8819,123 @@ ${task}` : task;
 }
 
 // src/agents/mcp-init.ts
+import { existsSync as existsSync18, mkdirSync as mkdirSync15, readFileSync as readFileSync18, realpathSync as realpathSync10 } from "node:fs";
 import { homedir as homedir6 } from "node:os";
 import { basename as basename7, dirname as dirname12, join as join27, resolve as resolve19 } from "node:path";
+var NAME = "snout";
 var MEMORY_TOOLS = "snout_memory_search,snout_memory_fetch,snout_memory_propose";
 var ACTIVATION_TOOLS = `${MEMORY_TOOLS},snout_route`;
+var DESKTOP_TOOLS = "snout_read,snout_memory_search,snout_memory_fetch,snout_context_query,snout_handoff_read,snout_audit_context,snout_route";
+function selfScript() {
+  const script = process.argv[1] ?? "snout";
+  try {
+    return realpathSync10(script);
+  } catch {
+    return script;
+  }
+}
+function mcpConfigFile(client, projectDir) {
+  switch (client) {
+    case "cursor":
+      return join27(projectDir, ".cursor", "mcp.json");
+    case "vscode":
+      return join27(projectDir, ".vscode", "mcp.json");
+    case "gemini":
+      return join27(projectDir, ".gemini", "settings.json");
+    case "claude":
+      return join27(projectDir, ".mcp.json");
+    case "codex":
+      return join27(projectDir, ".codex", "config.toml");
+  }
+}
+var serverKey = (client) => client === "vscode" ? "servers" : "mcpServers";
+function serverArgs(client, script, projectDir, activation) {
+  const hooks = client === "claude" || client === "codex";
+  const tools = hooks ? activation ? ACTIVATION_TOOLS : MEMORY_TOOLS : activation ? `${DESKTOP_TOOLS},snout_memory_propose,snout_memory_save,snout_classify` : void 0;
+  return [script, "mcp", projectDir, ...tools ? ["--tools", tools] : []];
+}
+function entry(client, args) {
+  const base = { command: "node", args };
+  return client === "cursor" || client === "vscode" ? { type: "stdio", ...base } : base;
+}
+function addMcp(client, projectDir, script = selfScript(), opts = {}) {
+  const file3 = containedPath(projectDir, mcpConfigFile(client, projectDir));
+  const args = serverArgs(client, script, projectDir, !!opts.activation);
+  if (client === "codex") {
+    const next = withTomlServer(readText(file3), tomlBlock(args));
+    if (!opts.dryRun) writeText(file3, next);
+    return file3;
+  }
+  const cfg = loadJson(file3);
+  const key2 = serverKey(client);
+  if (cfg[key2] !== void 0 && (typeof cfg[key2] !== "object" || Array.isArray(cfg[key2]))) throw new Error(`${file3}: "${key2}" is not an object`);
+  cfg[key2] = { ...cfg[key2] ?? {}, [NAME]: entry(client, args) };
+  if (!opts.dryRun) writeText(file3, JSON.stringify(cfg, null, 2) + "\n");
+  return file3;
+}
 function desktopConfigFile(override, env = process.env, platform = process.platform, home = homedir6()) {
   const explicit = override ?? env.SNOUT_CLAUDE_DESKTOP_CONFIG;
   if (explicit) return resolve19(explicit);
   const dir = platform === "darwin" ? join27(home, "Library", "Application Support") : platform === "win32" ? env.APPDATA || join27(home, "AppData", "Roaming") : env.XDG_CONFIG_HOME || join27(home, ".config");
   return resolve19(dir, "Claude", "claude_desktop_config.json");
 }
+var tomlString = (s) => /['\n\r]/.test(s) ? JSON.stringify(s) : `'${s}'`;
+function tomlBlock(args) {
+  return `[mcp_servers.${NAME}]
+command = 'node'
+args = [${args.map(tomlString).join(", ")}]
+`;
+}
+function withTomlServer(text2, block) {
+  const lines = text2.split(/\r?\n/);
+  const header = /^\s*\[\s*mcp_servers\.snout\s*(\.[^\]]*)?\]\s*(#.*)?$/;
+  const anyHeader = /^\s*\[/;
+  const kept = [];
+  let inOurs = false;
+  for (const l of lines) {
+    if (header.test(l)) {
+      inOurs = true;
+      continue;
+    }
+    if (inOurs && anyHeader.test(l)) inOurs = false;
+    if (!inOurs) kept.push(l);
+  }
+  let out = kept.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "");
+  if (block) out = `${out}${out ? "\n\n" : ""}${block.trimEnd()}`;
+  return out ? `${out}
+` : "";
+}
+var readText = (file3) => existsSync18(file3) ? readFileSync18(file3, "utf8") : "";
+function loadJson(file3) {
+  const text2 = readText(file3);
+  if (!text2.trim()) return {};
+  const parsed = JSON.parse(text2);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${file3} is not a JSON object`);
+  return parsed;
+}
+function writeText(file3, text2) {
+  mkdirSync15(dirname12(file3), { recursive: true });
+  writeAtomic(file3, text2);
+}
 
 // src/ui/server.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync22, lstatSync as lstatSync3, mkdirSync as mkdirSync17, readFileSync as readFileSync22, realpathSync as realpathSync11, statSync as statSync23 } from "node:fs";
+import { existsSync as existsSync23, lstatSync as lstatSync3, mkdirSync as mkdirSync18, readFileSync as readFileSync23, realpathSync as realpathSync12, statSync as statSync23 } from "node:fs";
 import { basename as basename9, dirname as dirname14, isAbsolute as isAbsolute15, join as join33, relative as relative13, resolve as resolve20, sep as sep10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/memory/facts.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync20, readFileSync as readFileSync20, statSync as statSync22 } from "node:fs";
+import { existsSync as existsSync21, readFileSync as readFileSync21, statSync as statSync22 } from "node:fs";
 import { join as join31 } from "node:path";
 
 // src/memory/semantic.ts
 import { createHash as createHash8 } from "node:crypto";
-import { readFileSync as readFileSync18 } from "node:fs";
+import { readFileSync as readFileSync19 } from "node:fs";
 import { join as join29 } from "node:path";
 
 // src/memory/embed.ts
-import { existsSync as existsSync18, mkdirSync as mkdirSync15, renameSync as renameSync4, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync19, mkdirSync as mkdirSync16, renameSync as renameSync4, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join28 } from "node:path";
 import { createRequire as createRequire2 } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -8858,7 +8946,7 @@ var modelPath = (dir = modelDir()) => join28(dir, "models", ...MODEL.split("/"))
 var fake = () => process.env.SNOUT_EMBED_FAKE === "1";
 function modelReady(dir = modelDir()) {
   if (fake()) return true;
-  return existsSync18(join28(modelPath(dir), "onnx", "model_quantized.onnx")) && existsSync18(join28(dir, "node_modules", "@huggingface", "transformers", "package.json"));
+  return existsSync19(join28(modelPath(dir), "onnx", "model_quantized.onnx")) && existsSync19(join28(dir, "node_modules", "@huggingface", "transformers", "package.json"));
 }
 var loading = null;
 function loadEmbedder(dir = modelDir()) {
@@ -8869,8 +8957,8 @@ function loadEmbedder(dir = modelDir()) {
   return loading;
 }
 async function realEmbedder(dir) {
-  const entry = createRequire2(join28(dir, "package.json")).resolve("@huggingface/transformers");
-  const mod = await import(pathToFileURL(entry).href);
+  const entry2 = createRequire2(join28(dir, "package.json")).resolve("@huggingface/transformers");
+  const mod = await import(pathToFileURL(entry2).href);
   const m = mod.env ? mod : mod.default;
   m.env.localModelPath = join28(dir, "models") + "/";
   m.env.allowRemoteModels = false;
@@ -8956,7 +9044,7 @@ async function prepareMeaning(snoutDir, question, records, inProcess = false) {
   try {
     let cache2 = { model: MODEL, vectors: {} };
     try {
-      const c = JSON.parse(readFileSync18(cacheFile(snoutDir), "utf8"));
+      const c = JSON.parse(readFileSync19(cacheFile(snoutDir), "utf8"));
       if (c.model === MODEL && c.vectors && typeof c.vectors === "object") cache2 = c;
     } catch {
     }
@@ -8991,7 +9079,7 @@ function meaning(question, record) {
 }
 
 // src/memory/distill.ts
-import { existsSync as existsSync19, readFileSync as readFileSync19 } from "node:fs";
+import { existsSync as existsSync20, readFileSync as readFileSync20 } from "node:fs";
 import { join as join30 } from "node:path";
 var missingTool = (o) => o.kind === "gotcha" && o.tags?.includes("missing") ? /^(\S+) is not installed/.exec(o.text)?.[1] ?? null : null;
 function retireInstalled(s, installed = onPath, now = /* @__PURE__ */ new Date()) {
@@ -9007,14 +9095,14 @@ function retireInstalled(s, installed = onPath, now = /* @__PURE__ */ new Date()
 function installedFor(projectDir, onPathFn = onPath) {
   const read2 = (f) => {
     try {
-      return readFileSync19(join30(projectDir, f), "utf8");
+      return readFileSync20(join30(projectDir, f), "utf8");
     } catch {
       return "";
     }
   };
   return (tool) => {
     if (onPathFn(tool)) return true;
-    if (["", ".cmd", ".ps1"].some((ext) => existsSync19(join30(projectDir, "node_modules", ".bin", tool + ext)))) return true;
+    if (["", ".cmd", ".ps1"].some((ext) => existsSync20(join30(projectDir, "node_modules", ".bin", tool + ext)))) return true;
     try {
       const pkg = JSON.parse(read2("package.json") || "{}");
       if (["dependencies", "devDependencies", "optionalDependencies"].some((k) => typeof pkg[k] === "object" && pkg[k] !== null && tool in pkg[k])) return true;
@@ -9270,7 +9358,7 @@ function cite(o) {
   const by = o.source.agent ? `${o.source.agent}, ` : "";
   return `${how}; ${by}${(o.source.ts || o.created).slice(0, 10)}`;
 }
-var fileHash = (abs) => createHash9("sha256").update(readFileSync20(abs)).digest("hex").slice(0, 16);
+var fileHash = (abs) => createHash9("sha256").update(readFileSync21(abs)).digest("hex").slice(0, 16);
 function fileHashes(projectDir, files) {
   const out = {};
   for (const f of files) {
@@ -9284,7 +9372,7 @@ function fileHashes(projectDir, files) {
 function heldBack(o, projectDir) {
   for (const f of o.source.files) {
     const abs = join31(projectDir, f);
-    if (!existsSync20(abs)) return true;
+    if (!existsSync21(abs)) return true;
     const h = o.source.hashes?.[f];
     try {
       if (h ? fileHash(abs) !== h : statSync22(abs).mtimeMs > Date.parse(o.updated) + 1e3) return true;
@@ -9306,7 +9394,7 @@ function staleClaims(stores, projectDir) {
 
 // src/memory/skill.ts
 import { createHash as createHash10 } from "node:crypto";
-import { existsSync as existsSync21, mkdirSync as mkdirSync16, readFileSync as readFileSync21, realpathSync as realpathSync10, rmdirSync as rmdirSync2, rmSync as rmSync6 } from "node:fs";
+import { existsSync as existsSync22, mkdirSync as mkdirSync17, readFileSync as readFileSync22, realpathSync as realpathSync11, rmdirSync as rmdirSync2, rmSync as rmSync6 } from "node:fs";
 import { basename as basename8, dirname as dirname13, join as join32, relative as relative12 } from "node:path";
 
 // skills/memory/SKILL.md
@@ -9324,12 +9412,12 @@ function memorySkillPath(projectDir, agent) {
 }
 function installMemorySkill(projectDir, agent = "codex", dryRun = false) {
   const file3 = memorySkillPath(projectDir, agent);
-  if (existsSync21(file3)) {
-    const content = readFileSync21(file3, "utf8");
+  if (existsSync22(file3)) {
+    const content = readFileSync22(file3, "utf8");
     if (content === MEMORY_SKILL || agent !== "codex" && !previousMemorySkill(content)) return null;
   }
   if (!dryRun) {
-    mkdirSync16(dirname13(file3), { recursive: true });
+    mkdirSync17(dirname13(file3), { recursive: true });
     writeAtomic(file3, MEMORY_SKILL);
   }
   return file3;
@@ -9337,8 +9425,8 @@ function installMemorySkill(projectDir, agent = "codex", dryRun = false) {
 var previousMemorySkill = (content) => createHash10("sha256").update(content).digest("hex") === PREVIOUS_MEMORY_SKILL_HASH;
 function removeMemorySkill(projectDir, agent = "codex", dryRun = false) {
   const file3 = memorySkillPath(projectDir, agent);
-  if (!existsSync21(file3)) return null;
-  const content = readFileSync21(file3, "utf8");
+  if (!existsSync22(file3)) return null;
+  const content = readFileSync22(file3, "utf8");
   if (content !== MEMORY_SKILL && !previousMemorySkill(content)) return null;
   if (!dryRun) {
     rmSync6(file3, { force: true });
@@ -9379,12 +9467,12 @@ function promotionPreview(projectDir, stores, ids, name, now = /* @__PURE__ */ n
   From: ${lessonCite(o)} (${o.id}).`),
     ""
   ].join("\n");
-  const root = realpathSync10(projectDir);
+  const root = realpathSync11(projectDir);
   const files = [claudeSkillFile(projectDir, name), codexSkillFile(projectDir, name)].map((path) => {
     containedPath(projectDir, path);
-    const existing = existsSync21(path) ? projectTextFile(root, relative12(projectDir, path), 2 * 1024 * 1024, void 0, true) : null;
-    if (!existing && existsSync21(path)) throw new Error("The existing skill is not a safe text file.");
-    return { path, content, existing: existing ? readFileSync21(existing.abs, "utf8") : null };
+    const existing = existsSync22(path) ? projectTextFile(root, relative12(projectDir, path), 2 * 1024 * 1024, void 0, true) : null;
+    if (!existing && existsSync22(path)) throw new Error("The existing skill is not a safe text file.");
+    return { path, content, existing: existing ? readFileSync22(existing.abs, "utf8") : null };
   });
   const code = createHash10("sha256").update(JSON.stringify(files.map((f) => [f.path, f.content, f.existing]))).digest("hex").slice(0, 8);
   return { name, lessons: lessons2, files, code };
@@ -9392,18 +9480,18 @@ function promotionPreview(projectDir, stores, ids, name, now = /* @__PURE__ */ n
 function promote(p, code) {
   if (code !== p.code) throw new Error(`that code is not this preview's (${p.code}); the lessons or the files changed since. Look at the preview again before you write it.`);
   for (const f of p.files) {
-    mkdirSync16(dirname13(f.path), { recursive: true });
+    mkdirSync17(dirname13(f.path), { recursive: true });
     writeAtomic(f.path, f.content);
   }
   return p.files.map((f) => f.path);
 }
 
 // src/ui/client.browser.js
-var client_browser_default = `"use strict";(()=>{const F=t=>document.getElementById(t),se=document.querySelector('meta[name="snout-token"]').content,B=F("content"),j=F("dialog"),Q=F("status"),z={claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"},ee=["fact","decision","gotcha","convention","command","preference"],de={overview:["Overview","Spend, handoffs and context for this workspace."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};let I="overview",Y,R=0;const h=t=>Number(t||0).toLocaleString(),te=t=>new Intl.NumberFormat(void 0,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(t),X=t=>t&&!Number.isNaN(Date.parse(t))?new Date(t).toLocaleString():"Unknown time",N=t=>z[t]||t||"Unknown";function e(t,n,...o){const r=document.createElement(t);n&&(r.className=n);for(const i of o.flat())if(i!=null)if(i instanceof Node)r.append(i);else{const d=document.createElement("span");d.textContent=String(i),r.append(d)}return r}const g=(t,n)=>e("span","badge "+(n||""),t),S=t=>e("p","empty",t),C=(t,n)=>e("label","",t,n),x=(t,...n)=>e("section","card",e("header","",e("h2","",t)),...n),m=t=>e("p","note text",t);function k(t,n=!1){Q.textContent=t,Q.className=n?"error":""}function v(t,n,o=""){const r=e("button","btn "+o,t);return r.type="button",r.addEventListener("click",()=>_(r,n)),r}async function _(t,n){t.disabled=!0;try{await n()}catch(o){k(o.message,!0)}finally{t.disabled=!1}}async function y(t,n){const o={headers:{"X-Snout-Token":se},cache:"no-store"};n!==void 0&&(o.method="POST",o.headers["Content-Type"]="application/json",o.body=JSON.stringify(n));const r=await fetch(t,o),i=await r.json();if(!r.ok)throw new Error(i.error||"The local request failed.");return i}function M(t,n){const o=e("select");for(const[r,i]of t){const d=e("option","",i);d.value=r,o.append(d)}return n!==void 0&&(o.value=n),o}function D(t,n,o=""){const r=e("input");return r.type="text",r.placeholder=t,r.maxLength=n,r.value=o,r}function J(t,n,o=""){const r=e("textarea");return r.placeholder=t,r.maxLength=n,r.value=o,r}function O(t,n,o){const r=e("button","btn primary",n);r.type="submit";const i=e("form","form",...t,e("div","actions",r));return i.addEventListener("submit",d=>{d.preventDefault(),_(r,o)}),i}function H(t,n){j.replaceChildren(e("div","stack",ie("Confirm change"),e("p","text",t),e("div","actions",v("Cancel",()=>j.close()),v("Confirm",async()=>{j.close(),await n()},"primary")))),j.open||j.showModal()}function ie(t){const n=e("h2","",t);return n.id="dialog-title",n}function $(t,n){j.replaceChildren(e("div","stack",e("div","row",ie(t),v("Close",()=>j.close())),n)),j.open||j.showModal()}const Z=t=>{const n=t.driftedFiles.length;return g(n?n+(n===1?" file drifted":" files drifted"):"SHA-256 clean",n?"warn":"good")};function ce(){const t=de[I];F("heading").replaceChildren(e("div","",e("h1","",t[0]),e("p","",t[1]))),document.querySelectorAll("[data-tab]").forEach(n=>n.dataset.tab===I?n.setAttribute("aria-current","page"):n.removeAttribute("aria-current"))}function le(t){F("project").replaceChildren(e("div","project-name",t.project),e("div","mono muted",t.branch||"No git branch"),g(t.mode,t.mode==="enforce"?"pink":""))}function T(t,n,o){return e("div","card kpi",e("div","label",t),e("div","number",n),e("small","",o))}function K(t,n){return e("div","table",e("table","",e("thead","",e("tr","",t.map(o=>e("th","",o)))),e("tbody","",n.map(o=>e("tr","",o.map(r=>e("td","text",r)))))))}function pe(t){const n=t.spend,o=t.latestHandoff,r=t.health,i=t.profileSummary,d=[...t.findings.map(l=>e("div","row",e("code","text",l.path),g(l.flags[0].code,"warn"))),...t.overlaps.map(l=>e("div","row",e("code","text",l.a+" \\u2194 "+l.b),g("Overlap","warn")))].slice(0,5),p=M([["observe","Observe"],["enforce","Enforce"],...t.mode==="advise"?[["advise","Advise"]]:[]],t.mode),f=async()=>{if(p.value===t.mode||p.value==="advise")return;const l=await y("/api/mode",{mode:p.value});await q(),k(l.message)};B.replaceChildren(e("section","grid kpis",T("30-day API-equivalent spend",n.requests?te(n.costUsd):"\\u2014",n.requests?h(n.requests)+(n.requests===1?" request":" requests")+" \\xB7 list prices":"No local spend records"),T("Tokens held back","~"+h(t.heldBack),"Estimated over 30 days"),T("Context health",r.healthScore+"/100","Inventory-based estimate"),T("Pending proposals",h(t.pendingProposals),"Awaiting your review")),e("div","grid two",x("Connected harnesses",e("div","stack",Object.keys(z).map(l=>{const b=t.harnesses.find(A=>A.agent===l);return e("div","row",e("strong","",z[l]),g(b?b.workspace.length?"Workspace detected":"On PATH":"Absent",b?"good":""))}),e("div","row line",C("Project mode",p),v("Apply mode",f,"primary")))),e("div","stack",x("Living Repo Profile",e("div","stack",e("div","row wrap",e("strong","text",[...i.toolchain,i.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),g(i.driftedCount?h(i.driftedCount)+" entrypoints drifted":"SHA-256 clean",i.driftedCount?"warn":"good")),m(h(i.verifiedCommandsCount)+" verified commands \\xB7 "+h(i.gotchasCount)+" pinned gotchas"),e("div","actions",v("Edit repo profile",()=>V("memory"))))),x("Latest handoff",o?e("div","stack",e("div","row",e("strong","text",o.packet.objective),Z(o.drift)),m((o.packet.branch||t.branch||"No branch")+" \\xB7 "+N(o.packet.sourceHarness)),e("div","actions",v("Open handoffs",()=>V("handoffs")))):S("No checkpoint yet. Create one from Handoffs & route.")),x("Context findings",d.length?e("div","stack",d,e("div","actions",v("Open context audit",()=>V("audit")))):S("No instruction bloat or duplication flagged."))),e("div","wide",x("Spend by model",n.byModel.length?K(["Model","Harness","Requests","Tokens","API equivalent"],n.byModel.map(l=>[e("code","",l.key),N(l.client),h(l.requests),h(l.tokens),te(l.costUsd)])):S("Model totals appear when local session logs contain usage."),n.unpriced.length?m("Some model prices are unavailable. Their tokens are included."):null))))}const ne=t=>[...t?[["","Detect from project"]]:[],...Object.entries(z).filter(([n])=>t||n!=="vscode")];function ue(t,n){const o=M([["","Latest or current work"],...t.handoffs.map(s=>[s.packet.id,s.packet.objective.slice(0,90)])]),r=M(ne(!1),"codex"),i=D("Optional new objective",2e3),d=e("div","stack");function p(s){const w=e("pre","receipt",s.prompt);d.replaceChildren(e("div","row",g("~"+h(s.tokensEst)+" tokens","pink"),Z(s.drift)),w,e("div","actions",v("Copy resume prompt",()=>me(s.prompt),"primary")))}async function f(){const s=i.value.trim(),w=await y("/api/handoffs/render",{target:r.value,id:s?void 0:o.value||void 0,objective:s||void 0});if(p(w),s||!t.latest){if(![...o.options].some(L=>L.value===w.packet.id)){const L=e("option","",w.packet.objective.slice(0,90));L.value=w.packet.id,o.append(L)}o.value=w.packet.id,i.value="",await U(),k("Checkpoint saved and prompt prepared.")}}const l=s=>{o.options.length>1&&!i.value.trim()&&_(s.currentTarget,f)};r.addEventListener("change",l),o.addEventListener("change",l),t.latest&&p({prompt:t.latest.preview,tokensEst:t.latest.tokensEst,drift:t.latest.drift});const b=x("Handoff switcher",O([e("div","fields",C("Checkpoint",o),C("Target harness",r)),C("New objective",i)],"Prepare prompt",f),e("div","line",d)),A=J("Describe the coding task",8e3),P=M(ne(!0)),E=e("div","stack"),u=x("Task router",O([C("Task",A),C("Current harness",P)],"Recommend profile",async()=>{const s=await y("/api/route",{task:A.value,from:P.value||void 0});E.replaceChildren(e("div","row wrap",e("strong","",s.shape),g(s.tier,"pink")),e("div","mono text",(s.profile.harness?N(s.profile.harness)+" / ":"")+s.profile.model),e("p","text",s.rationale),m("Context risk "+s.contextRisk+" \\xB7 Handoff "+(s.handoffRecommended?"recommended":"optional")),m(s.compactionHint))}),e("div","line",E)),a=s=>(o.value=s.packet.id,i.value="",f()),c=t.handoffs.length?e("div","stack",t.handoffs.map(s=>{const w=s.packet,L=[["Changed files",w.changedFiles.map(W=>W.path)],["Constraints",w.hardConstraints],["Tried and failed",w.triedAndFailed]];return e("article","result",e("div","row wrap",e("strong","text",w.objective),Z(s.drift)),m(N(w.sourceHarness)+" \\xB7 "+(w.branch||"No branch")+" \\xB7 "+X(w.createdAt)),s.drift.branchChanged||s.drift.commitChanged?m("The live branch or HEAD moved since this checkpoint."):null,e("details","line",e("summary","","Checkpoint details"),L.filter(([,W])=>W.length).map(([W,ae])=>e("div","line",e("strong","",W),e("ul","file-list",ae.map(re=>e("li","text",re)))))),e("div","actions",v("Use checkpoint",()=>a(s))))})):S("No checkpoints in this project.");B.replaceChildren(e("div","grid two",fe(),e("div","stack",b,u),e("div","wide",ve(n)),e("div","wide",x("Recent checkpoints",c))))}const G=[["claude","Claude"],["codex","Codex"],["antigravity","Antigravity"],["gemini","Gemini"]];function oe(t,n){const o=e("input");return o.type="checkbox",o.checked=n,{box:o,node:e("label","toggle",o,t)}}function fe(){const t=J("What would you like your AI to do?",8e3),n=oe("Allow workspace edits (Codex --write)",!1),o=oe("Include latest handoff",!0),r=e("div","actions target-picker"),i=e("div","stack"),d=e("div","stack");i.setAttribute("aria-live","polite"),d.setAttribute("aria-live","polite"),r.setAttribute("role","group"),r.setAttribute("aria-label","Target AI");let p="auto",f=!1;const l=[["auto","Auto (Smartest & Cheapest)"],...G];for(const[u,a]of l){const c=v(a,()=>{p=u;for(const s of r.children)s.setAttribute("aria-pressed",String(s===c));n.box.disabled=!["auto","codex"].includes(p),n.box.disabled&&(n.box.checked=!1),i.replaceChildren()},"pill");c.setAttribute("aria-pressed",String(u===p)),r.append(c)}const b=()=>({target:p,task:t.value,noHandoff:!o.box.checked,write:n.box.checked}),A=u=>u.driftedFiles.length?u.driftedFiles.length+" files drifted: "+u.driftedFiles.map(a=>a.path+" ("+a.reason+")").join(", "):"No live file drift detected",P=u=>u.model||(u.target==="antigravity"?"Native model picker":"CLI default model");function E(u){i.replaceChildren(e("div","row wrap",e("strong","",N(u.target)+" \\xB7 "+P(u)),g(u.tier,"pink")),m(u.savingsNote),e("div","actions",g("~"+h(u.handoffTokensEst)+" handoff tokens"),g("~"+h(u.promptTokensEst)+" prompt tokens")),e("p","text",g(u.driftedFiles.length?"Live drift warning":"SHA-256 clean",u.driftedFiles.length?"warn":"good")),m(A(u)),m(u.usedHandoffId?"Included checkpoint: "+u.usedHandoffId:"No checkpoint included."))}return x("Send & Switch AI",m("Describe the work. Auto chooses a runnable AI and a model tier for the task."),e("div","form",C("Task",t),C("Target AI",r),n.node,o.node,e("div","actions",v("Preview Plan",async()=>E(await y("/api/send",{...b(),dryRun:!0}))),v("Send Task",async()=>{if(f)return;const u=b(),a=await y("/api/send",{...u,dryRun:!0});E(a),H("Send to "+N(a.target)+" using "+P(a)+" ("+a.tier+")? "+A(a)+". "+(u.write?"Workspace edits allowed.":"Standard CLI permissions."),async()=>{if(!f){f=!0;try{d.replaceChildren(m("Task running in "+N(a.target)+"\\u2026"));const c=await y("/api/send",{...u,target:a.target,model:a.model||void 0,id:a.usedHandoffId||void 0,noHandoff:!a.usedHandoffId,confirmed:!0});d.replaceChildren(...[e("div","actions",g("Exit "+c.exitCode,c.exitCode===0?"good":"bad"),g(c.postHandoffId?"Updated handoff: "+c.postHandoffId:"No new handoff",c.postHandoffId?"pink":"")),e("pre","receipt",c.stdout||"No stdout."),e("pre","receipt",c.stderr||"No stderr."),c.outputTruncated?m("Output limited to 16 KB."):null,c.postHandoffError?m(c.postHandoffError):null,m(A(c))].filter(Boolean)),await U(),k("Task finished with exit status "+c.exitCode+".")}catch(c){throw d.replaceChildren(S(c.message)),c}finally{f=!1}}})},"primary"))),e("div","line",i),d)}function ve(t){const n=["fast","balanced","deep"],o=[],r={};for(const[i,d]of G){r[i]={};const p=n.map(l=>{const b=D("CLI default",80,t.routeProfiles[i]?.[l]||"");return b.setAttribute("aria-label",d+" "+l+" model"),r[i][l]=b,b}),f=t.harnesses.some(l=>l.agent===i);o.push([e("div","stack",e("strong","",d),g(f?"Detected":"Not detected",f?"good":"")),...p,v("Use suggested",()=>{for(const l of n)r[i][l].value=t.suggested[i][l]||"";k("Suggested tiers selected. Save to apply.")})])}return x("Model Tiers (Fast / Balanced / Deep)",m("Pick suggested models in one click or enter your preferred model names. Blank fields use the CLI default. Availability depends on your account."),K(["AI","Fast","Balanced","Deep","Presets"],o),m("Antigravity uses its native model picker; any saved tier names guide routing only."),e("div","actions line",v("Save",async()=>{const i=Object.fromEntries(G.map(([p])=>[p,Object.fromEntries(n.map(f=>[f,r[p][f].value]))])),d=await y("/api/profiles",{routeProfiles:i});for(const[p]of G)for(const f of n)r[p][f].value=d.routeProfiles[p]?.[f]||"";k("Model tiers saved for this project.")},"primary")))}function he(t){const n=e("div","stack"),o=D("A short project gotcha to remember",140);function r(d){const p=d.profile;n.replaceChildren(e("div","row wrap",e("strong","text",[...p.toolchain,p.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),g(d.exists?"Saved profile":"Detected \\xB7 not saved",d.exists?"pink":"")),m("~"+h(d.tokensEst)+" tokens \\xB7 "+h(p.verifiedCommands.length)+" verified commands \\xB7 "+h(p.gotchas.length)+" pinned gotchas"),e("h3","","Verified passing commands"),p.verifiedCommands.length?K(["Command","Verified"],p.verifiedCommands.map(f=>[e("code","text",f.command),X(f.verifiedAt)])):S("No passing runs recorded yet. Refresh detects manifests; it does not run commands."),e("h3","","SHA-256 entrypoints"),p.entrypoints.length?e("div","stack",p.entrypoints.map(f=>{const l=d.driftedEntrypoints.find(b=>b.path===f.path);return e("div","result",e("div","row wrap",e("code","text",f.path),g(l?l.reason:"SHA-256 clean",l?"warn":"good")),e("code","hash text",f.sha256))})):S("No entrypoints detected."),e("h3","","Pinned gotchas"),p.gotchas.length?e("ul","file-list",p.gotchas.map(f=>e("li","text",f))):S("No pinned gotchas."))}async function i(d){r(await y("/api/profile",d)),await U(),k("Repo profile updated.")}return r(t),x("Living Repo Profile",n,e("div","actions line",v("Refresh",()=>i({action:"refresh"})),v("Clear",()=>H("Clear the saved repo profile and its pinned gotchas? Manifest detection stays available.",()=>i({action:"clear",confirmed:!0})),"danger")),O([C("Pin a gotcha",o)],"Pin Gotcha",async()=>{await i({action:"pin",note:o.value}),o.value=""}))}async function me(t){try{await navigator.clipboard.writeText(t)}catch{const n=e("textarea","clip");n.value=t,document.body.append(n),n.select();try{if(!document.execCommand("copy"))throw new Error("Clipboard unavailable. Select and copy the prepared prompt.")}finally{n.remove()}}k("Resume prompt copied.")}function ge(t){const n=D("Search notes and evidence",240),o=M([["","All kinds"],...ee.map(a=>[a,a])]),r=e("div","results"),i=e("div"),d=J("What should this project remember?",400),p=M(ee.map(a=>[a,a]));let f=0,l;const b=a=>{const c=J("Revised note",a.lesson?240:400,a.text),s=a.lesson?D("Where does this apply?",200,a.lesson.applies):null;$("Edit memory",O([C("Note",c),s&&C("Applies when",s)],"Save edit",async()=>{await A(a,"edit",{text:c.value,applies:s?.value||void 0}),j.close()}))};async function A(a,c,s={}){await y("/api/memory/action",{id:a.id,action:c,...s}),await Promise.all([u(),U()]),k("Memory updated.")}function P(a){const c=D("e.g. billing-checks",41);$("Promote to skill",O([C("Skill name",c)],"Preview skill",async()=>{const s=await y("/api/memory/action",{id:a.id,action:"promote",name:c.value});$("Confirm skill files",e("div","stack",s.files.map(w=>e("div","stack",e("code","text",w.path),w.replaces?g("Replaces existing skill","warn"):null,e("pre","receipt",w.content))),e("div","actions",v("Write skill files",async()=>{await A(a,"promote",{name:c.value,code:s.code,confirmed:!0}),j.close(),k("Skill files written.")},"primary"))))}))}function E(a,c=!1){const s=c?[a.lesson.check==="verified"?v("Approve",()=>A(a,"approve"),"primary"):null,v("Edit",()=>b(a)),v("Reject",()=>H("Reject this proposal?",()=>A(a,"reject")))]:[a.status==="active"?v("Edit / supersede",()=>b(a)):null,a.lesson?.review==="approved"&&a.status==="active"?v("Promote to skill",()=>P(a)):null,a.status==="active"?v("Archive",()=>H("Archive this memory entry?",()=>A(a,"archive",{confirmed:!0}))):null,v("Delete",()=>H("Permanently delete this memory entry?",()=>A(a,"delete",{confirmed:!0})),"danger")];return e("article","result "+(a.status==="archived"?"archived":""),e("div","row wrap",e("div","actions",g(a.kind),g(c?a.lesson.check==="verified"?"Evidence verified":"Evidence pending":a.status,c?"warn":"")),e("small","",X(a.updated))),e("p","text",a.text),m(a.citation),a.lesson?m("Applies when "+a.lesson.applies):null,a.evidence?e("details","line",e("summary","","Evidence"),m(a.evidence)):null,e("div","actions",s))}async function u(){const a=++f;try{const c=await y("/api/memory?"+new URLSearchParams({q:n.value,kind:o.value}));if(I!=="memory"||a!==f)return;i.replaceChildren(...c.proposals.length?[x("Pending proposals",e("div","stack",c.proposals.map(s=>E(s,!0))))]:[]),r.replaceChildren(c.observations.length?m(h(c.observations.length)+" of "+h(c.total)+" entries"):S("No matching project memory."),...c.observations.map(s=>E(s)))}catch(c){a===f&&k(c.message,!0)}}return n.addEventListener("input",()=>{clearTimeout(l),l=setTimeout(u,150)}),o.addEventListener("change",u),B.replaceChildren(e("div","stack",he(t),i,e("div","grid two",x("Project memory",e("div","stack",e("div","fields",C("Search",n),C("Kind",o)),r)),x("Add memory",O([C("Kind",p),C("Note",d)],"Save note",async()=>{await y("/api/memory/create",{kind:p.value,text:d.value}),d.value="",await u(),k("Memory saved.")}))))),u()}function we(t){const n=t.files.filter(i=>i.flags.length),o=t.archives.length?e("div","stack",t.archives.map(i=>e("div","row wrap",e("div","",e("strong","",X(i.created)),m(i.files.map(d=>d.path).join(", "))),v("Restore",()=>H("Restore "+i.files.length+" archived file(s)? Existing files are kept.",async()=>{const d=await y("/api/audit/restore",{id:i.id,confirmed:!0});await q(),k(h(d.restored.length)+" restored \\xB7 "+h(d.skipped.length)+" still archived.")}))))):S("No project archives."),r=n.length?K(["File","Finding","Tokens","Action"],n.map(i=>[e("code","text",i.path),e("div","",i.flags.map(d=>e("p","text",g(d.code,d.code==="oversized"?"bad":"warn")," "+d.reason))),"~"+h(i.tokens),v("Archive",()=>H("Move "+i.path+" into the project archive?",async()=>{await y("/api/audit/archive",{paths:[i.path],confirmed:!0}),await q(),k("File archived. You can restore it below.")}))])):S("No files flagged for review.");B.replaceChildren(e("div","grid kpis",T("Context Health Score",t.healthScore+"/100","Based on project inventory"),T("Always loaded","~"+h(t.alwaysLoadedTokensPerSession),"Per session"),T("Potential savings","~"+h(t.estimatedSaveableTokensPerSession),"Tokens per session"),T("Projected savings","~"+h(t.projectedSavings100Sessions),"Tokens across 100 sessions")),e("div","stack",x("Cross-harness instruction overlap",t.crossHarnessDuplicates.length?K(["Instruction","Also found in","Overlap"],t.crossHarnessDuplicates.map(i=>[e("code","",i.a),e("code","",i.b),i.kind==="exact"?"Exact":Math.round(i.overlap*100)+"%"])):S("No cross-harness instruction overlaps found.")),x("Flagged files",r),e("details","card",e("summary","","Restore archived files ("+h(t.archives.length)+")"),e("div","line",o))))}async function U(){return Y=await y("/api/overview"),le(Y),Y}async function q(){const t=++R,n=I;k("Loading\\u2026"),ce();try{if(n==="overview"){const o=await U();t===R&&pe(o)}else if(n==="memory"){const o=await y("/api/profile");t===R&&await ge(o)}else{const[o,r]=await Promise.all([y(n==="handoffs"?"/api/handoffs":"/api/audit"),n==="handoffs"?y("/api/profiles"):null]);t===R&&(n==="handoffs"?ue(o,r):we(o))}t===R&&Q.textContent==="Loading\\u2026"&&k("")}catch(o){t===R&&(B.replaceChildren(S("This view could not be loaded.")),k(o.message,!0))}}function V(t){return I!==t&&B.replaceChildren(),I=t,q()}document.querySelectorAll("[data-tab]").forEach(t=>t.addEventListener("click",()=>V(t.dataset.tab)));F("refresh").addEventListener("click",()=>{I!=="overview"&&U().catch(t=>k(t.message,!0)),q()});q();})();
+var client_browser_default = `"use strict";(()=>{const N=t=>document.getElementById(t),we=document.querySelector('meta[name="snout-token"]').content,V=N("content"),I=N("dialog"),se=N("status"),te={claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"},pe=["fact","decision","gotcha","convention","command","preference"],be={overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};let L="overview",_,W=0,T,$,ve,Y,ne,oe,re=!1;const y=t=>Number(t||0).toLocaleString(),fe=t=>new Intl.NumberFormat(void 0,{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:4}).format(t),G=t=>t&&!Number.isNaN(Date.parse(t))?new Date(t).toLocaleString():"Unknown time",H=t=>te[t]||t||"Unknown";function e(t,n,...o){const i=document.createElement(t);n&&(i.className=n);for(const a of o.flat())if(a!=null)if(a instanceof Node)i.append(a);else{const r=document.createElement("span");r.textContent=String(a),i.append(r)}return i}const m=(t,n)=>e("span","badge "+(n||""),t),P=t=>e("p","empty",t),S=(t,n)=>e("label","",t,n),E=(t,...n)=>e("section","card",e("header","",e("h2","",t)),...n),h=t=>e("p","note text",t);function A(t,n=!1){se.textContent=t,se.className=n?"error":""}function v(t,n,o=""){const i=e("button","btn "+o,t);return i.type="button",i.addEventListener("click",()=>ce(i,n)),i}async function ce(t,n){t.disabled=!0;try{await n()}catch(o){A(o.message,!0)}finally{t.disabled=!1}}async function k(t,n){const o={headers:{"X-Snout-Token":we},cache:"no-store"};n!==void 0&&(o.method="POST",o.headers["Content-Type"]="application/json",o.body=JSON.stringify(n));const i=await fetch(t,o),a=await i.json();if(!i.ok)throw new Error(a.error||"The local request failed.");return a}function D(t,n){const o=e("select");for(const[i,a]of t){const r=e("option","",a);r.value=i,o.append(r)}return n!==void 0&&(o.value=n),o}function q(t,n,o=""){const i=e("input");return i.type="text",i.placeholder=t,i.maxLength=n,i.value=o,i}function Z(t,n,o=""){const i=e("textarea");return i.placeholder=t,i.maxLength=n,i.value=o,i}function O(t,n,o){const i=e("button","btn primary",n);i.type="submit";const a=e("form","form",...t,e("div","actions",i));return a.addEventListener("submit",r=>{r.preventDefault(),ce(i,o)}),a}function j(t,n,o){I.replaceChildren(e("div","stack",me("Confirm change"),e("p","text",t),e("div","actions",v("Cancel",()=>{I.close(),o&&o()}),v("Confirm",async()=>{I.close(),await n()},"primary")))),I.open||I.showModal()}function me(t){const n=e("h2","",t);return n.id="dialog-title",n}function ee(t,n){I.replaceChildren(e("div","stack",e("div","row",me(t),v("Close",()=>I.close())),n)),I.open||I.showModal()}const ie=t=>{const n=t.driftedFiles.length,o=n||t.branchChanged||t.commitChanged;return m(n?n+(n===1?" file drifted":" files drifted"):o?"Branch / HEAD changed":"SHA-256 clean",o?"warn":"good")};function Ce(){const t=be[L];N("heading").replaceChildren(e("div","",e("h1","",t[0]),e("p","",t[1]))),document.querySelectorAll("[data-tab]").forEach(n=>n.dataset.tab===L?n.setAttribute("aria-current","page"):n.removeAttribute("aria-current"))}function Ae(t){N("project").replaceChildren(e("div","project-name",t.project),e("div","mono muted",t.branch||"No git branch"),m(t.mode,t.mode==="enforce"?"pink":""))}function R(t,n,o){return e("div","card kpi",e("div","label",t),e("div","number",n),e("small","",o))}function K(t,n){return e("div","table",e("table","",e("thead","",e("tr","",t.map(o=>e("th","",o)))),e("tbody","",n.map(o=>e("tr","",o.map(i=>e("td","text",i)))))))}function xe(t){const n=t.spend,o=t.latestHandoff,i=t.health,a=t.profileSummary,r=[...t.findings.map(f=>e("div","row",e("code","text",f.path),m(f.flags[0].code,"warn"))),...t.overlaps.map(f=>e("div","row",e("code","text",f.a+" \\u2194 "+f.b),m("Overlap","warn")))].slice(0,5),l=D([["observe","Observe"],["enforce","Enforce"],...t.mode==="advise"?[["advise","Advise"]]:[]],t.mode),u=async()=>{if(l.value===t.mode||l.value==="advise")return;const f=await k("/api/mode",{mode:l.value});await M(),A(f.message)};V.replaceChildren(...$?.needsSetup?[e("div","setup-banner",e("div","",e("strong","","Your workspace, connected in 60 seconds"),e("p","","Bring your own AIs. No account or API key needed.")),v("Start setup",ue,"primary"))]:[],e("section","grid kpis",R("30-day API-equivalent spend",n.requests?fe(n.costUsd):"\\u2014",n.requests?y(n.requests)+(n.requests===1?" request":" requests")+" \\xB7 list prices":"No local spend records"),R("Tokens held back","~"+y(t.heldBack),"Estimated over 30 days"),R("Context health",i.healthScore+"/100","Inventory-based estimate"),R("Pending proposals",y(t.pendingProposals),"Awaiting your review")),Ee(),e("div","grid two",e("div","stack",E("Connected harnesses",e("div","stack",Object.keys(te).map(f=>{const w=t.harnesses.find(g=>g.agent===f),b=$?.harnesses.find(g=>g.agent===f)?.configured;return e("div","row",e("strong","",te[f]),m(b?"Connected":w?w.workspace.length?"Workspace detected":"On PATH":"Absent",b||w?"good":""))}),e("div","row line",S("Project mode",l),v("Apply mode",u,"primary")))),Pe()),e("div","stack",E("Living Repo Profile",e("div","stack",e("div","row wrap",e("strong","text",[...a.toolchain,a.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),m(a.driftedCount?y(a.driftedCount)+" entrypoints drifted":"SHA-256 clean",a.driftedCount?"warn":"good")),h(y(a.verifiedCommandsCount)+" verified commands \\xB7 "+y(a.gotchasCount)+" pinned gotchas"),e("div","actions",v("Edit repo profile",()=>X("memory"))))),E("Latest handoff",o?e("div","stack",e("div","row",e("strong","text",o.packet.objective),ie(o.drift)),h((o.packet.branch||t.branch||"No branch")+" \\xB7 "+H(o.packet.sourceHarness)),e("div","actions",v("Open handoffs",()=>X("handoffs")))):P("No checkpoint yet. Create one from Handoffs & route.")),E("Context findings",r.length?e("div","stack",r,e("div","actions",v("Open context audit",()=>X("audit")))):P("No instruction bloat or duplication flagged."))),e("div","wide",E("Spend by model",n.byModel.length?K(["Model","Harness","Requests","Tokens","API equivalent"],n.byModel.map(f=>[e("code","",f.key),H(f.client),y(f.requests),y(f.tokens),fe(f.costUsd)])):P("Model totals appear when local session logs contain usage."),n.unpriced.length?h("Some model prices are unavailable. Their tokens are included."):null))))}function F(){return T?.sessions.find(t=>t.id===Y)||T?.sessions[0]}function Se(){const t=N("session-rail");if(!t||!T)return;Y=F()?.id;const o=[["Needs Attention / Active",T.sessions.filter(i=>i.status!=="settled")],["Settled",T.sessions.filter(i=>i.status==="settled")]];t.replaceChildren(...o.map(([i,a])=>e("div","rail-group",e("h3","",i),a.length?a.map(r=>{const l=e("span","drift-dot "+r.status);l.setAttribute("aria-label",r.status==="attention"?"SHA-256 / branch drift":"SHA-256 clean");const u=v("",async()=>{Y=r.id,await X("overview")},"session-item");return u.className="session-item",u.setAttribute("aria-pressed",String(r.id===Y)),u.replaceChildren(e("span","session-objective",r.objective),e("span","session-meta",m(H(r.sourceHarness)),e("span","actions",l,m(r.status,r.status==="attention"?"warn":r.status==="settled"?"good":"")))),u}):e("p","rail-empty",i==="Settled"?"Finished work lands here.":"Ready for your next session."))))}function le(){if(!ne)return;const t=F(),n=ve?.profile,o=(a,r)=>a?.length?e("ul","file-list",a.map(l=>e("li","text",l))):P(r),i=(a,r)=>e("div","fact-block",e("h3","",a),r);ne.replaceChildren(...[e("div","session-overline",m(t?H(t.sourceHarness):"Shared workspace"),t?ie(t.drift):m("Local & private","good"),t?.branch||_?.branch||"No git branch",t?G(t.updatedAt):null),e("p","session-title text",t?.objective||"One place to keep every AI on the same page."),t?null:h("Send your first task below. Snout carries the context, checks file changes and saves a checkpoint for the next AI."),e("div","session-facts",i("Open tasks",o(t?.openTasks,"No open tasks recorded.")),i("Changed files",t?.changedFiles.length?e("div","stack",t.changedFiles.map(a=>{const r=t.drift.driftedFiles.find(l=>l.path===a.path);return e("div","row wrap",e("code","text",a.path),m(r?r.reason:a.sha256?"SHA-256 verified":"No saved hash",r?"warn":a.sha256?"good":""))})):P("No file changes recorded.")),i("Verified commands",n?.verifiedCommands.length?o(n.verifiedCommands.map(a=>a.command),""):P("No passing runs recorded yet.")),i("Hard constraints",o(t?.hardConstraints,"No constraints recorded."))),t?.testStatus?e("div","row wrap",e("code","text",t.testStatus.command),m(t.testStatus.passed?"Last test passed":"Last test failed",t.testStatus.passed?"good":"bad"),h(t.testStatus.result)):null,t?.triedAndFailed.length?e("details","",e("summary","","Tried and failed"),o(t.triedAndFailed,"")):null,n?.gotchas.length?e("div","session-gotchas",e("h3","","Pinned gotchas"),o(n.gotchas,"")):null].filter(Boolean))}function Ee(){ne=e("div","session-detail"),le();const t=E("Shared Session Canvas",ne,He());return t.className="card session-canvas hub",oe=m(y(T?.activeCount)+" active \\xB7 "+y(T?.settledCount)+" settled"),t.children[0].append(oe),t}function Pe(){const t=T?.recentActivity||[],n=Object.entries(T?.routeOutcomes||{});return E("Recent AI activity",t.length?e("div","activity-list",t.map(o=>e("div","row line wrap",e("div","",e("strong","",H(o.client)),h((o.model||"Model not recorded")+" \\xB7 "+G(o.lastSeen))),m(y(o.reads)+" reads \\xB7 ~"+y(o.withheldTokens)+" tokens held back")))):P("Local AI activity appears here as your AIs read this project."),n.length?e("details","line",e("summary","","Route outcomes"),K(["Task","Passed","Attempts"],n.map(([o,i])=>[o,y(i.passes),y(i.attempts)]))):null)}function He(){const t=Z("What should your AI do next?",8e3),n=D([["auto","Auto (Smartest & Cheapest)"],...J],"auto");t.setAttribute("aria-label","Quick relay task"),n.setAttribute("aria-label","Quick relay target AI");const o=e("div","quick-preview",h("Preview a task to see its model, cost tier and live drift.")),i=e("div","stack");o.setAttribute("aria-live","polite"),i.setAttribute("aria-live","polite");let a=0,r,l=!1;const u=()=>({target:n.value,task:t.value,id:F()?.id,noHandoff:!F()}),f=d=>d.model||(d.target==="antigravity"?"Native model picker":"CLI default model"),w=d=>d.driftedFiles.length?"Live drift warning: "+d.driftedFiles.map(s=>s.path+" ("+s.reason+")").join(", "):F()?.drift.branchChanged||F()?.drift.commitChanged?"Branch / HEAD changed":"SHA-256 clean";function b(d){o.replaceChildren(m(d.tier,"pink"),m(H(d.target)+" \\xB7 "+f(d)),m("~"+y(d.promptTokensEst)+" tokens"),m(w(d),d.driftedFiles.length||F()?.status==="attention"?"warn":"good"))}async function g(){const d=++a,s=await k("/api/send",{...u(),dryRun:!0});return d===a&&b(s),s}const C=()=>{a++,clearTimeout(r),o.replaceChildren(h("Preview updates as you type.")),t.value.trim()&&(r=setTimeout(()=>{g().catch(d=>{o.replaceChildren(h(d.message))})},400))};return t.addEventListener("input",C),n.addEventListener("change",C),e("div","quick-relay",S("Quick relay",t),o,e("div","quick-controls",n,v("Preview Plan",g),v("Send",async()=>{if(l)return;clearTimeout(r);const d=u(),s=await k("/api/send",{...d,dryRun:!0});b(s),j("Send to "+H(s.target)+" using "+f(s)+" ("+s.tier+")? "+w(s)+". Standard CLI permissions.",async()=>{if(!l){l=!0;try{i.replaceChildren(h("Task running in "+H(s.target)+"\\u2026"));const c=await k("/api/send",{...d,target:s.target,model:s.model||void 0,id:s.usedHandoffId||void 0,noHandoff:!s.usedHandoffId,confirmed:!0});i.replaceChildren(e("div","actions",m("Exit "+c.exitCode,c.exitCode===0?"good":"bad"),m(c.postHandoffId?"Updated handoff: "+c.postHandoffId:"No new handoff")),e("pre","receipt",c.stdout||"No stdout."),c.stderr?e("pre","receipt",c.stderr):h(""),c.outputTruncated?h("Output limited to 16 KB."):h(""),c.postHandoffError?h(c.postHandoffError):h("")),Y=c.postHandoffId||Y,await Promise.all([z(),ae()]),le(),A("Task finished with exit status "+c.exitCode+".")}catch(c){throw i.replaceChildren(P(c.message)),c}finally{l=!1}}})},"primary")),i,e("div","hub-footer",e("span","drift-dot"),"Local execution \\xB7 Your AI account \\xB7 Drift-checked context"))}async function ue(){const t=await k("/api/onboarding");$=t;const n=new Set(t.harnesses.filter(u=>u.detected||u.configured).map(u=>u.agent));let o="smart-auto",i=1,a=t.beta.status==="invite-recorded",r="";function l(){const u=e("p","wizard-message",r);u.setAttribute("role","alert");const f=e("div","setup-progress",[1,2,3].map(g=>e("span",g<=i?"done":"")));f.setAttribute("aria-label","Step "+i+" of 3");const w=e("div","wizard-step",f,e("div","wizard-kicker","60-second setup \\xB7 Step "+i+" of 3")),b=g=>{r="",i=g,l()};if(i===1){const g=q("ABCD-1234",17);g.setAttribute("autocomplete","off"),g.setAttribute("spellcheck","false");const C=O([S("Enter Private Beta Invite Code",g),h("Optional. Recorded only on this computer; team sync arrives in the beta rollout.")],"Record invite & continue",async()=>{try{await k("/api/beta/invite",{code:g.value}),a=!0,b(2)}catch(d){r=d.message,u.textContent=r}});w.append(e("h3","","Your workspace. Your choice."),e("p","","Everything works on your computer. No login, no waiting list, no API keys to paste."),v("Continue 100% Local",()=>b(2),"primary"),e("details","line",e("summary","","Have a private beta invite?"),e("div","line",C)))}else if(i===2)w.append(e("h3","","Connect your AIs"),e("p","","Bring the tools you already use. Snout connects them to this workspace."),e("div","wizard-harnesses",t.harnesses.map(g=>{const C=de(H(g.agent),n.has(g.agent));return C.box.addEventListener("change",()=>C.box.checked?n.add(g.agent):n.delete(g.agent)),e("div","harness-choice",C.node,m(g.configured?"Connected":g.detected?"Detected":"Not detected",g.configured?"good":g.detected?"pink":""))})),h("Connections stay in this project. Your AI may ask you to trust the folder and approve its tools."),e("div","wizard-footer",v("Back",()=>b(1)),v("Continue",()=>b(3),"primary")));else{const g=e("div","preset-list");for(const C of t.presets){const d=v("",()=>{o=C.id,l()},"preset-choice");d.setAttribute("aria-pressed",String(C.id===o)),d.replaceChildren(e("strong","",C.name),h(C.description)),g.append(d)}w.append(e("h3","","Choose speed & cost"),e("p","","Start with a sensible default. Change individual models in Handoffs & Route anytime."),g,e("div","mode-note",n.size+" AI connection"+(n.size===1?"":"s")+" \\xB7 "+(o==="smart-auto"?"Current context mode":"Enforce context gating")+" \\xB7 Living Repo Profile included"),e("div","wizard-footer",v("Back",()=>b(2)),v("Apply Setup",()=>{const C={agents:[...n],preset:o,refreshProfile:!0,confirmed:!0};j("Connect "+n.size+" workspace AIs, save "+t.presets.find(d=>d.id===o).name+" model tiers and build the Living Repo Profile?",async()=>{try{const d=await k("/api/onboarding/connect",C);I.close(),re=!0,L="overview",await M(),A(d.connected.every(s=>s.connected)?"Workspace ready. Your AIs can share context locally.":"Setup saved. "+d.connected.filter(s=>!s.connected).map(s=>H(s.agent)+": "+s.summary).join(" "))}catch(d){r=d.message,l()}},l)},"primary")))}w.append(u,e("p","wizard-status",a?"Private beta invite recorded locally. Local usage is ready now.":"100% local \\xB7 No account required")),ee("Set up your workspace",w)}l()}const he=t=>[...t?[["","Detect from project"]]:[],...Object.entries(te).filter(([n])=>t||n!=="vscode")];function Ie(t,n){const o=D([["","Latest or current work"],...t.handoffs.map(p=>[p.packet.id,p.packet.objective.slice(0,90)])]),i=D(he(!1),"codex"),a=q("Optional new objective",2e3),r=e("div","stack");function l(p){const x=e("pre","receipt",p.prompt);r.replaceChildren(e("div","row",m("~"+y(p.tokensEst)+" tokens","pink"),ie(p.drift)),x,e("div","actions",v("Copy resume prompt",()=>Le(p.prompt),"primary")))}async function u(){const p=a.value.trim(),x=await k("/api/handoffs/render",{target:i.value,id:p?void 0:o.value||void 0,objective:p||void 0});if(l(x),p||!t.latest){if(![...o.options].some(U=>U.value===x.packet.id)){const U=e("option","",x.packet.objective.slice(0,90));U.value=x.packet.id,o.append(U)}o.value=x.packet.id,a.value="",await z(),A("Checkpoint saved and prompt prepared.")}}const f=p=>{o.options.length>1&&!a.value.trim()&&ce(p.currentTarget,u)};i.addEventListener("change",f),o.addEventListener("change",f),t.latest&&l({prompt:t.latest.preview,tokensEst:t.latest.tokensEst,drift:t.latest.drift});const w=E("Handoff switcher",O([e("div","fields",S("Checkpoint",o),S("Target harness",i)),S("New objective",a)],"Prepare prompt",u),e("div","line",r)),b=Z("Describe the coding task",8e3),g=D(he(!0)),C=e("div","stack"),d=E("Task router",O([S("Task",b),S("Current harness",g)],"Recommend profile",async()=>{const p=await k("/api/route",{task:b.value,from:g.value||void 0});C.replaceChildren(e("div","row wrap",e("strong","",p.shape),m(p.tier,"pink")),e("div","mono text",(p.profile.harness?H(p.profile.harness)+" / ":"")+p.profile.model),e("p","text",p.rationale),h("Context risk "+p.contextRisk+" \\xB7 Handoff "+(p.handoffRecommended?"recommended":"optional")),h(p.compactionHint))}),e("div","line",C)),s=p=>(o.value=p.packet.id,a.value="",u()),c=t.handoffs.length?e("div","stack",t.handoffs.map(p=>{const x=p.packet,U=[["Changed files",x.changedFiles.map(Q=>Q.path)],["Constraints",x.hardConstraints],["Tried and failed",x.triedAndFailed]];return e("article","result",e("div","row wrap",e("strong","text",x.objective),ie(p.drift)),h(H(x.sourceHarness)+" \\xB7 "+(x.branch||"No branch")+" \\xB7 "+G(x.createdAt)),p.drift.branchChanged||p.drift.commitChanged?h("The live branch or HEAD moved since this checkpoint."):null,e("details","line",e("summary","","Checkpoint details"),U.filter(([,Q])=>Q.length).map(([Q,ye])=>e("div","line",e("strong","",Q),e("ul","file-list",ye.map(ke=>e("li","text",ke)))))),e("div","actions",v("Use checkpoint",()=>s(p))))})):P("No checkpoints in this project.");V.replaceChildren(e("div","grid two",Te(),e("div","stack",w,d),e("div","wide",Ne(n)),e("div","wide",E("Recent checkpoints",c))))}const J=[["claude","Claude"],["codex","Codex"],["antigravity","Antigravity"],["gemini","Gemini"]];function de(t,n){const o=e("input");return o.type="checkbox",o.checked=n,{box:o,node:e("label","toggle",o,t)}}function Te(){const t=Z("What would you like your AI to do?",8e3),n=de("Allow workspace edits (Codex --write)",!1),o=de("Include latest handoff",!0),i=e("div","actions target-picker"),a=e("div","stack"),r=e("div","stack");a.setAttribute("aria-live","polite"),r.setAttribute("aria-live","polite"),i.setAttribute("role","group"),i.setAttribute("aria-label","Target AI");let l="auto",u=!1;const f=[["auto","Auto (Smartest & Cheapest)"],...J];for(const[d,s]of f){const c=v(s,()=>{l=d;for(const p of i.children)p.setAttribute("aria-pressed",String(p===c));n.box.disabled=!["auto","codex"].includes(l),n.box.disabled&&(n.box.checked=!1),a.replaceChildren()},"pill");c.setAttribute("aria-pressed",String(d===l)),i.append(c)}const w=()=>({target:l,task:t.value,noHandoff:!o.box.checked,write:n.box.checked}),b=d=>d.driftedFiles.length?d.driftedFiles.length+" files drifted: "+d.driftedFiles.map(s=>s.path+" ("+s.reason+")").join(", "):"No live file drift detected",g=d=>d.model||(d.target==="antigravity"?"Native model picker":"CLI default model");function C(d){a.replaceChildren(e("div","row wrap",e("strong","",H(d.target)+" \\xB7 "+g(d)),m(d.tier,"pink")),h(d.savingsNote),e("div","actions",m("~"+y(d.handoffTokensEst)+" handoff tokens"),m("~"+y(d.promptTokensEst)+" prompt tokens")),e("p","text",m(d.driftedFiles.length?"Live drift warning":"SHA-256 clean",d.driftedFiles.length?"warn":"good")),h(b(d)),h(d.usedHandoffId?"Included checkpoint: "+d.usedHandoffId:"No checkpoint included."))}return E("Send & Switch AI",h("Describe the work. Auto chooses a runnable AI and a model tier for the task."),e("div","form",S("Task",t),S("Target AI",i),n.node,o.node,e("div","actions",v("Preview Plan",async()=>C(await k("/api/send",{...w(),dryRun:!0}))),v("Send Task",async()=>{if(u)return;const d=w(),s=await k("/api/send",{...d,dryRun:!0});C(s),j("Send to "+H(s.target)+" using "+g(s)+" ("+s.tier+")? "+b(s)+". "+(d.write?"Workspace edits allowed.":"Standard CLI permissions."),async()=>{if(!u){u=!0;try{r.replaceChildren(h("Task running in "+H(s.target)+"\\u2026"));const c=await k("/api/send",{...d,target:s.target,model:s.model||void 0,id:s.usedHandoffId||void 0,noHandoff:!s.usedHandoffId,confirmed:!0});r.replaceChildren(...[e("div","actions",m("Exit "+c.exitCode,c.exitCode===0?"good":"bad"),m(c.postHandoffId?"Updated handoff: "+c.postHandoffId:"No new handoff",c.postHandoffId?"pink":"")),e("pre","receipt",c.stdout||"No stdout."),e("pre","receipt",c.stderr||"No stderr."),c.outputTruncated?h("Output limited to 16 KB."):null,c.postHandoffError?h(c.postHandoffError):null,h(b(c))].filter(Boolean)),await z(),A("Task finished with exit status "+c.exitCode+".")}catch(c){throw r.replaceChildren(P(c.message)),c}finally{u=!1}}})},"primary"))),e("div","line",a),r)}function Ne(t){const n=["fast","balanced","deep"],o=[],i={};for(const[a,r]of J){i[a]={};const l=n.map(f=>{const w=q("CLI default",80,t.routeProfiles[a]?.[f]||"");return w.setAttribute("aria-label",r+" "+f+" model"),i[a][f]=w,w}),u=t.harnesses.some(f=>f.agent===a);o.push([e("div","stack",e("strong","",r),m(u?"Detected":"Not detected",u?"good":"")),...l,v("Use suggested",()=>{for(const f of n)i[a][f].value=t.suggested[a][f]||"";A("Suggested tiers selected. Save to apply.")})])}return E("Model Tiers (Fast / Balanced / Deep)",h("Pick suggested models in one click or enter your preferred model names. Blank fields use the CLI default. Availability depends on your account."),K(["AI","Fast","Balanced","Deep","Presets"],o),h("Antigravity uses its native model picker; any saved tier names guide routing only."),e("div","actions line",v("Save",async()=>{const a=Object.fromEntries(J.map(([l])=>[l,Object.fromEntries(n.map(u=>[u,i[l][u].value]))])),r=await k("/api/profiles",{routeProfiles:a});for(const[l]of J)for(const u of n)i[l][u].value=r.routeProfiles[l]?.[u]||"";A("Model tiers saved for this project.")},"primary")))}function je(t){const n=e("div","stack"),o=q("A short project gotcha to remember",140);function i(r){const l=r.profile;n.replaceChildren(e("div","row wrap",e("strong","text",[...l.toolchain,l.packageManager].filter(Boolean).join(" / ")||"Toolchain not detected"),m(r.exists?"Saved profile":"Detected \\xB7 not saved",r.exists?"pink":"")),h("~"+y(r.tokensEst)+" tokens \\xB7 "+y(l.verifiedCommands.length)+" verified commands \\xB7 "+y(l.gotchas.length)+" pinned gotchas"),e("h3","","Verified passing commands"),l.verifiedCommands.length?K(["Command","Verified"],l.verifiedCommands.map(u=>[e("code","text",u.command),G(u.verifiedAt)])):P("No passing runs recorded yet. Refresh detects manifests; it does not run commands."),e("h3","","SHA-256 entrypoints"),l.entrypoints.length?e("div","stack",l.entrypoints.map(u=>{const f=r.driftedEntrypoints.find(w=>w.path===u.path);return e("div","result",e("div","row wrap",e("code","text",u.path),m(f?f.reason:"SHA-256 clean",f?"warn":"good")),e("code","hash text",u.sha256))})):P("No entrypoints detected."),e("h3","","Pinned gotchas"),l.gotchas.length?e("ul","file-list",l.gotchas.map(u=>e("li","text",u))):P("No pinned gotchas."))}async function a(r){i(await k("/api/profile",r)),await z(),A("Repo profile updated.")}return i(t),E("Living Repo Profile",n,e("div","actions line",v("Refresh",()=>a({action:"refresh"})),v("Clear",()=>j("Clear the saved repo profile and its pinned gotchas? Manifest detection stays available.",()=>a({action:"clear",confirmed:!0})),"danger")),O([S("Pin a gotcha",o)],"Pin Gotcha",async()=>{await a({action:"pin",note:o.value}),o.value=""}))}async function Le(t){try{await navigator.clipboard.writeText(t)}catch{const n=e("textarea","clip");n.value=t,document.body.append(n),n.select();try{if(!document.execCommand("copy"))throw new Error("Clipboard unavailable. Select and copy the prepared prompt.")}finally{n.remove()}}A("Resume prompt copied.")}function Re(t){const n=q("Search notes and evidence",240),o=D([["","All kinds"],...pe.map(s=>[s,s])]),i=e("div","results"),a=e("div"),r=Z("What should this project remember?",400),l=D(pe.map(s=>[s,s]));let u=0,f;const w=s=>{const c=Z("Revised note",s.lesson?240:400,s.text),p=s.lesson?q("Where does this apply?",200,s.lesson.applies):null;ee("Edit memory",O([S("Note",c),p&&S("Applies when",p)],"Save edit",async()=>{await b(s,"edit",{text:c.value,applies:p?.value||void 0}),I.close()}))};async function b(s,c,p={}){await k("/api/memory/action",{id:s.id,action:c,...p}),await Promise.all([d(),z()]),A("Memory updated.")}function g(s){const c=q("e.g. billing-checks",41);ee("Promote to skill",O([S("Skill name",c)],"Preview skill",async()=>{const p=await k("/api/memory/action",{id:s.id,action:"promote",name:c.value});ee("Confirm skill files",e("div","stack",p.files.map(x=>e("div","stack",e("code","text",x.path),x.replaces?m("Replaces existing skill","warn"):null,e("pre","receipt",x.content))),e("div","actions",v("Write skill files",async()=>{await b(s,"promote",{name:c.value,code:p.code,confirmed:!0}),I.close(),A("Skill files written.")},"primary"))))}))}function C(s,c=!1){const p=c?[s.lesson.check==="verified"?v("Approve",()=>b(s,"approve"),"primary"):null,v("Edit",()=>w(s)),v("Reject",()=>j("Reject this proposal?",()=>b(s,"reject")))]:[s.status==="active"?v("Edit / supersede",()=>w(s)):null,s.lesson?.review==="approved"&&s.status==="active"?v("Promote to skill",()=>g(s)):null,s.status==="active"?v("Archive",()=>j("Archive this memory entry?",()=>b(s,"archive",{confirmed:!0}))):null,v("Delete",()=>j("Permanently delete this memory entry?",()=>b(s,"delete",{confirmed:!0})),"danger")];return e("article","result "+(s.status==="archived"?"archived":""),e("div","row wrap",e("div","actions",m(s.kind),m(c?s.lesson.check==="verified"?"Evidence verified":"Evidence pending":s.status,c?"warn":"")),e("small","",G(s.updated))),e("p","text",s.text),h(s.citation),s.lesson?h("Applies when "+s.lesson.applies):null,s.evidence?e("details","line",e("summary","","Evidence"),h(s.evidence)):null,e("div","actions",p))}async function d(){const s=++u;try{const c=await k("/api/memory?"+new URLSearchParams({q:n.value,kind:o.value}));if(L!=="memory"||s!==u)return;a.replaceChildren(...c.proposals.length?[E("Pending proposals",e("div","stack",c.proposals.map(p=>C(p,!0))))]:[]),i.replaceChildren(c.observations.length?h(y(c.observations.length)+" of "+y(c.total)+" entries"):P("No matching project memory."),...c.observations.map(p=>C(p)))}catch(c){s===u&&A(c.message,!0)}}return n.addEventListener("input",()=>{clearTimeout(f),f=setTimeout(d,150)}),o.addEventListener("change",d),V.replaceChildren(e("div","stack",je(t),a,e("div","grid two",E("Project memory",e("div","stack",e("div","fields",S("Search",n),S("Kind",o)),i)),E("Add memory",O([S("Kind",l),S("Note",r)],"Save note",async()=>{await k("/api/memory/create",{kind:l.value,text:r.value}),r.value="",await d(),A("Memory saved.")}))))),d()}function Fe(t){const n=t.files.filter(a=>a.flags.length),o=t.archives.length?e("div","stack",t.archives.map(a=>e("div","row wrap",e("div","",e("strong","",G(a.created)),h(a.files.map(r=>r.path).join(", "))),v("Restore",()=>j("Restore "+a.files.length+" archived file(s)? Existing files are kept.",async()=>{const r=await k("/api/audit/restore",{id:a.id,confirmed:!0});await M(),A(y(r.restored.length)+" restored \\xB7 "+y(r.skipped.length)+" still archived.")}))))):P("No project archives."),i=n.length?K(["File","Finding","Tokens","Action"],n.map(a=>[e("code","text",a.path),e("div","",a.flags.map(r=>e("p","text",m(r.code,r.code==="oversized"?"bad":"warn")," "+r.reason))),"~"+y(a.tokens),v("Archive",()=>j("Move "+a.path+" into the project archive?",async()=>{await k("/api/audit/archive",{paths:[a.path],confirmed:!0}),await M(),A("File archived. You can restore it below.")}))])):P("No files flagged for review.");V.replaceChildren(e("div","grid kpis",R("Context Health Score",t.healthScore+"/100","Based on project inventory"),R("Always loaded","~"+y(t.alwaysLoadedTokensPerSession),"Per session"),R("Potential savings","~"+y(t.estimatedSaveableTokensPerSession),"Tokens per session"),R("Projected savings","~"+y(t.projectedSavings100Sessions),"Tokens across 100 sessions")),e("div","stack",E("Cross-harness instruction overlap",t.crossHarnessDuplicates.length?K(["Instruction","Also found in","Overlap"],t.crossHarnessDuplicates.map(a=>[e("code","",a.a),e("code","",a.b),a.kind==="exact"?"Exact":Math.round(a.overlap*100)+"%"])):P("No cross-harness instruction overlaps found.")),E("Flagged files",i),e("details","card",e("summary","","Restore archived files ("+y(t.archives.length)+")"),e("div","line",o))))}async function z(){return _=await k("/api/overview"),Ae(_),_}async function ae(){[T,$,ve]=await Promise.all([k("/api/sessions"),k("/api/onboarding"),k("/api/profile")]),Se(),oe&&(oe.textContent=y(T.activeCount)+" active \\xB7 "+y(T.settledCount)+" settled")}async function M(){const t=++W,n=L;A("Loading\\u2026"),Ce();try{if(n==="overview"){const[o]=await Promise.all([z(),ae()]);t===W&&(xe(o),$.needsSetup&&N("setup")&&!re&&(re=!0,ue().catch(i=>A(i.message,!0))))}else if(n==="memory"){const o=await k("/api/profile");t===W&&await Re(o)}else{const[o,i]=await Promise.all([k(n==="handoffs"?"/api/handoffs":"/api/audit"),n==="handoffs"?k("/api/profiles"):null]);t===W&&(n==="handoffs"?Ie(o,i):Fe(o))}t===W&&se.textContent==="Loading\\u2026"&&A("")}catch(o){t===W&&(V.replaceChildren(P("This view could not be loaded.")),A(o.message,!0))}}function X(t){return L!==t&&V.replaceChildren(),L=t,M()}document.querySelectorAll("[data-tab]").forEach(t=>t.addEventListener("click",()=>X(t.dataset.tab)));N("refresh").addEventListener("click",()=>{L!=="overview"&&Promise.all([z(),ae()]).catch(t=>A(t.message,!0)),M()});N("setup")?.addEventListener("click",()=>{ue().catch(t=>A(t.message,!0))});let B="dark";try{localStorage.getItem("snout-theme")==="light"&&(B="light")}catch{}function ge(){document.documentElement?.setAttribute("data-theme",B);const t=N("theme");t&&(t.textContent=B==="dark"?"Light":"Dark",t.setAttribute("aria-label","Switch to "+(B==="dark"?"light":"dark")+" theme"))}N("theme")?.addEventListener("click",()=>{B=B==="dark"?"light":"dark",ge();try{localStorage.setItem("snout-theme",B)}catch{}});ge();if(document.addEventListener&&N("session-rail")){let t=!1;const n=async()=>{if(!(document.visibilityState!=="visible"||t)){t=!0;try{await ae(),L==="overview"&&le()}catch(i){A(i.message,!0)}finally{t=!1}}};document.addEventListener("visibilitychange",()=>{n()});const o=()=>{setTimeout(async()=>{await n(),o()},15e3)};o()}M();})();
 `;
 
 // src/ui/style.css
-var style_default = ':root{color-scheme:light;--bg:#fafafa;--paper:#fff;--ink:#141413;--muted:#5e5d59;--line:#e8e6e1;--soft:#f2f0ec;--pink:#ff3b9a;--pinkwash:#fff0f7;--green:#17664b;--amber:#85511a;--red:#a22340;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;font:14px/1.55 system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:2px solid #ce136b;outline-offset:3px}a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,3rem);font-weight:660;letter-spacing:-.06em;line-height:1.05}h2{font-size:1.15rem;letter-spacing:-.025em}h3{font-size:1rem}small,.muted{color:var(--muted)}strong{font-weight:650}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}pre,code,.mono,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}.number{letter-spacing:-.075em}.shell{display:grid;grid-template-columns:226px minmax(0,1fr);min-height:100vh}.sidebar{display:flex;flex-direction:column;position:sticky;top:0;height:100vh;padding:28px 15px 19px;background:var(--paper);border-right:1px solid var(--line);gap:21px}.brand{display:flex;gap:10px;align-items:center;padding:0 8px;font-size:23px;font-weight:750;letter-spacing:-.06em}.mark{display:inline-grid;place-items:center;width:30px;height:30px;background:var(--ink);color:#fff;border-radius:9px;font:700 15px var(--mono)}.project{padding:12px 10px;border:1px solid var(--line);background:var(--bg);border-radius:10px;min-width:0}.project-name{font-weight:650;overflow-wrap:anywhere}.project .mono{font-size:11px;overflow-wrap:anywhere}.project .badge{margin-top:8px}.nav{display:grid;gap:4px}.nav button{display:flex;align-items:center;gap:9px;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:8px 10px;color:var(--muted);font-weight:550}.nav button:hover{background:var(--soft);color:var(--ink)}.nav button[aria-current=page]{background:var(--pinkwash);color:var(--ink);border-color:#ffcee6}.nav-icon{display:inline-grid;place-items:center;width:19px;font-family:var(--mono);font-size:14px}.tail{margin-top:auto;display:flex;align-items:center;justify-content:space-between;padding:0 3px;gap:6px}.local{font-size:11px;color:var(--muted);white-space:nowrap}.local:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#478570;margin-right:5px}main{width:100%;max-width:1420px;margin:0 auto;padding:35px clamp(14px,3vw,46px) 48px}.heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:21px}.heading p{color:var(--muted);margin-top:8px}.grid{display:grid;gap:14px}.kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.wide{grid-column:1/-1}.card{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.card header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px}.kpi{display:flex;flex-direction:column;gap:5px;min-height:112px}.kpi .label{color:var(--muted);font-size:12px;font-weight:600}.kpi .number{font-size:clamp(1.43rem,2.4vw,2.02rem);font-weight:650;line-height:1.25;overflow-wrap:anywhere}.kpi small{margin-top:auto}.stack{display:grid;gap:13px}.row{display:flex;align-items:center;justify-content:space-between;gap:11px;min-width:0}.line{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}.wrap{flex-wrap:wrap}.badge{display:inline-flex;align-items:center;white-space:nowrap;border-radius:30px;padding:2px 8px;font-size:11px;font-weight:650;background:var(--soft);color:var(--muted)}.good{background:#eaf5ef;color:var(--green)}.warn{background:#fff3df;color:var(--amber)}.bad{background:#fce9ee;color:var(--red)}.badge.pink{background:var(--pinkwash);color:#a51c5b}.btn{border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:6px 10px;font-weight:610;white-space:nowrap}.btn:hover{background:var(--soft)}.btn.primary{background:var(--pink);border-color:var(--pink);color:#211019}.btn.primary:hover{background:#f42e8e}.btn.danger{color:var(--red)}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.empty{padding:13px;border:1px dashed var(--line);border-radius:7px;color:var(--muted);background:var(--bg)}input,select,textarea{width:100%;border:1px solid #d9d6d0;border-radius:7px;padding:7px 9px;background:#fff;min-width:0}textarea{resize:vertical;min-height:82px}label{display:grid;gap:4px;font-size:12px;font-weight:650}.fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:9px}.form{display:grid;gap:10px}.text{overflow-wrap:anywhere}.receipt{border:1px solid var(--line);padding:10px;background:var(--bg);border-radius:8px;font-size:12px;max-height:300px;overflow:auto}.file-list{margin:0;padding-left:20px;overflow-wrap:anywhere}.results{display:grid;gap:10px}.result{border:1px solid var(--line);padding:11px;border-radius:8px}.result .actions{margin-top:10px}.record p,.result p{margin:5px 0 0}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:11px;color:var(--muted);font-weight:670}tr:last-child td{border-bottom:0}summary{cursor:pointer;font-weight:650}.note{font-size:12px;color:var(--muted)}#status{min-height:20px;margin-bottom:6px;color:var(--muted)}#status.error{color:var(--red)}dialog{width:min(calc(100% - 24px),600px);border:1px solid var(--line);border-radius:13px;padding:18px;color:var(--ink);box-shadow:0 12px 55px #0002}dialog::backdrop{background:#14141366}.clip{position:fixed;left:-9999px;top:0}.filters{position:relative}.archived{opacity:.78}#status:empty{display:none}.target-picker .pill{white-space:normal;border-radius:24px;font-size:12px}.target-picker [aria-pressed=true]{background:var(--pinkwash);border-color:var(--pink);color:var(--ink)}.toggle{display:flex;align-items:center;gap:8px;font-weight:550}.toggle input{width:16px;height:16px;accent-color:var(--pink);flex:none}.hash{display:block;margin-top:6px;font-size:11px;word-break:break-all}.table input{min-width:140px}.card>.note{margin-bottom:12px}@media(max-width:960px){.shell{grid-template-columns:188px minmax(0,1fr)}.sidebar{padding-left:10px;padding-right:10px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}@media(max-width:640px){.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:9px}.brand{font-size:19px;padding:0}.mark{width:25px;height:25px}.project{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 9px}.project .badge{margin:0}.nav{grid-template-columns:1fr 1fr}.nav button{padding:6px}.tail{padding:0}.kpi{min-height:90px}.card{padding:12px}.heading{align-items:flex-start}main{padding-top:18px}.kpis{gap:7px}.fields{grid-template-columns:1fr}.wide{grid-column:auto}}\n';
+var style_default = ':root{color-scheme:dark;--bg:#0d0e11;--paper:#13151a;--ink:#f3f4f6;--muted:#9ca3af;--line:#262a34;--soft:#1a1d24;--pink:#ff3b9a;--pinkwash:#ff3b9a14;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;font:14px/1.55 system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}:root[data-theme=light]{color-scheme:light;--bg:#faf9f6;--paper:#fff;--ink:#20201e;--muted:#686760;--line:#e4e2db;--soft:#f2f0eb;--pinkwash:#fff0f7;--green:#18764c;--amber:#91600c;--red:#bc2841}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}:focus-visible{outline:2px solid #ce136b;outline-offset:3px}a{color:inherit}h1,h2,h3,p{margin:0}h1{font-size:clamp(2rem,4vw,3rem);font-weight:660;letter-spacing:-.06em;line-height:1.05}h2{font-size:1.15rem;letter-spacing:-.025em}h3{font-size:1rem}small,.muted{color:var(--muted)}strong{font-weight:650}pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}pre,code,.mono,.number{font-family:var(--mono);font-variant-numeric:tabular-nums}.number{letter-spacing:-.075em}.shell{display:grid;grid-template-columns:226px minmax(0,1fr);min-height:100vh}.sidebar{display:flex;flex-direction:column;position:sticky;top:0;height:100vh;padding:28px 15px 19px;background:var(--paper);border-right:1px solid var(--line);gap:21px}.brand{display:flex;gap:10px;align-items:center;padding:0 8px;font-size:23px;font-weight:750;letter-spacing:-.06em}.mark{display:inline-grid;place-items:center;width:30px;height:30px;background:var(--ink);color:#fff;border-radius:9px;font:700 15px var(--mono)}.project{padding:12px 10px;border:1px solid var(--line);background:var(--bg);border-radius:10px;min-width:0}.project-name{font-weight:650;overflow-wrap:anywhere}.project .mono{font-size:11px;overflow-wrap:anywhere}.project .badge{margin-top:8px}.nav{display:grid;gap:4px}.nav button{display:flex;align-items:center;gap:9px;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:8px 10px;color:var(--muted);font-weight:550}.nav button:hover{background:var(--soft);color:var(--ink)}.nav button[aria-current=page]{background:var(--pinkwash);color:var(--ink);border-color:#ffcee6}.nav-icon{display:inline-grid;place-items:center;width:19px;font-family:var(--mono);font-size:14px}.tail{margin-top:auto;display:flex;align-items:center;justify-content:space-between;padding:0 3px;gap:6px}.local{font-size:11px;color:var(--muted);white-space:nowrap}.local:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#478570;margin-right:5px}main{width:100%;max-width:1420px;margin:0 auto;padding:35px clamp(14px,3vw,46px) 48px}.heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:21px}.heading p{color:var(--muted);margin-top:8px}.grid{display:grid;gap:14px}.kpis{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px}.two{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.wide{grid-column:1/-1}.card{background:var(--paper);border:1px solid var(--line);border-radius:13px;padding:17px;min-width:0}.card header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:13px}.kpi{display:flex;flex-direction:column;gap:5px;min-height:112px}.kpi .label{color:var(--muted);font-size:12px;font-weight:600}.kpi .number{font-size:clamp(1.43rem,2.4vw,2.02rem);font-weight:650;line-height:1.25;overflow-wrap:anywhere}.kpi small{margin-top:auto}.stack{display:grid;gap:13px}.row{display:flex;align-items:center;justify-content:space-between;gap:11px;min-width:0}.line{border-top:1px solid var(--line);padding-top:10px;margin-top:10px}.wrap{flex-wrap:wrap}.badge{display:inline-flex;align-items:center;white-space:nowrap;border-radius:30px;padding:2px 8px;font-size:11px;font-weight:650;background:var(--soft);color:var(--muted)}.good{background:#eaf5ef;color:var(--green)}.warn{background:#fff3df;color:var(--amber)}.bad{background:#fce9ee;color:var(--red)}.badge.pink{background:var(--pinkwash);color:#a51c5b}.btn{border:1px solid var(--line);background:var(--paper);border-radius:7px;padding:6px 10px;font-weight:610;white-space:nowrap}.btn:hover{background:var(--soft)}.btn.primary{background:var(--pink);border-color:var(--pink);color:#211019}.btn.primary:hover{background:#f42e8e}.btn.danger{color:var(--red)}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px}.empty{padding:13px;border:1px dashed var(--line);border-radius:7px;color:var(--muted);background:var(--bg)}input,select,textarea{width:100%;border:1px solid #d9d6d0;border-radius:7px;padding:7px 9px;background:#fff;min-width:0}textarea{resize:vertical;min-height:82px}label{display:grid;gap:4px;font-size:12px;font-weight:650}.fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:9px}.form{display:grid;gap:10px}.text{overflow-wrap:anywhere}.receipt{border:1px solid var(--line);padding:10px;background:var(--bg);border-radius:8px;font-size:12px;max-height:300px;overflow:auto}.file-list{margin:0;padding-left:20px;overflow-wrap:anywhere}.results{display:grid;gap:10px}.result{border:1px solid var(--line);padding:11px;border-radius:8px}.result .actions{margin-top:10px}.record p,.result p{margin:5px 0 0}.table{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:11px;color:var(--muted);font-weight:670}tr:last-child td{border-bottom:0}summary{cursor:pointer;font-weight:650}.note{font-size:12px;color:var(--muted)}#status{min-height:20px;margin-bottom:6px;color:var(--muted)}#status.error{color:var(--red)}dialog{width:min(calc(100% - 24px),600px);border:1px solid var(--line);border-radius:13px;padding:18px;color:var(--ink);box-shadow:0 12px 55px #0002}dialog::backdrop{background:#14141366}.clip{position:fixed;left:-9999px;top:0}.filters{position:relative}.archived{opacity:.78}#status:empty{display:none}.target-picker .pill{white-space:normal;border-radius:24px;font-size:12px}.target-picker [aria-pressed=true]{background:var(--pinkwash);border-color:var(--pink);color:var(--ink)}.toggle{display:flex;align-items:center;gap:8px;font-weight:550}.toggle input{width:16px;height:16px;accent-color:var(--pink);flex:none}.hash{display:block;margin-top:6px;font-size:11px;word-break:break-all}.table input{min-width:140px}.card>.note{margin-bottom:12px}@media(max-width:960px){.shell{grid-template-columns:188px minmax(0,1fr)}.sidebar{padding-left:10px;padding-right:10px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two{grid-template-columns:1fr}}@media(max-width:640px){.shell{display:block}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:9px}.brand{font-size:19px;padding:0}.mark{width:25px;height:25px}.project{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 9px}.project .badge{margin:0}.nav{grid-template-columns:1fr 1fr}.nav button{padding:6px}.tail{padding:0}.kpi{min-height:90px}.card{padding:12px}.heading{align-items:flex-start}main{padding-top:18px}.kpis{gap:7px}.fields{grid-template-columns:1fr}.wide{grid-column:auto}}.shell{grid-template-columns:272px minmax(0,1fr)}.sidebar{padding:24px 16px 16px;gap:20px;overflow:auto}.brand{letter-spacing:-.04em;font-size:24px;padding:0 4px}.brand .local{margin-left:auto;font-size:10px;font-weight:500;letter-spacing:0}.mark{background:var(--pink);color:#200c17;border-radius:10px;box-shadow:0 3px 18px #ff3b9a14}.local:before{background:var(--green);box-shadow:0 0 8px #22c55e33}.sidebar-tools{display:flex;gap:7px;padding:0 4px}.sidebar-tools .btn{flex:1;font-size:11px;color:var(--muted)}.project{border-radius:9px;padding:11px 12px}.project-name{font-size:12px;letter-spacing:.01em}.nav{gap:5px}.nav button{padding:9px 11px;font-size:12px}.nav button[aria-current=page]{background:var(--pinkwash);color:var(--pink);border-color:transparent}.nav-icon{opacity:.8}.sessions-sidebar{min-height:0}.rail-heading{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:9px;letter-spacing:.13em;font-weight:700;padding:0 8px 14px}.live-label{color:var(--green);letter-spacing:0;font-weight:500}.session-rail{display:grid;gap:18px}.rail-group{display:grid;gap:5px}.rail-group h3{font-size:10px;font-weight:550;color:var(--muted);padding:0 8px 6px}.session-item{display:grid;gap:9px;width:100%;background:transparent;border:1px solid transparent;border-radius:8px;padding:11px 9px;text-align:left;transition:background .15s,border-color .15s}.session-item:hover{background:var(--soft)}.session-item[aria-pressed=true]{background:var(--soft);border-color:var(--line)}.session-objective{font-size:12px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.session-meta{display:flex;gap:7px;align-items:center;justify-content:space-between}.session-meta .badge{font-size:9px;padding:1px 6px}.drift-dot{width:6px;height:6px;border-radius:50%;display:inline-block;flex:none;background:var(--green)}.drift-dot.attention{background:var(--amber)}.rail-empty{padding:8px;font-size:11px;color:var(--muted)}.tail{padding-top:20px;border-top:1px solid var(--line);gap:8px}.tail .note,.tail .btn{font-size:10px}main{padding:36px clamp(18px,3vw,48px) 48px;max-width:1530px}.heading{margin-bottom:26px;align-items:center}h1{font-size:30px;letter-spacing:-.045em;font-weight:650;line-height:1.2}.heading p{font-size:12px;margin-top:6px}h2{font-size:13px;letter-spacing:-.015em;font-weight:620}h3{font-size:12px}.grid{gap:16px}.card{border-radius:11px;padding:19px;box-shadow:0 2px 8px #00000008}.card header{margin-bottom:17px}.kpis{margin-bottom:22px;gap:12px}.kpi{min-height:115px;gap:9px}.kpi .label{font-size:10px;font-weight:550}.kpi .number{font-size:26px;letter-spacing:-.055em;font-weight:600}.kpi small{font-size:10px}.btn{background:var(--soft);font-size:11px;border-color:var(--line);padding:7px 11px;transition:background .15s,border-color .15s}.btn:hover{border-color:var(--muted)}.btn.primary{color:#220d18;box-shadow:0 2px 12px #ff3b9a0d}.badge{font-size:10px;font-weight:550;border:1px solid var(--line);padding:2px 7px}.good{color:var(--green);background:color-mix(in srgb,var(--green) 9%,transparent);border-color:color-mix(in srgb,var(--green) 22%,transparent)}.warn{color:var(--amber);background:color-mix(in srgb,var(--amber) 9%,transparent);border-color:color-mix(in srgb,var(--amber) 22%,transparent)}.bad{color:var(--red);background:color-mix(in srgb,var(--red) 9%,transparent);border-color:color-mix(in srgb,var(--red) 22%,transparent)}.badge.pink{color:var(--pink);border-color:color-mix(in srgb,var(--pink) 22%,transparent)}input,select,textarea{background:var(--soft);border-color:var(--line);font-size:12px}input::placeholder,textarea::placeholder{color:var(--muted);opacity:.7}label{font-size:11px}th,td{padding:10px 7px;font-size:11px}th{font-size:10px}.empty{font-size:12px}.note{font-size:11px}.receipt{background:var(--bg)}:focus-visible{outline-color:var(--pink)}dialog{background:var(--paper);padding:26px;border-radius:15px;box-shadow:0 24px 100px #0008}dialog::backdrop{background:#050609b8;backdrop-filter:blur(5px)}.hub{margin-bottom:22px}.session-canvas{padding:0;overflow:hidden}.session-canvas>header{padding:19px 22px 0;margin-bottom:0}.session-detail{padding:22px;display:grid;gap:20px}.session-title{font-size:22px;font-weight:550;letter-spacing:-.035em;line-height:1.4;max-width:800px}.session-overline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--muted)}.session-facts{display:grid;grid-template-columns:1fr 1fr;gap:22px}.fact-block{display:grid;align-content:start;gap:10px}.fact-block h3{color:var(--muted);font-size:10px;font-weight:550;text-transform:uppercase;letter-spacing:.08em}.fact-block li{font-size:12px;margin-bottom:5px}.fact-block .empty{padding:9px;font-size:11px}.session-gotchas{border-top:1px solid var(--line);padding-top:15px;display:grid;gap:8px}.quick-relay{border-top:1px solid var(--line);background:var(--bg);padding:18px 22px;display:grid;gap:12px}.quick-relay textarea{min-height:68px;background:var(--paper);border:0;padding:0;resize:vertical}.quick-controls{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.quick-controls select{width:auto;max-width:100%;font-size:11px}.quick-controls .primary{margin-left:auto}.quick-preview{min-height:20px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}.quick-preview .note{margin:0}.hub-footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:10px;color:var(--muted)}.setup-banner{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:15px 18px;border:1px solid color-mix(in srgb,var(--pink) 25%,var(--line));border-radius:10px;background:var(--pinkwash);margin-bottom:20px}.setup-banner strong{font-size:12px}.setup-banner p{font-size:11px;color:var(--muted);margin-top:3px}.activity-list{display:grid;gap:10px}.activity-list .row{font-size:11px}.setup-progress{display:flex;gap:6px;margin:5px 0 10px}.setup-progress span{flex:1;height:3px;border-radius:4px;background:var(--line)}.setup-progress .done{background:var(--pink)}.wizard-step{display:grid;gap:17px}.wizard-kicker{text-transform:uppercase;color:var(--pink);font-size:10px;letter-spacing:.1em;font-weight:600}.wizard-step h3{font-size:22px;letter-spacing:-.04em}.wizard-step>p{color:var(--muted);font-size:12px}.wizard-footer{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:16px;margin-top:7px}.wizard-harnesses{display:grid;grid-template-columns:1fr 1fr;gap:9px}.harness-choice{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:9px;padding:12px}.harness-choice label{font-size:12px}.preset-list{display:grid;gap:9px}.preset-choice{display:grid;gap:5px;text-align:left;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}.preset-choice[aria-pressed=true]{border-color:var(--pink);background:var(--pinkwash)}.preset-choice strong{font-size:12px}.preset-choice .note{font-size:11px;line-height:1.6}.wizard-message{color:var(--red);font-size:12px;min-height:0}.wizard-message:empty{display:none}.wizard-status{font-size:11px;color:var(--green)}.mode-note{border-radius:8px;background:var(--soft);padding:11px;font-size:11px;color:var(--muted)}@media(prefers-reduced-motion:reduce){*{transition:none!important}dialog::backdrop{backdrop-filter:none}}@media(max-width:960px){.shell{grid-template-columns:224px minmax(0,1fr)}.sidebar{padding:22px 12px 16px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.two,.session-facts{grid-template-columns:1fr}.quick-controls .primary{margin-left:0}.session-title{font-size:20px}main{padding:28px 20px}.brand .local{font-size:9px}}@media(max-width:640px){.shell{display:block}.sidebar{position:static;height:auto;padding:15px;gap:13px}.brand{font-size:21px}.sidebar-tools{position:absolute;right:15px;top:13px}.sidebar-tools .btn{padding:5px 9px}.brand .local{margin-left:6px}.project{display:flex;gap:8px;padding:8px 10px}.project .badge{margin:0}.nav{grid-template-columns:1fr 1fr}.nav button{font-size:11px;padding:7px}.sessions-sidebar{border-top:1px solid var(--line);padding-top:13px;max-height:240px;overflow:auto}.rail-heading{padding-bottom:10px}.session-rail{grid-template-columns:1fr 1fr;gap:8px}.tail{display:none}.session-detail{padding:17px}.session-canvas>header{padding:17px 17px 0}.quick-relay{padding:17px}.quick-controls{gap:7px}.quick-controls select{width:100%}.quick-controls .primary{margin-left:auto}.kpi{min-height:100px;padding:13px}.kpi .number{font-size:22px}.kpis{gap:8px}.heading{margin-bottom:19px}h1{font-size:26px}main{padding:24px 14px}.setup-banner{align-items:flex-start;padding:13px;flex-wrap:wrap}.wizard-harnesses{grid-template-columns:1fr}dialog{padding:19px}.card{padding:16px}.session-canvas{padding:0}}\n';
 
 // src/ui/page.ts
 async function uiAssets() {
@@ -9411,15 +9499,17 @@ async function uiAssets() {
 }
 function page(token) {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="snout-token" content="${token}"><title>Snout \xB7 Workspace</title><link rel="stylesheet" href="/ui.css"><script src="/ui.js" defer></script></head>
-<body><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark" aria-hidden="true">s</span>Snout</div>
+<body><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark" aria-hidden="true">s</span><strong>Snout</strong><span class="local">Local</span></div>
+<div class="sidebar-tools"><button type="button" id="theme" class="btn" aria-label="Switch to light theme">Light</button><button type="button" id="setup" class="btn">Setup</button></div>
 <div id="project" class="project" aria-label="Workspace"><span class="muted">Loading project\u2026</span></div>
 <nav class="nav" aria-label="Workspace views"><button type="button" data-tab="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">\u25EB</span>Overview</button>
 <button type="button" data-tab="handoffs"><span class="nav-icon" aria-hidden="true">\u21C4</span>Handoffs &amp; Route</button>
 <button type="button" data-tab="memory"><span class="nav-icon" aria-hidden="true">\u25A4</span>Memory &amp; Skills</button>
 <button type="button" data-tab="audit"><span class="nav-icon" aria-hidden="true">\u25C8</span>Context audit</button></nav>
-<div class="tail"><span class="local">Local session</span><button type="button" id="refresh" class="btn">Refresh</button></div></aside>
+<section class="sessions-sidebar" aria-label="Shared sessions"><div class="rail-heading"><span>SHARED SESSIONS</span><span class="live-label">Live</span></div><div id="session-rail" class="session-rail" aria-live="polite"><p class="note">Loading shared sessions\u2026</p></div></section>
+<div class="tail"><span class="note">Your AIs. One workspace.</span><button type="button" id="refresh" class="btn">Refresh</button></div></aside>
 <main id="main"><header id="heading" class="heading"><h1>Overview</h1></header><div id="status" role="status" aria-live="polite"></div><div id="content"></div></main></div>
 <dialog id="dialog" aria-labelledby="dialog-title"></dialog></body></html>`;
 }
@@ -9448,6 +9538,12 @@ var PRESETS = {
   antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
   gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" }
 };
+var PROJECT_HARNESSES = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"];
+var SETUP_PRESETS = [
+  { id: "smart-auto", name: "Smart Auto (Recommended)", description: "Fast for lookups and quick edits, balanced for coding and handoffs, deep for architecture and debugging." },
+  { id: "max-savings", name: "Max Savings", description: "Fast models by default, with context gating to keep bulky reads out." },
+  { id: "always-frontier", name: "Always Frontier", description: "Balanced and deep models, with context gating and drift-checked handoffs." }
+];
 var HttpError = class extends Error {
   constructor(status, message) {
     super(message);
@@ -9470,9 +9566,9 @@ function safeFile(root, path, cfg, opts = {}) {
     const permitted = (rel2) => !ENV_PATH.test(rel2) && !looksCrafted(rel2) && !/(?:^|[/\\])\.git(?:[/\\]|$)/i.test(rel2);
     const rel = relative13(root, local);
     if (!permitted(rel)) return null;
-    if (!existsSync22(local)) return opts.missing ? local : null;
-    const actualRoot = realpathSync11(root);
-    if (!permitted(relative13(actualRoot, realpathSync11(local)))) return null;
+    if (!existsSync23(local)) return opts.missing ? local : null;
+    const actualRoot = realpathSync12(root);
+    if (!permitted(relative13(actualRoot, realpathSync12(local)))) return null;
     if (opts.directory) return statSync23(local).isDirectory() ? local : null;
     const text2 = projectTextFile(actualRoot, rel, opts.max ?? MAX_TEXT_FILE, cfg, true);
     return text2 && !lstatSync3(local).isSymbolicLink() ? text2.abs : null;
@@ -9566,6 +9662,88 @@ function projectApi(root, opts) {
     lesson: o.lesson ? { basis: o.lesson.basis, applies: o.lesson.applies, check: o.lesson.check, review: o.lesson.review?.verdict } : void 0
   });
   const matches = {
+    "GET /api/sessions": (_, _url, _cfg, safe) => {
+      mustFile(root, join33(paths.snoutDir, "profile.json"), safe, true);
+      const sessions = recent(safe, 20).map((h) => {
+        const { packet: p, drift } = h;
+        return {
+          id: p.id,
+          objective: p.objective,
+          sourceHarness: p.sourceHarness,
+          branch: p.branch ?? null,
+          createdAt: p.createdAt,
+          updatedAt: p.createdAt,
+          status: drift.driftedFiles.length || drift.branchChanged || drift.commitChanged ? "attention" : p.openTasks.length ? "active" : "settled",
+          drift,
+          changedFiles: p.changedFiles,
+          openTasks: p.openTasks,
+          hardConstraints: p.hardConstraints,
+          triedAndFailed: p.triedAndFailed,
+          testStatus: p.testStatus ?? null,
+          tokensEst: targetHandoff("codex", h, root, safe, paths.snoutDir).tokensEst
+        };
+      });
+      const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
+      const activity = /* @__PURE__ */ new Map();
+      for (const row of ledger ? readDecisions(ledger, 2e3) : []) {
+        if (typeof row.session !== "string" || !row.session || typeof row.ts !== "string" || !Number.isFinite(Date.parse(row.ts))) continue;
+        const entry2 = activity.get(row.session) ?? { sessionId: safeText(row.session, 100), client: "claude", model: null, reads: 0, withheldTokens: 0, lastSeen: "" };
+        entry2.reads++;
+        if (!row.observedOnly && Number.isFinite(row.tokensAvoidedEst)) entry2.withheldTokens += Math.max(0, row.tokensAvoidedEst);
+        if (!entry2.lastSeen || Date.parse(row.ts) >= Date.parse(entry2.lastSeen)) {
+          entry2.lastSeen = row.ts;
+          entry2.client = typeof row.client === "string" ? safeText(row.client, 32) : "claude";
+          entry2.model = typeof row.model === "string" ? safeText(row.model, 80) : null;
+        }
+        activity.set(row.session, entry2);
+      }
+      return {
+        sessions,
+        recentActivity: [...activity.values()].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, 10),
+        routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+        activeCount: sessions.filter((s) => s.status !== "settled").length,
+        settledCount: sessions.filter((s) => s.status === "settled").length
+      };
+    },
+    "GET /api/onboarding": (_, _url, cfg, safe) => onboarding(cfg, safe),
+    "POST /api/onboarding/connect": (body, _url, cfg, safe) => {
+      confirmed(body);
+      if (body.agents !== void 0 && (!Array.isArray(body.agents) || body.agents.length > 6 || !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
+      if (body.preset !== void 0 && !SETUP_PRESETS.some((p) => p.id === body.preset)) throw new HttpError(400, "Choose Smart Auto, Max Savings or Always Frontier.");
+      if (body.mode !== void 0 && body.mode !== "observe" && body.mode !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
+      if (body.refreshProfile !== void 0 && typeof body.refreshProfile !== "boolean") throw new HttpError(400, "refreshProfile must be a boolean.");
+      const { file: file3, previous } = configRecord(safe);
+      const info = onboarding(cfg, safe);
+      const agents = [...new Set(body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent))];
+      const preset = body.preset ?? "smart-auto";
+      const mode = body.mode ?? (preset === "smart-auto" ? cfg.mode : "enforce");
+      const routeProfiles = modelProfiles(cfg.routeProfiles ?? {}, false);
+      for (const agent of SEND_TARGETS.filter((a) => agents.includes(a) || info.harnesses.some((h) => h.agent === a && h.detected))) {
+        const models = PRESETS[agent];
+        routeProfiles[agent] = preset === "max-savings" ? { fast: models.fast, balanced: models.fast, deep: models.fast } : preset === "always-frontier" ? { ...models, fast: models.balanced } : { ...models };
+      }
+      mustFile(root, join33(paths.snoutDir, "profile.json"), safe, true);
+      if (!opts.connectHarness) for (const agent of agents) workspaceConnect(agent, safe, mode, true);
+      const connected = agents.map((agent) => ({ agent, ...opts.connectHarness ? opts.connectHarness(agent, root) : workspaceConnect(agent, safe, mode) }));
+      saveConfig(file3, { ...previous, routeProfiles, mode }, safe);
+      const next = { ...safe, mode, routeProfiles };
+      if (body.refreshProfile !== false) {
+        const previousProfile = loadRepoProfile(root, paths.snoutDir, next);
+        updateRepoProfileFromFacts(root, paths.snoutDir, { changed: previousProfile?.entrypoints.map((f) => f.path) ?? [] }, next);
+      }
+      return { connected, mode: load2().mode, routeProfiles, profileSummary: profileSummary(repoProfile(next)), onboarding: onboarding(load2(), next) };
+    },
+    "POST /api/beta/invite": (body, _url, _cfg, safe) => {
+      if (typeof body.code !== "string" || body.code.trim() !== body.code || !/^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(body.code)) throw new HttpError(400, "Enter a private beta code like ABCD-1234, or continue 100% local.");
+      const { file: file3, previous } = configRecord(safe);
+      const normalized = body.code.toUpperCase();
+      saveConfig(file3, { ...previous, betaCohort: {
+        status: "invite-recorded",
+        codeHash: createHash11("sha256").update(normalized).digest("hex").slice(0, 16),
+        recordedAt: (/* @__PURE__ */ new Date()).toISOString()
+      } }, safe);
+      return { accepted: true, status: "invite-recorded", message: "Private beta code recorded locally. Local workspace is ready now; team sync unlocks in the beta rollout." };
+    },
     "GET /api/overview": (_, _url, cfg, safe) => {
       const audit = auditResult(safe);
       const { profile, driftedEntrypoints } = repoProfile(safe);
@@ -9606,9 +9784,9 @@ function projectApi(root, opts) {
       if (next !== "observe" && next !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
       for (const file3 of [paths.config, join33(root, ".claude", "settings.json"), join33(root, ".claude", "settings.local.json")]) {
         const path = mustFile(root, file3, safe, true);
-        if (!existsSync22(path)) continue;
+        if (!existsSync23(path)) continue;
         try {
-          const parsed = JSON.parse(readFileSync22(path, "utf8"));
+          const parsed = JSON.parse(readFileSync23(path, "utf8"));
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
         } catch {
           throw new HttpError(400, "Review the existing JSON settings before changing mode.");
@@ -9687,15 +9865,15 @@ function projectApi(root, opts) {
       const routeProfiles = modelProfiles(body.routeProfiles);
       const file3 = mustFile(root, paths.config, safe, true);
       let previous = {};
-      if (existsSync22(file3)) {
+      if (existsSync23(file3)) {
         try {
-          previous = JSON.parse(readFileSync22(file3, "utf8"));
+          previous = JSON.parse(readFileSync23(file3, "utf8"));
           if (!previous || typeof previous !== "object" || Array.isArray(previous)) throw new Error();
         } catch {
           throw new HttpError(400, "Review the existing JSON settings before saving model tiers.");
         }
       }
-      mkdirSync17(dirname14(file3), { recursive: true });
+      mkdirSync18(dirname14(file3), { recursive: true });
       mustFile(root, file3, safe, true);
       writeAtomic(file3, JSON.stringify({ ...previous, routeProfiles }, null, 2) + "\n", { strict: true });
       return { routeProfiles };
@@ -9734,8 +9912,8 @@ function projectApi(root, opts) {
       const s = memory(safe);
       const id = text(body, "id", 14);
       const action = text(body, "action", 24);
-      const entry = ID.test(id) ? listObservations(s).find((o) => o.id === id && canSee(o)) : void 0;
-      if (!entry) throw new HttpError(404, "No such project memory entry.");
+      const entry2 = ID.test(id) ? listObservations(s).find((o) => o.id === id && canSee(o)) : void 0;
+      if (!entry2) throw new HttpError(404, "No such project memory entry.");
       const clean6 = (key2, max, required = true) => {
         const value = text(body, key2, max, required);
         return value === void 0 ? void 0 : safeText(display(value), max);
@@ -9743,13 +9921,13 @@ function projectApi(root, opts) {
       if (action === "approve") return expose(approveLesson(s, id));
       if (action === "reject") return expose(rejectLesson(s, id, clean6("note", 200, false)));
       if (action === "edit") {
-        if (entry.status === "proposed") return expose(editLesson(s, id, { text: clean6("text", 240, false), applies: clean6("applies", 200, false) }));
-        if (entry.lesson) return expose(replaceLesson(s, user, id, clean6("text", 240), clean6("applies", 200, false)));
+        if (entry2.status === "proposed") return expose(editLesson(s, id, { text: clean6("text", 240, false), applies: clean6("applies", 200, false) }));
+        if (entry2.lesson) return expose(replaceLesson(s, user, id, clean6("text", 240), clean6("applies", 200, false)));
         return expose(supersedeObservation(s, user, id, clean6("text", MAX_TEXT)));
       }
       if (action === "supersede") {
-        if (entry.status !== "active") throw new HttpError(400, "Choose an active memory entry.");
-        return expose(entry.lesson ? replaceLesson(s, user, id, clean6("text", 240)) : supersedeObservation(s, user, id, clean6("text", MAX_TEXT)));
+        if (entry2.status !== "active") throw new HttpError(400, "Choose an active memory entry.");
+        return expose(entry2.lesson ? replaceLesson(s, user, id, clean6("text", 240)) : supersedeObservation(s, user, id, clean6("text", MAX_TEXT)));
       }
       if (action === "delete" || action === "archive") {
         confirmed(body);
@@ -9794,6 +9972,106 @@ function projectApi(root, opts) {
     if (!safe) throw new HttpError(400, "File must be a safe text file inside its project or record directory.");
     return safe;
   }
+  function jsonRecord(file3) {
+    if (!existsSync23(file3)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync23(file3, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+    }
+    throw new HttpError(400, "Review the existing JSON settings before applying setup.");
+  }
+  function configRecord(cfg) {
+    const file3 = mustFile(root, paths.config, cfg, true);
+    return { file: file3, previous: jsonRecord(file3) };
+  }
+  function saveConfig(file3, value, cfg) {
+    mustFile(root, file3, cfg, true);
+    mkdirSync18(dirname14(file3), { recursive: true });
+    mustFile(root, file3, cfg, true);
+    writeAtomic(file3, JSON.stringify(value, null, 2) + "\n", { strict: true });
+  }
+  function onboarding(cfg, safe) {
+    const config = mustFile(root, paths.config, safe, true);
+    const profile = mustFile(root, join33(paths.snoutDir, "profile.json"), safe, true);
+    let saved = {};
+    try {
+      saved = jsonRecord(config);
+    } catch {
+    }
+    const cohort = saved.betaCohort;
+    const detected = detectHarnesses(root);
+    return {
+      needsSetup: !existsSync23(config) && !existsSync23(profile),
+      projectName: basename9(root),
+      mode: cfg.mode,
+      harnesses: PROJECT_HARNESSES.map((agent) => {
+        const found = detected.find((h) => h.agent === agent);
+        let files = [];
+        try {
+          files = agent === "claude" ? [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"] : agent === "vscode" ? [".vscode/mcp.json"] : [rel(agentHooksFile(agent, root)), ...agent === "antigravity" ? [] : [rel(mcpConfigFile(agent, root))]];
+        } catch {
+        }
+        const configured = files.some((path) => {
+          const file3 = safeFile(root, join33(root, path), safe);
+          if (!file3) return false;
+          const value = readFileSync23(file3, "utf8");
+          if (file3.endsWith(".toml")) return /^\s*\[mcp_servers\.(?:snout|"snout"|'snout')\]\s*$/m.test(value);
+          try {
+            const data = JSON.parse(value);
+            if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+            if (data.mcpServers?.snout || data.servers?.snout || agent === "antigravity" && data.snout && typeof data.snout === "object") return true;
+            const referencesSnout = (entry2) => {
+              if (!entry2 || typeof entry2 !== "object") return false;
+              if (Array.isArray(entry2)) return entry2.some(referencesSnout);
+              const hook = entry2;
+              return typeof hook.command === "string" && /\bsnout\b/i.test(hook.command) || typeof hook.url === "string" && hook.url.includes("/snout/v1/") || referencesSnout(hook.hooks);
+            };
+            return Object.values(data.hooks ?? {}).some(referencesSnout);
+          } catch {
+            return false;
+          }
+        });
+        return { agent, detected: !!found, onPath: !!found?.executables.length, workspace: found?.workspace ?? [], configured };
+      }),
+      presets: SETUP_PRESETS,
+      beta: cohort?.status === "invite-recorded" ? {
+        status: "invite-recorded",
+        ...typeof cohort.recordedAt === "string" && Number.isFinite(Date.parse(cohort.recordedAt)) ? { recordedAt: cohort.recordedAt } : {}
+      } : { status: "local" }
+    };
+  }
+  function workspaceConnect(agent, cfg, mode, dryRun = false) {
+    const bin = opts.bin ?? fileURLToPath(new URL("./snout.mjs", import.meta.url));
+    const hooked = agent !== "claude" && agent !== "vscode";
+    const files = [
+      ...hooked ? [agentHooksFile(agent, root)] : [],
+      ...agent !== "antigravity" ? [mcpConfigFile(agent, root)] : [],
+      ...agent === "claude" ? [join33(root, ".claude/settings.json"), join33(root, ".claude/settings.local.json")] : []
+    ];
+    for (const path of files) {
+      const file3 = mustFile(root, path, cfg, true);
+      if (!file3.endsWith(".json")) continue;
+      const data = jsonRecord(file3);
+      if (data.hooks !== void 0 && (!data.hooks || typeof data.hooks !== "object" || Array.isArray(data.hooks) || Object.values(data.hooks).some((list) => !Array.isArray(list)))) throw new HttpError(400, "Review the existing workspace hooks before applying setup.");
+    }
+    if (hooked) initAgent(agent, root, `node "${bin}"`, dryRun);
+    if (agent !== "antigravity") addMcp(agent, root, bin, { dryRun, activation: true });
+    if (!dryRun && agent === "claude") {
+      if (mode === "observe") removeGate(root);
+      else installGate(root, bin, false);
+    }
+    return { connected: true, summary: "Workspace connected. Open your AI here, trust the folder and approve Snout's tools and hooks." };
+  }
+  function profileSummary(data) {
+    return {
+      packageManager: data.profile.packageManager ?? null,
+      toolchain: data.profile.toolchain,
+      verifiedCommandsCount: data.profile.verifiedCommands.length,
+      gotchasCount: data.profile.gotchas.length,
+      driftedCount: data.driftedEntrypoints.length
+    };
+  }
   function load2() {
     const config = safeFile(root, paths.config, DEFAULTS) ?? "";
     return loadConfig({ ...paths, config }, { readOnly: true, userFile: safeFile(dirname14(userFile), userFile, DEFAULTS) ?? "" });
@@ -9808,10 +10086,10 @@ function projectApi(root, opts) {
     const rendered = renderRepoProfile(profile, root, cfg);
     const driftedEntrypoints = profile.entrypoints.flatMap((f) => {
       const local = safeFile(root, join33(root, f.path), cfg);
-      const hash4 = local ? createHash11("sha256").update(readFileSync22(local)).digest("hex") : null;
+      const hash4 = local ? createHash11("sha256").update(readFileSync23(local)).digest("hex") : null;
       return hash4 === f.sha256 ? [] : [{ path: f.path, reason: hash4 ? "modified" : "missing/unavailable" }];
     });
-    return { exists: existsSync22(file3), profile, rendered, tokensEst: estimateTokens(Buffer.byteLength(rendered), "profile.md"), driftedEntrypoints };
+    return { exists: existsSync23(file3), profile, rendered, tokensEst: estimateTokens(Buffer.byteLength(rendered), "profile.md"), driftedEntrypoints };
   }
   function memory(cfg) {
     return { ...stores, fileGuard(file3, write3) {
@@ -9848,7 +10126,7 @@ function projectApi(root, opts) {
   };
 }
 async function startUiServer(projectDir, opts = {}) {
-  const root = realpathSync11(projectDir);
+  const root = realpathSync12(projectDir);
   if (!statSync23(root).isDirectory()) throw new Error("Choose a project directory.");
   const token = randomBytes3(24).toString("hex");
   const tokenBytes = Buffer.from(token);
@@ -9906,7 +10184,7 @@ async function startUiServer(projectDir, opts = {}) {
 }
 
 // src/audit/ci.ts
-import { existsSync as existsSync23, readdirSync as readdirSync8, readFileSync as readFileSync23 } from "node:fs";
+import { existsSync as existsSync24, readdirSync as readdirSync8, readFileSync as readFileSync24 } from "node:fs";
 import { join as join34, resolve as resolve21 } from "node:path";
 
 // src/audit/yaml.ts
@@ -10164,11 +10442,11 @@ function auditCi(projectDir, opts = {}) {
   const wfDir = join34(dir, ".github", "workflows");
   const steps = [];
   const unreadable = [];
-  const files = existsSync23(wfDir) ? readdirSync8(wfDir).filter((f) => /\.ya?ml$/i.test(f)).sort() : [];
+  const files = existsSync24(wfDir) ? readdirSync8(wfDir).filter((f) => /\.ya?ml$/i.test(f)).sort() : [];
   for (const file3 of files) {
     let doc;
     try {
-      doc = asMap(parseYaml(readFileSync23(join34(wfDir, file3), "utf8")));
+      doc = asMap(parseYaml(readFileSync24(join34(wfDir, file3), "utf8")));
     } catch (e) {
       unreadable.push({ file: file3, error: String(e.message ?? e) });
       continue;
@@ -10274,7 +10552,7 @@ Could not read: ${a.unreadable.map((u) => u.file).join(", ")}` : ""}`;
 
 // src/map/map.ts
 import { spawnSync as spawnSync7 } from "node:child_process";
-import { readdirSync as readdirSync9, readFileSync as readFileSync24, statSync as statSync24 } from "node:fs";
+import { readdirSync as readdirSync9, readFileSync as readFileSync25, statSync as statSync24 } from "node:fs";
 import { basename as basename10, extname as extname3, join as join35, relative as relative14, sep as sep11 } from "node:path";
 var TEXT_EXT = /\.(m?js|cjs|jsx|ts|tsx|mts|cts|py|pyi|go|rs|java|kt|kts|cs|rb|php|swift|scala|c|cc|cpp|h|hpp|m|mm|ex|exs|erl|clj|lua|sh|bash|zsh|sql|graphql|proto|vue|svelte|astro|md|mdx|rst|txt|toml|ya?ml|json|ini|cfg|conf|env\.example|html|css|scss)$/i;
 var SKIP_DIR = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "build", "out", "target", "vendor", "third_party", "coverage", ".next", ".venv", "venv", "__pycache__", ".snout", ".claude", ".tox", ".mypy_cache", ".pytest_cache"]);
@@ -10362,7 +10640,7 @@ function buildMap(projectDir, prev, skip) {
     }
     let text2;
     try {
-      text2 = readFileSync24(join35(projectDir, rel), "utf8");
+      text2 = readFileSync25(join35(projectDir, rel), "utf8");
     } catch {
       continue;
     }
@@ -10551,7 +10829,7 @@ function renderCandidates(cs) {
 }
 
 // src/replay/replay.ts
-import { existsSync as existsSync24, mkdirSync as mkdirSync18, mkdtempSync, readFileSync as readFileSync25, rmSync as rmSync7, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync25, mkdirSync as mkdirSync19, mkdtempSync, readFileSync as readFileSync26, rmSync as rmSync7, writeFileSync as writeFileSync7 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname as dirname15, isAbsolute as isAbsolute16, join as join36, relative as relative15, sep as sep12 } from "node:path";
 var tokens = (text2) => estimateTokens(Buffer.byteLength(text2), "output.txt");
@@ -10559,7 +10837,7 @@ var textOf = (content) => typeof content === "string" ? content : Array.isArray(
 var withoutCd = (c) => c.replace(/^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)\s*/, "");
 function readLines(file3) {
   const out = [];
-  for (const raw of readFileSync25(file3, "utf8").split("\n")) {
+  for (const raw of readFileSync26(file3, "utf8").split("\n")) {
     if (!raw) continue;
     try {
       out.push({ o: JSON.parse(raw), raw });
@@ -10591,7 +10869,7 @@ function shadowProject(lines, projectDir) {
     const total = Math.max(f.total, f.start - 1 + known.length);
     const out = Array.from({ length: total }, (_, i) => i >= f.start - 1 && i < f.start - 1 + known.length ? known[i - f.start + 1] : filler);
     const dest = join36(root, r);
-    mkdirSync18(dirname15(dest), { recursive: true });
+    mkdirSync19(dirname15(dest), { recursive: true });
     writeFileSync7(dest, out.join("\n"));
   }
   return { root, files: best.size };
@@ -10599,7 +10877,7 @@ function shadowProject(lines, projectDir) {
 function replaySession(file3, run) {
   const lines = readLines(file3).filter(({ o }) => !o.isSidechain);
   const projectDir = projectOf(lines);
-  const shadow = existsSync24(projectDir) ? null : shadowProject(lines, projectDir);
+  const shadow = existsSync25(projectDir) ? null : shadowProject(lines, projectDir);
   const onDisk = (v) => {
     if (!shadow) return v;
     if (typeof v === "string") return v.split(projectDir).join(shadow.root);
@@ -10939,7 +11217,7 @@ function parseLessons(reply) {
 }
 
 // src/gate/compact.ts
-import { existsSync as existsSync25, mkdirSync as mkdirSync19, readFileSync as readFileSync26 } from "node:fs";
+import { existsSync as existsSync26, mkdirSync as mkdirSync20, readFileSync as readFileSync27 } from "node:fs";
 import { join as join38 } from "node:path";
 var DEFAULT_COMPACT_AT = 3e5;
 var CLAUDE_COMPACT_RESERVE = 33e3;
@@ -10962,16 +11240,16 @@ var claudeFile = (projectDir) => join38(projectDir, ".claude", "settings.local.j
 var codexFile = (projectDir) => join38(projectDir, ".codex", "config.toml");
 var usesCodex = (projectDir) => {
   try {
-    return /snout/i.test(readFileSync26(join38(projectDir, ".codex", "hooks.json"), "utf8"));
+    return /snout/i.test(readFileSync27(join38(projectDir, ".codex", "hooks.json"), "utf8"));
   } catch {
     return false;
   }
 };
 function readJson(file3) {
   try {
-    return JSON.parse(readFileSync26(file3, "utf8"));
+    return JSON.parse(readFileSync27(file3, "utf8"));
   } catch {
-    return existsSync25(file3) ? null : {};
+    return existsSync26(file3) ? null : {};
   }
 }
 function codexLine(lines) {
@@ -10987,7 +11265,7 @@ function compactPoint(projectDir, mine, env = process.env) {
   const w = settings?.autoCompactWindow;
   if (settings && w !== void 0) out.claude = { value: w, ...typeof w === "number" ? { point: claudePointOf(w) } : {}, mine: mine !== void 0 && w === claudeWindow(mine), file: claudeFile(projectDir) };
   try {
-    const lines = readFileSync26(codexFile(projectDir), "utf8").split(/\r?\n/);
+    const lines = readFileSync27(codexFile(projectDir), "utf8").split(/\r?\n/);
     const i = codexLine(lines);
     if (i >= 0) out.codex = { value: Number(lines[i].split("=")[1].replace(/#.*/, "").trim()), mine: lines[i].includes(CODEX_MARK), file: codexFile(projectDir) };
   } catch {
@@ -11005,14 +11283,14 @@ function setCompactPoint(projectDir, tokens2, mine) {
   else if (settings.autoCompactWindow !== void 0 && (mine === void 0 || settings.autoCompactWindow !== claudeWindow(mine)) && settings.autoCompactWindow !== window) change.claude = "kept";
   else {
     settings.autoCompactWindow = window;
-    mkdirSync19(join38(projectDir, ".claude"), { recursive: true });
+    mkdirSync20(join38(projectDir, ".claude"), { recursive: true });
     writeAtomic(file3, JSON.stringify(settings, null, 2) + "\n");
   }
   if (usesCodex(projectDir)) {
     const cfile = codexFile(projectDir);
     let text2 = "";
     try {
-      text2 = readFileSync26(cfile, "utf8");
+      text2 = readFileSync27(cfile, "utf8");
     } catch {
     }
     const lines = text2 ? text2.split(/\r?\n/) : [];
@@ -11039,7 +11317,7 @@ function clearCompactPoint(projectDir, mine) {
   }
   try {
     const cfile = codexFile(projectDir);
-    const lines = readFileSync26(cfile, "utf8").split(/\r?\n/);
+    const lines = readFileSync27(cfile, "utf8").split(/\r?\n/);
     const i = codexLine(lines);
     if (i >= 0 && lines[i].includes(CODEX_MARK)) {
       lines.splice(i, 1);
@@ -11056,7 +11334,7 @@ import { dirname as dirname16 } from "node:path";
 
 // src/memory/history-search.ts
 import { createHash as createHash12 } from "node:crypto";
-import { readFileSync as readFileSync27, statSync as statSync25 } from "node:fs";
+import { readFileSync as readFileSync28, statSync as statSync25 } from "node:fs";
 import { join as join39 } from "node:path";
 var RRF_K2 = 60;
 var MEANING_ALONE2 = 0.74;
@@ -11157,7 +11435,7 @@ function vectorCache(file3) {
   if (loaded?.file === file3 && loaded.mtime === mtime) return loaded;
   let cache2 = { model: MODEL, v: {} };
   try {
-    const c = JSON.parse(readFileSync27(file3, "utf8"));
+    const c = JSON.parse(readFileSync28(file3, "utf8"));
     if (c.model === MODEL && c.v && typeof c.v === "object") cache2 = c;
   } catch {
   }
@@ -11544,7 +11822,7 @@ function memorySave(ctx, args) {
 
 // src/map/symbols.ts
 import { createHash as createHash13 } from "node:crypto";
-import { existsSync as existsSync26, mkdirSync as mkdirSync20, readFileSync as readFileSync28, realpathSync as realpathSync12, rmSync as rmSync8, statSync as statSync26 } from "node:fs";
+import { existsSync as existsSync27, mkdirSync as mkdirSync21, readFileSync as readFileSync29, realpathSync as realpathSync13, rmSync as rmSync8, statSync as statSync26 } from "node:fs";
 import { createRequire as createRequire3 } from "node:module";
 import { dirname as dirname17, join as join40, resolve as resolve22 } from "node:path";
 
@@ -11713,7 +11991,7 @@ function openSymDb(file3) {
   const hit = openDbs.get(file3);
   if (hit) return hit;
   try {
-    mkdirSync20(dirname17(file3), { recursive: true });
+    mkdirSync21(dirname17(file3), { recursive: true });
     const db = new mod.DatabaseSync(file3);
     db.exec("PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     db.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
@@ -11766,7 +12044,7 @@ function syncSymbols(db, projectDir, root, cfg) {
     const path = resolve22(root, rel);
     if (!inside(root, path)) continue;
     try {
-      const real = realpathSync12(path);
+      const real = realpathSync13(path);
       if (!inside(root, real)) continue;
       st = statSync26(real);
     } catch {
@@ -11798,7 +12076,7 @@ function syncSymbols(db, projectDir, root, cfg) {
       putFile.run(rel, mtime, size);
       let text2 = "";
       try {
-        text2 = readFileSync28(abs, "utf8");
+        text2 = readFileSync29(abs, "utf8");
       } catch {
         continue;
       }
@@ -11827,7 +12105,7 @@ function searchSymbols(projectDir, query, opts = {}) {
   const cfg = opts.cfg ?? DEFAULTS;
   let root;
   try {
-    root = realpathSync12(projectDir);
+    root = realpathSync13(projectDir);
   } catch {
     return [];
   }
@@ -11854,8 +12132,8 @@ function searchSymbols(projectDir, query, opts = {}) {
       const qLc = trimmed.toLowerCase();
       const exactRows = db.prepare("SELECT path, symbol, kind, start_line, end_line, signature FROM symbols WHERE symbol_lc = ? LIMIT 20").all(qLc);
       for (const r of exactRows) {
-        const entry = { path: r.path, symbol: r.symbol, kind: r.kind, startLine: r.start_line, endLine: r.end_line, signature: r.signature };
-        add(entry, r.symbol === trimmed ? 100 : 90, r.symbol === trimmed ? "exact" : "exact-ci");
+        const entry2 = { path: r.path, symbol: r.symbol, kind: r.kind, startLine: r.start_line, endLine: r.end_line, signature: r.signature };
+        add(entry2, r.symbol === trimmed ? 100 : 90, r.symbol === trimmed ? "exact" : "exact-ci");
       }
       if (/^[A-Za-z_$][\w$?!]{2,}$/.test(trimmed)) {
         const prefRows = db.prepare("SELECT path, symbol, kind, start_line, end_line, signature FROM symbols WHERE symbol_lc LIKE ? LIMIT 20").all(`${qLc}%`);
@@ -11887,7 +12165,7 @@ function searchSymbols(projectDir, query, opts = {}) {
         const file3 = projectTextFile(root, rel, MAX_FILE_BYTES2, cfg);
         if (!file3) continue;
         checked.set(rel, true);
-        for (const s of extractFileSymbols(rel, readFileSync28(file3.abs, "utf8"))) {
+        for (const s of extractFileSymbols(rel, readFileSync29(file3.abs, "utf8"))) {
           const sLc = s.symbol.toLowerCase();
           if (s.symbol === trimmed) add(s, 100, "exact");
           else if (sLc === qLc) add(s, 90, "exact-ci");
@@ -11907,12 +12185,12 @@ function searchSymbols(projectDir, query, opts = {}) {
 }
 function extractSymbolBlock(projectDir, hit, opts = {}) {
   const maxLines = Math.max(5, Math.min(200, opts.maxLines ?? MAX_BLOCK_LINES));
-  const root = existsSync26(projectDir) ? realpathSync12(projectDir) : resolve22(projectDir);
+  const root = existsSync27(projectDir) ? realpathSync13(projectDir) : resolve22(projectDir);
   const file3 = projectTextFile(root, hit.path, MAX_FILE_BYTES2, opts.cfg);
   if (!file3) return null;
   let text2 = "";
   try {
-    text2 = readFileSync28(file3.abs, "utf8");
+    text2 = readFileSync29(file3.abs, "utf8");
   } catch {
     return null;
   }
@@ -11964,7 +12242,7 @@ ${out}`;
 // src/map/docs.ts
 import { createHash as createHash14 } from "node:crypto";
 import { createRequire as createRequire4 } from "node:module";
-import { mkdirSync as mkdirSync21, readFileSync as readFileSync29, realpathSync as realpathSync13 } from "node:fs";
+import { mkdirSync as mkdirSync22, readFileSync as readFileSync30, realpathSync as realpathSync14 } from "node:fs";
 import { dirname as dirname18, join as join41, resolve as resolve23 } from "node:path";
 var DOC = /\.(?:mdx?|txt|rst|ya?ml|toml|json)$/i;
 var MAX_BYTES2 = 512 * 1024;
@@ -12069,7 +12347,7 @@ function extractDocSections(path, text2) {
 function docIndexFile(projectDir, cfgDir = configDir()) {
   let root = resolve23(projectDir);
   try {
-    root = realpathSync13(root);
+    root = realpathSync14(root);
   } catch {
   }
   const key2 = createHash14("sha256").update(root).digest("hex").slice(0, 24);
@@ -12083,7 +12361,7 @@ function openDocs(file3) {
   let db;
   try {
     const { DatabaseSync: SQLite } = createRequire4(import.meta.url)("node:sqlite");
-    mkdirSync21(dirname18(file3), { recursive: true });
+    mkdirSync22(dirname18(file3), { recursive: true });
     db = new SQLite(file3);
     db.exec(`
       PRAGMA busy_timeout = 3000;
@@ -12113,7 +12391,7 @@ function closeDocIndex(projectDir, cfgDir) {
 }
 function readSections(file3) {
   try {
-    const text2 = readFileSync29(file3.abs, "utf8");
+    const text2 = readFileSync30(file3.abs, "utf8");
     const lines = text2.split(/\r?\n/);
     return extractDocSections(file3.path, text2).map((section) => ({
       ...section,
@@ -12166,7 +12444,7 @@ function searchDocSections(projectDir, query, opts = {}) {
   if (!tokens2.length) return [];
   let root;
   try {
-    root = realpathSync13(projectDir);
+    root = realpathSync14(projectDir);
   } catch {
     return [];
   }
@@ -12248,9 +12526,9 @@ function excerptStart(lines, from, end, width, query) {
 function extractDocBlock(projectDir, section, opts = {}) {
   if (!DOC.test(section.path)) return null;
   try {
-    const file3 = projectTextFile(realpathSync13(projectDir), section.path, MAX_BYTES2, opts.cfg);
+    const file3 = projectTextFile(realpathSync14(projectDir), section.path, MAX_BYTES2, opts.cfg);
     if (!file3) return null;
-    const lines = scrubLines(readFileSync29(file3.abs, "utf8")).split(/\r?\n/);
+    const lines = scrubLines(readFileSync30(file3.abs, "utf8")).split(/\r?\n/);
     const start = Math.max(1, section.startLine);
     const end = Math.min(lines.length, section.endLine);
     if (end < start) return null;
@@ -12526,7 +12804,7 @@ function renderContextPacket(packet, maxChars = 6e3) {
 }
 
 // src/ledger/economics.ts
-import { readFileSync as readFileSync30 } from "node:fs";
+import { readFileSync as readFileSync31 } from "node:fs";
 var ALL_ROLES = ["orchestrator", "worker", "reviewer", "verifier", "retrieval", "migration", "infra"];
 var OVERHEAD_ROLES = /* @__PURE__ */ new Set(["orchestrator", "reviewer", "verifier", "retrieval", "migration", "infra"]);
 var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
@@ -12661,7 +12939,7 @@ function compareArms(trials, opts = {}) {
   return { baseline: baselineName, arms };
 }
 function readTrialLog(filePath) {
-  const raw = readFileSync30(filePath, "utf8");
+  const raw = readFileSync31(filePath, "utf8");
   const out = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();

@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { detectHarnesses, projectHarness } from "../agents/init.js";
+import { agentHooksFile, detectHarnesses, initAgent, projectHarness, type ProjectHarness } from "../agents/init.js";
+import { addMcp, mcpConfigFile } from "../agents/mcp-init.js";
 import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
 import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, prepareHandoff, targetHandoff } from "../context/handoff.js";
@@ -11,7 +12,7 @@ import { routeInProject } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
 import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
 import { SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
-import { changeMode, starterPath } from "../gate/install.js";
+import { changeMode, installGate, removeGate, starterPath } from "../gate/install.js";
 import { readDecisions } from "../ledger/store.js";
 import { dailyAggregates } from "../ledger/summary.js";
 import { estimateTokens } from "../ledger/tokens.js";
@@ -50,6 +51,12 @@ const PRESETS = {
   antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
   gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
 };
+const PROJECT_HARNESSES: ProjectHarness[] = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"];
+const SETUP_PRESETS = [
+  { id: "smart-auto", name: "Smart Auto (Recommended)", description: "Fast for lookups and quick edits, balanced for coding and handoffs, deep for architecture and debugging." },
+  { id: "max-savings", name: "Max Savings", description: "Fast models by default, with context gating to keep bulky reads out." },
+  { id: "always-frontier", name: "Always Frontier", description: "Balanced and deep models, with context gating and drift-checked handoffs." },
+];
 
 type Body = Record<string, unknown>;
 class HttpError extends Error {
@@ -140,6 +147,7 @@ export interface UiOptions {
   spendRoots?: SpendReadOptions["roots"];
   sendRunner?: SendOptions["runner"];
   resolveSendBin?: SendOptions["resolveBin"];
+  connectHarness?: (agent: ProjectHarness, root: string) => { connected: boolean; summary: string };
 }
 
 function projectApi(root: string, opts: UiOptions) {
@@ -159,6 +167,75 @@ function projectApi(root: string, opts: UiOptions) {
     lesson: o.lesson ? { basis: o.lesson.basis, applies: o.lesson.applies, check: o.lesson.check, review: o.lesson.review?.verdict } : undefined,
   });
   const matches: Record<string, (body: Body, url: URL, config: Config, safe: Config) => unknown> = {
+    "GET /api/sessions": (_, _url, _cfg, safe) => {
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      const sessions = recent(safe, 20).map((h) => {
+        const { packet: p, drift } = h;
+        return { id: p.id, objective: p.objective, sourceHarness: p.sourceHarness, branch: p.branch ?? null,
+          createdAt: p.createdAt, updatedAt: p.createdAt,
+          status: drift.driftedFiles.length || drift.branchChanged || drift.commitChanged ? "attention" : p.openTasks.length ? "active" : "settled",
+          drift, changedFiles: p.changedFiles, openTasks: p.openTasks, hardConstraints: p.hardConstraints,
+          triedAndFailed: p.triedAndFailed, testStatus: p.testStatus ?? null,
+          tokensEst: targetHandoff("codex", h, root, safe, paths.snoutDir).tokensEst };
+      });
+      const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
+      const activity = new Map<string, { sessionId: string; client: string; model: string | null; reads: number; withheldTokens: number; lastSeen: string }>();
+      for (const row of ledger ? readDecisions(ledger, 2_000) : []) {
+        if (typeof row.session !== "string" || !row.session || typeof row.ts !== "string" || !Number.isFinite(Date.parse(row.ts))) continue;
+        const entry = activity.get(row.session) ?? { sessionId: safeText(row.session, 100), client: "claude", model: null, reads: 0, withheldTokens: 0, lastSeen: "" };
+        entry.reads++;
+        if (!row.observedOnly && Number.isFinite(row.tokensAvoidedEst)) entry.withheldTokens += Math.max(0, row.tokensAvoidedEst);
+        if (!entry.lastSeen || Date.parse(row.ts) >= Date.parse(entry.lastSeen)) {
+          entry.lastSeen = row.ts;
+          entry.client = typeof row.client === "string" ? safeText(row.client, 32) : "claude";
+          entry.model = typeof row.model === "string" ? safeText(row.model, 80) : null;
+        }
+        activity.set(row.session, entry);
+      }
+      return { sessions, recentActivity: [...activity.values()].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, 10),
+        routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+        activeCount: sessions.filter((s) => s.status !== "settled").length, settledCount: sessions.filter((s) => s.status === "settled").length };
+    },
+    "GET /api/onboarding": (_, _url, cfg, safe) => onboarding(cfg, safe),
+    "POST /api/onboarding/connect": (body, _url, cfg, safe) => {
+      confirmed(body);
+      if (body.agents !== undefined && (!Array.isArray(body.agents) || body.agents.length > 6 ||
+        !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent as ProjectHarness)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
+      if (body.preset !== undefined && !SETUP_PRESETS.some((p) => p.id === body.preset)) throw new HttpError(400, "Choose Smart Auto, Max Savings or Always Frontier.");
+      if (body.mode !== undefined && body.mode !== "observe" && body.mode !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
+      if (body.refreshProfile !== undefined && typeof body.refreshProfile !== "boolean") throw new HttpError(400, "refreshProfile must be a boolean.");
+      const { file, previous } = configRecord(safe);
+      const info = onboarding(cfg, safe);
+      const agents = [...new Set((body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent)) as ProjectHarness[])];
+      const preset = body.preset ?? "smart-auto";
+      const mode = (body.mode ?? (preset === "smart-auto" ? cfg.mode : "enforce")) as Config["mode"];
+      const routeProfiles = modelProfiles(cfg.routeProfiles ?? {}, false);
+      for (const agent of SEND_TARGETS.filter((a) => agents.includes(a) || info.harnesses.some((h) => h.agent === a && h.detected))) {
+        const models = PRESETS[agent];
+        routeProfiles[agent] = preset === "max-savings" ? { fast: models.fast, balanced: models.fast, deep: models.fast }
+          : preset === "always-frontier" ? { ...models, fast: models.balanced } : { ...models };
+      }
+      // Preflight every destination before any workspace writes or injected connector runs.
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      if (!opts.connectHarness) for (const agent of agents) workspaceConnect(agent, safe, mode, true);
+      const connected = agents.map((agent) => ({ agent, ...(opts.connectHarness
+        ? opts.connectHarness(agent, root) : workspaceConnect(agent, safe, mode)) }));
+      saveConfig(file, { ...previous, routeProfiles, mode }, safe);
+      const next = { ...safe, mode, routeProfiles };
+      if (body.refreshProfile !== false) {
+        const previousProfile = loadRepoProfile(root, paths.snoutDir, next);
+        updateRepoProfileFromFacts(root, paths.snoutDir, { changed: previousProfile?.entrypoints.map((f) => f.path) ?? [] }, next);
+      }
+      return { connected, mode: load().mode, routeProfiles, profileSummary: profileSummary(repoProfile(next)), onboarding: onboarding(load(), next) };
+    },
+    "POST /api/beta/invite": (body, _url, _cfg, safe) => {
+      if (typeof body.code !== "string" || body.code.trim() !== body.code || !/^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(body.code)) throw new HttpError(400, "Enter a private beta code like ABCD-1234, or continue 100% local.");
+      const { file, previous } = configRecord(safe);
+      const normalized = body.code.toUpperCase();
+      saveConfig(file, { ...previous, betaCohort: { status: "invite-recorded",
+        codeHash: createHash("sha256").update(normalized).digest("hex").slice(0, 16), recordedAt: new Date().toISOString() } }, safe);
+      return { accepted: true, status: "invite-recorded", message: "Private beta code recorded locally. Local workspace is ready now; team sync unlocks in the beta rollout." };
+    },
     "GET /api/overview": (_, _url, cfg, safe) => {
       const audit = auditResult(safe);
       const { profile, driftedEntrypoints } = repoProfile(safe);
@@ -350,6 +427,94 @@ function projectApi(root: string, opts: UiOptions) {
     const safe = safeFile(base, path, cfg, { missing });
     if (!safe) throw new HttpError(400, "File must be a safe text file inside its project or record directory.");
     return safe;
+  }
+  function jsonRecord(file: string): Body {
+    if (!existsSync(file)) return {};
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Body;
+    } catch { /* Preserve malformed settings exactly as they were. */ }
+    throw new HttpError(400, "Review the existing JSON settings before applying setup.");
+  }
+  function configRecord(cfg: Config) {
+    const file = mustFile(root, paths.config, cfg, true);
+    return { file, previous: jsonRecord(file) };
+  }
+  function saveConfig(file: string, value: Body, cfg: Config) {
+    mustFile(root, file, cfg, true);
+    mkdirSync(dirname(file), { recursive: true });
+    mustFile(root, file, cfg, true);
+    writeAtomic(file, JSON.stringify(value, null, 2) + "\n", { strict: true });
+  }
+  function onboarding(cfg: Config, safe: Config) {
+    const config = mustFile(root, paths.config, safe, true);
+    const profile = mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+    let saved: Body = {};
+    try { saved = jsonRecord(config); } catch { /* Reads can still explain setup when settings need repair. */ }
+    const cohort = saved.betaCohort as Body | undefined;
+    const detected = detectHarnesses(root);
+    return { needsSetup: !existsSync(config) && !existsSync(profile), projectName: basename(root), mode: cfg.mode,
+      harnesses: PROJECT_HARNESSES.map((agent) => {
+        const found = detected.find((h) => h.agent === agent);
+        let files: string[] = [];
+        try {
+          files = agent === "claude" ? [".mcp.json", ".claude/settings.json", ".claude/settings.local.json"]
+            : agent === "vscode" ? [".vscode/mcp.json"]
+            : [rel(agentHooksFile(agent, root)), ...(agent === "antigravity" ? [] : [rel(mcpConfigFile(agent, root))])];
+        } catch { /* Linked harness settings are unavailable, never followed. */ }
+        const configured = files.some((path) => {
+          const file = safeFile(root, join(root, path), safe);
+          if (!file) return false;
+          const value = readFileSync(file, "utf8");
+          if (file.endsWith(".toml")) return /^\s*\[mcp_servers\.(?:snout|"snout"|'snout')\]\s*$/m.test(value);
+          try {
+            const data = JSON.parse(value);
+            if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+            if (data.mcpServers?.snout || data.servers?.snout || (agent === "antigravity" && data.snout && typeof data.snout === "object")) return true;
+            const referencesSnout = (entry: unknown): boolean => {
+              if (!entry || typeof entry !== "object") return false;
+              if (Array.isArray(entry)) return entry.some(referencesSnout);
+              const hook = entry as Body;
+              return (typeof hook.command === "string" && /\bsnout\b/i.test(hook.command)) ||
+                (typeof hook.url === "string" && hook.url.includes("/snout/v1/")) || referencesSnout(hook.hooks);
+            };
+            return Object.values(data.hooks ?? {}).some(referencesSnout);
+          } catch { return false; }
+        });
+        return { agent, detected: !!found, onPath: !!found?.executables.length, workspace: found?.workspace ?? [], configured };
+      }), presets: SETUP_PRESETS,
+      beta: cohort?.status === "invite-recorded" ? { status: "invite-recorded" as const,
+        ...(typeof cohort.recordedAt === "string" && Number.isFinite(Date.parse(cohort.recordedAt)) ? { recordedAt: cohort.recordedAt } : {}) }
+        : { status: "local" as const } };
+  }
+  function workspaceConnect(agent: ProjectHarness, cfg: Config, mode: Config["mode"], dryRun = false) {
+    const bin = opts.bin ?? fileURLToPath(new URL("./snout.mjs", import.meta.url));
+    const hooked = agent !== "claude" && agent !== "vscode";
+    const files = [
+      ...(hooked ? [agentHooksFile(agent, root)] : []),
+      ...(agent !== "antigravity" ? [mcpConfigFile(agent, root)] : []),
+      ...(agent === "claude" ? [join(root, ".claude/settings.json"), join(root, ".claude/settings.local.json")] : []),
+    ];
+    for (const path of files) {
+      const file = mustFile(root, path, cfg, true);
+      if (!file.endsWith(".json")) continue;
+      const data = jsonRecord(file);
+      if (data.hooks !== undefined && (!data.hooks || typeof data.hooks !== "object" || Array.isArray(data.hooks) ||
+        Object.values(data.hooks).some((list) => !Array.isArray(list)))) throw new HttpError(400, "Review the existing workspace hooks before applying setup.");
+    }
+    // Existing init helpers merge only workspace files; dry runs validate without starting a process.
+    if (hooked) initAgent(agent, root, `node "${bin}"`, dryRun);
+    if (agent !== "antigravity") addMcp(agent, root, bin, { dryRun, activation: true });
+    if (!dryRun && agent === "claude") {
+      if (mode === "observe") removeGate(root);
+      else installGate(root, bin, false);
+    }
+    return { connected: true, summary: "Workspace connected. Open your AI here, trust the folder and approve Snout's tools and hooks." };
+  }
+  function profileSummary(data: ReturnType<typeof repoProfile>) {
+    return { packageManager: data.profile.packageManager ?? null, toolchain: data.profile.toolchain,
+      verifiedCommandsCount: data.profile.verifiedCommands.length, gotchasCount: data.profile.gotchas.length,
+      driftedCount: data.driftedEntrypoints.length };
   }
   function load() {
     const config = safeFile(root, paths.config, DEFAULTS) ?? "";
