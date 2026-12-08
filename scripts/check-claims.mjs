@@ -6,6 +6,7 @@
  *   node scripts/check-claims.mjs            # list each cited file and its version; fail if one is missing
  *   node scripts/check-claims.mjs --strict   # also fail on stale files (the publish workflow runs this)
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,11 +16,24 @@ const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 const cited = [...new Set(readFileSync("docs/claims.md", "utf8").match(/[a-z]+(?:-[a-z]+)*-\d{13}\.json/g) ?? [])];
 const bundle = existsSync("dist/snout.mjs")
   ? createHash("sha256").update(readFileSync("dist/snout.mjs")).digest("hex") : null;
+const inGitRepo = (() => {
+  const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { encoding: "utf8", windowsHide: true });
+  return probe.status === 0 && probe.stdout.trim() === "true";
+})();
 
-let missing = 0, stale = 0;
+let missing = 0, untracked = 0, stale = 0;
 for (const name of cited) {
   const file = join("bench/ab-results", name);
+  const gitPath = `bench/ab-results/${name}`;
   if (!existsSync(file)) { missing++; console.log(`missing  ${name}`); continue; }
+  if (inGitRepo) {
+    const tracked = spawnSync("git", ["ls-files", "--error-unmatch", "--", gitPath], { stdio: "ignore", windowsHide: true });
+    if (tracked.status !== 0) {
+      untracked++;
+      console.log(`untracked  ${name}  (not tracked in git; run: git add -f ${gitPath})`);
+      continue;
+    }
+  }
   const result = JSON.parse(readFileSync(file, "utf8"));
   // A handoff run (bench/handoff-check.mjs, copied by bench/publish-results.mjs) keeps its stamp apart.
   const stamp = result.stamp ?? {};
@@ -31,6 +45,6 @@ for (const name of cited) {
   if (!fresh) stale++;
   console.log(`${fresh ? "current" : "stale  "}  ${name}  ${snoutVersion ?? "unstamped"}${commit ? ` @${commit}` : ""}  ${measuredAt?.slice(0, 10) ?? ""}`);
 }
-console.log(`Claims: ${cited.length} results files cited, ${missing} missing, ${stale} not measured on the clean ${version} bundle`);
+console.log(`Claims: ${cited.length} results files cited, ${missing} missing, ${untracked} untracked, ${stale} not measured on the clean ${version} bundle`);
 if (strict && cited.length === 0) console.log("No current results cited; release claims remain unverified.");
-if (missing || (strict && (stale || cited.length === 0))) process.exitCode = 1;
+if (missing || untracked || (strict && (stale || cited.length === 0))) process.exitCode = 1;
