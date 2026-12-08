@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.0 (2026-12-08)
+
+- **Living Repo Profile & Stop auto-distillation**: `snout profile show|refresh|pin|clear` maintains
+  an evidence-backed, ≤300-token project profile (Node/Python/Rust/Go manifests, verified passing
+  test/build commands, pinned gotchas, and SHA-256 drift markers across up to 6 key entrypoints).
+  Session `Stop` hooks across Claude Code, Codex, Gemini CLI, and Antigravity automatically refresh
+  verified commands and propose one deduplicated recovery lesson while adding zero tokens on
+  greetings (`"hi"`).
+- **BYOI Task-Tier Router v2 & outcome calibration**: `snout route` classifies bounded lookups
+  (`fast`), coding/handoffs (`balanced`), and architecture/deep-debug/multi-file refactors (`deep`),
+  emits cost-tier and savings notes, records compact scrubbed pass/fail receipts to
+  `.snout/route-outcomes.jsonl` on live `snout send` runs (never storing prompts or child output),
+  and auto-escalates `fast → balanced → deep` after repeated failures with automatic recovery after
+  two consecutive passes. Adds `snout route --stats --json` and explicit opt-in
+  `snout send codex --write` (`-s workspace-write`, never bypassing approvals).
+- **Pluggable System-1 provider interface**: exports `SystemOneProvider`, `setSystemOneProvider`,
+  `getSystemOneProvider`, and fail-open wrappers (`applySystemOneGate`, `applySystemOneRerank`,
+  `applySystemOneRoute`). Default `localSystemOneProvider` makes zero network calls, enforces
+  `confidence >= 0.85`, never denies, and preserves the hard source-code guard (`0.0%` false
+  denies). See `docs/system-one.md`.
+- **Shared Session Hub & 60-Second BYOI Setup UI (`snout ui`)**: upgraded the local loopback UI
+  with 1-click Send & Switch AI (dry-run preview + native `<dialog>` confirmation), visual Fast /
+  Balanced / Deep model-tier picker, Living Repo Profile editor, live Shared Sessions rail with
+  inline SVG provider marks, multi-agent relay thread, light/dark theme toggle, and a 3-step BYOI
+  setup wizard (`GET /api/sessions`, `GET /api/onboarding`, `POST /api/onboarding/connect`,
+  `POST /api/beta/invite`). Zero external CDN assets and zero HTML-mutation sinks.
+
 ## 0.6.1 (2026-12-07)
 
 - **Lower static per-turn overhead**: trimmed shipped Claude slash commands to the three core

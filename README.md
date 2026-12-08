@@ -18,10 +18,16 @@ next step with both of the earlier session's decisions in 38 of 40 runs with Sno
 40 without. A new Codex session picking up Claude Code's work did it in 36 of 40, and in 0 of 40
 without ([details](docs/archive/0.3.5/claims.md)). Those tasks were built to need the earlier session.
 
-In the [0.4.0 case study](docs/case-study-0.4.md) (144 valid trials across 12 fixed tasks, plus a
-separate real-repository handoff replay), estimated cost per solved handoff fell 31.2% on Claude
-Code and 38.5% on Codex. These results apply to the 0.4.0 handoff fixtures and tested model settings.
-See [release claims](docs/claims.md) for the current release's evidence.
+In the **0.7.0 paid Anthropic API study** (`144` trials: `3` repeats × `12` tasks × `4` arms, `$2.56`
+total billed), BYOI tier-routed Snout cut cost per successful task (CPST) by **43.6%**
+(`95% CI: [−55.9%, −32.9%]`) vs. plain Claude Code and **46.7%** (`[−58.3%, −37.0%]`) vs.
+`@modelcontextprotocol/server-memory@2.2.2` (which regressed `+5.9%`), with `36/36` (`100%`) solved
+per arm and `0` false denies. Without model routing (same Sonnet model), Snout cut CPST **17.0%**
+overall (`[−22.9%, −10.3%]`) and **27.8%** on cross-session handoffs (`[−33.2%, −22.3%]`). Across
+a 4-session real external open-source workflow on `tj/commander.js` (`v15.1.0`, paid API) with live
+file drift, Snout cut CPST **26.4%** (`8/8` vs. `7/8` solved). Earlier Codex paired runs cut handoff
+CPST **58.2%** (`25.9%` overall, `12/12` vs. `10/12` solved). See [release claims](docs/claims.md)
+for the current release's evidence and build verification.
 
 ## Install
 

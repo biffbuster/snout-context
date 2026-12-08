@@ -5448,7 +5448,7 @@ function renderStatusline(rows, mode) {
 }
 
 // package.json
-var version = "0.6.1";
+var version = "0.7.0";
 
 // src/agents/mcp-init.ts
 import { existsSync as existsSync11, mkdirSync as mkdirSync9, readFileSync as readFileSync10, realpathSync as realpathSync7 } from "node:fs";
