@@ -90,6 +90,16 @@ const MISSING: [RegExp, (m: RegExpMatchArray) => string, boolean][] = [
 ];
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
+/** Conservative shape check for commands backed by a process result or explicit user pin. */
+export function profileRunKind(command: string, projectDir: string): "test" | "build" | "lint" | "typecheck" | undefined {
+  const test = testCommand(command, projectDir);
+  const runner = test?.replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/, "").replace(/^(?:(?:\w+=\S+|timeout\s+\d+[smh]?)\s+)+/, "");
+  if (runner && /^(?:(?:[^\s]*[/\\])?(?:python[\d.]*|pytest|node|npm|pnpm|yarn|bun|cargo|go|make|tox|rspec|phpunit|jest|vitest|mocha|deno)(?:\.cmd|\.exe)?\b|(?:[^\s]*[/\\])?(?:run[-_])?tests?(?:[-_]\w+)?\.(?:m?[jt]s|sh|py)\b|(?:\.\/)?(?:bin\/test|manage\.py|runtests\.py)\b)/.test(runner)) return "test";
+  if (/^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?(?:build|lint|typecheck)\b|cargo (?:build|clippy|check)\b|go (?:build|vet)\b|(?:npx )?tsc\b|(?:ruff|eslint)\b)/.test(command.trim()) && !/[\n;|&]/.test(command)) {
+    return /\b(?:typecheck|tsc|check)\b/.test(command) ? "typecheck" : /\b(?:lint|clippy|vet|ruff|eslint)\b/.test(command) ? "lint" : "build";
+  }
+}
+
 /** The first request in a transcript too long for its start to be in the tail. */
 function firstRequest(file: string): string | undefined {
   const fd = openSync(file, "r");
@@ -149,6 +159,8 @@ export interface SessionFacts {
   rules: string[];
   slow: string[];
   test?: { command: string; result: string };
+  /** Passing process results, never scripts inferred from a manifest or the agent's prose. */
+  verifiedCommands?: { command: string; kind: "test" | "build" | "lint" | "typecheck"; exitCode: 0 }[];
   /** `module`: a Python import that failed, which says the environment is wrong, not that a program is absent. */
   missing: { name: string; evidence: string; module?: boolean }[];
   changed: string[];
@@ -265,7 +277,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
     // Forward slashes on every platform: these paths are shown to the agent, not opened.
     return r && !r.startsWith("..") && !isAbsolute(r) ? r.split(sep).join("/") : p;
   };
-  const facts: SessionFacts = { rules: [], missing: [], slow: [], changed: [], todos: [] };
+  const facts: SessionFacts = { rules: [], missing: [], slow: [], changed: [], todos: [], verifiedCommands: [] };
   let problem: SessionFacts["recovered"];
   const uses = new Map<string, any>();
   if (first) facts.goal = oneLine(first, GOAL_CHARS);
@@ -313,6 +325,10 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       if (use?.name !== "Bash" && use?.name !== "PowerShell") continue;
       const command = String(use.input?.command ?? "");
       const out = resultText(b.content);
+      const codes = [...out.matchAll(/(?:Process exited with code|Exit Code:|"exit_code"\s*:|"exitCode"\s*:)\s*(-?\d+)/gi)].map((m) => Number(m[1]));
+      const explicitCode = b.exitCode ?? b.exit_code ?? o.toolUseResult?.exitCode ?? o.toolUseResult?.exit_code;
+      if (typeof explicitCode === "number") codes.push(explicitCode);
+      const failedProcess = b.is_error === true || codes.some((code) => code !== 0);
       // Only test runs: a wait loop or a one-off probe that ran long says nothing about how to test here.
       const slowTest = SLOW.test(out) ? testCommand(command, projectDir) : undefined;
       if (slowTest) { const c = oneLine(slowTest, 160); facts.slow = [c, ...facts.slow.filter((x) => x !== c)].slice(0, 3); }
@@ -339,7 +355,13 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         const failed = out.match(/^\s*[#ℹ]?\s*fail\s+[1-9]\d*\s*$/m);
         if (failed && verdict && !verdict.includes(failed[0].trim())) verdict = `${verdict} · ${failed[0].trim()}`;
         if (verdict && !/FAIL/.test(verdict) && GO_FAIL.test(out)) verdict = `${verdict} · FAIL`;
+        if (verdict && failedProcess && PASSED(verdict)) verdict += " · FAIL";
         facts.test = { command: oneLine(runner, 200), result: oneLine(verdict, 120) };
+      }
+      const kind = profileRunKind(command, projectDir);
+      if (kind && !failedProcess && !SLOW.test(out) && (kind === "test" ? !!runner && PASSED(verdict) : codes.includes(0))) {
+        const verified = { command: kind === "test" ? runner! : command.trim(), kind, exitCode: 0 as const };
+        facts.verifiedCommands = [verified, ...facts.verifiedCommands!.filter((c) => c.command !== verified.command)].slice(0, 8);
       }
       // A file printed or searched may contain error text; only a command that ran can fail.
       // `cd dir && grep ...` prints as plainly as `grep ...`.
@@ -350,7 +372,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       else if ((runner && PASSED(verdict)) || facts.error?.command === cmd) facts.error = undefined;
       // A failure (an error line, a missing tool, a non-zero exit) before a passing test run.
       const passed = !!runner && PASSED(verdict);
-      if (!passed && !prints && !problem && (err || missing || b.is_error === true)) problem = { line: oneLine(err ?? out.trim().split("\n").pop() ?? "", 200), command: cmd };
+      if (!passed && !prints && !problem && (err || missing || failedProcess)) problem = { line: oneLine(err ?? out.trim().split("\n").pop() ?? "", 200), command: cmd };
       if (passed && problem) facts.recovered = problem;
     }
   }

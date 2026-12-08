@@ -112,23 +112,25 @@ function shellEvidence(result: { output: string; failed: boolean }, failed: bool
   return "Error: Shell command failed.\nFAIL";
 }
 
-function toolResult(value: unknown): { output: string; failed: boolean } {
+function toolResult(value: unknown): { output: string; failed: boolean; exitCode?: number } {
   if (typeof value === "string") {
     return { output: value.replace(/^Output: /, ""), failed: /^Exit Code:\s*[1-9]\d*\s*$/m.test(value) };
   }
   let failed = false;
+  let exitCode: number | undefined;
   const parts = Array.isArray(value) ? value : [value];
   const output = parts.map((part) => {
     if (typeof part === "string") return part;
     const row = object(part);
     const response = object(object(row.functionResponse).response ?? row.response ?? row);
     const code = response.exitCode ?? response.exit_code;
+    if (typeof code === "number") exitCode = code;
     failed ||= (typeof code === "number" && code !== 0) || !!response.error;
     const data = response.output ?? response.content ?? response.text ?? object(response.error).message ?? response.error;
     return textParts(data);
   }).filter(Boolean).join("\n");
   failed ||= /^Exit Code:\s*[1-9]\d*\s*$/m.test(output);
-  return { output: output.replace(/^Output: /, ""), failed };
+  return { output: output.replace(/^Output: /, ""), failed, exitCode };
 }
 
 export function readGeminiTranscript(file: string, projectDir: string, session?: string) {
@@ -169,7 +171,7 @@ function* geminiRows(messages: Row[], root: string, projectDir: string, model?: 
       const result = toolResult(message.output ?? message.result ?? message.content ?? message.error);
       const failed = result.failed || message.status === "error";
       if (id) yield emit("user", [{ type: "tool_result", tool_use_id: "gemini-" + id,
-        content: shellEvidence(result, failed), is_error: failed }]);
+        content: shellEvidence(result, failed), is_error: failed, exitCode: result.exitCode }]);
       continue;
     }
     if (type !== "gemini" && type !== "assistant" && type !== "model" && type !== "tool_use") continue;
@@ -201,7 +203,7 @@ function* geminiRows(messages: Row[], root: string, projectDir: string, model?: 
         content.push({ type: "tool_use", id, name: "Bash", input: { command } });
         if (call.result != null || call.status === "error") {
           const failed = result.failed || call.status === "error";
-          results.push({ type: "tool_result", tool_use_id: id, content: shellEvidence(result, failed), is_error: failed });
+          results.push({ type: "tool_result", tool_use_id: id, content: shellEvidence(result, failed), is_error: failed, exitCode: result.exitCode });
         }
       }
     }

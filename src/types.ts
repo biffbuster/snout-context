@@ -20,6 +20,8 @@ export interface Decision {
   /** True when the verdict was downgraded to allow because of the current mode. */
   suppressedByMode?: boolean;
   warn?: boolean;
+  /** Optional bounded-read suggestion. The verdict stays allow; unsupported adapters read normally. */
+  trim?: boolean;
 }
 
 export interface HookInput {

@@ -17,7 +17,8 @@
  * notes on (`snout memory notes on`, off by default), and then only when it fits the task on strong
  * evidence (facts.ts fittingLessons); a proposal never is (`verified` leaves lessons out).
  */
-import { PASSED } from "../compact/memory.js";
+import { PASSED, type SessionFacts } from "../compact/memory.js";
+import { scrub } from "./history.js";
 import { safeText } from "../util/safe.js";
 import { addObservation, find, listObservations, markSuperseded, write, type LessonBasis, type Observation, type ObsKind, type Stores } from "./store.js";
 import { coveredBy, nearDuplicate } from "./quality.js";
@@ -67,6 +68,27 @@ export function proposeLesson(s: Stores, user: string | null, p: LessonProposal,
   }, now);
 }
 
+/** One deterministic, evidence-backed proposal per substantive session. Never invokes an agent. */
+export function proposeSessionLesson(s: Stores, user: string | null, facts: SessionFacts, session: string, agent: string, instructions = ""): Observation | null {
+  if (!session) return null;
+  const existing = lessons(s);
+  if (existing.some((o) => o.source.session === session)) return null;
+  const clean = (value: string, max: number) => safeText(scrub(value).replace(/\s+/g, " ").trim(), max);
+  let proposal: LessonProposal | undefined;
+  if (facts.recovered && facts.test && PASSED(facts.test.result)) {
+    const command = clean(facts.test.command, 120);
+    // A repeat recovery using the same verified command adds no new durable guidance.
+    if (existing.some((o) => (o.status === "active" || o.status === "proposed" || o.lesson?.review?.verdict === "rejected") && clean(o.source.evidence ?? "", 120) === command)) return null;
+    proposal = { text: `After ${clean(facts.recovered.command, 65)} failed, ${command} passed. Use this verified test command.`,
+      basis: "test", applies: "verifying changes in this repository", evidence: clean(facts.test.command, 200), session: clean(session, 80), agent: clean(agent, 32), instructions };
+  } else {
+    const rule = facts.rules.find((line) => saidByUser(line, facts.said ?? []) && /\b(?:never|must|only|always|do not|don't|avoid|keep|require)\b/i.test(line));
+    if (rule) proposal = { text: clean(rule, 200), basis: "decision", applies: "changes in this repository", evidence: clean(rule, 200), session: clean(session, 80), agent: clean(agent, 32), instructions };
+  }
+  if (!proposal) return null;
+  try { return proposeLesson(s, user, proposal); } catch { return null; }
+}
+
 const words = (t: string) => t.toLowerCase().replace(/[“”"'`’‘]/g, "").replace(/[^\p{L}\p{N}.,;:%$€£-]+/gu, " ").trim();
 
 /** The line the user typed that holds the quoted words (case, quote marks and spacing may differ), or null. */
@@ -110,7 +132,7 @@ export function checkProposals(s: Stores, card: RecordView, said: string[], now 
       continue;
     }
     // The MCP server isn't told which agent called it; the session's record is.
-    const next = { ...o, source: { ...o.source, agent: o.source.agent ?? card.agent ?? null }, lesson: { ...o.lesson, check: "verified" as const, checked }, updated: now.toISOString() };
+    const next = { ...o, source: { ...o.source, agent: o.source.agent ?? (card.agent ? safeText(scrub(card.agent), 32) : null) }, lesson: { ...o.lesson, check: "verified" as const, checked: safeText(scrub(checked), 600) }, updated: now.toISOString() };
     write(s, next);
     out.push(next);
   }

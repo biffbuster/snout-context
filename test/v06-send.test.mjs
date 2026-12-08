@@ -177,7 +177,10 @@ test("failed children keep their exit code and do not save a success checkpoint"
   assert.equal(human.status, 23);
   assert.equal(human.stdout, "");
   assert.equal(human.stderr, "child error\n");
-  assert.equal(existsSync(join(f.root, ".snout")), false);
+  assert.deepEqual(readdirSync(join(f.root, ".snout")), ["route-outcomes.jsonl"]);
+  const receipts = readFileSync(join(f.root, ".snout/route-outcomes.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(receipts.length, 2);
+  assert.ok(receipts.every((row) => row.exitCode === 23 && row.passed === false));
 });
 
 test("JSON capture is bounded and scrubs both output and displayed execution metadata", (t) => {

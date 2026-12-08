@@ -45,7 +45,7 @@ function contentOf(row: Row): string {
 
 type Command = { id: string; nativeId?: string; step: number };
 
-function commandResult(row: Row, pending: Command[]): { command: Command; content: string; failed: boolean } | undefined {
+function commandResult(row: Row, pending: Command[]): { command: Command; content: string; failed: boolean; exitCode: number } | undefined {
   const output = /^Command exited with code (-?\d+)\.?\s*(?:Command output:\s*)?([\s\S]*)$/i.exec(contentOf(row).trim());
   if (!output) return;
   const id = string(row.tool_call_id ?? row.toolCallId);
@@ -60,7 +60,7 @@ function commandResult(row: Row, pending: Command[]): { command: Command; conten
   // Preserve a diagnostic when the command emits no error line, and make its exit status win
   // over a passing count printed earlier by a runner.
   const content = failed ? "ShellError: Command exited with code " + code + ".\n" + body + "\nFAIL" : body;
-  return { command: command!, content, failed };
+  return { command: command!, content, failed, exitCode: code };
 }
 
 export function readAntigravityTranscript(file: string, projectDir: string, session?: string, cwd = projectDir) {
@@ -120,7 +120,7 @@ export function readAntigravityTranscript(file: string, projectDir: string, sess
       } else if (row.type === "GENERIC") {
         const result = commandResult(row, pending);
         if (result) emit("user", [{ type: "tool_result", tool_use_id: result.command.id,
-          content: result.content, is_error: result.failed }]);
+          content: result.content, is_error: result.failed, exitCode: result.exitCode }]);
       }
     }
     return rows.length ? { rows, startedAt, readFiles: [...readFiles] } : null;

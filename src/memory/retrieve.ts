@@ -1,3 +1,10 @@
+import { applySystemOneRerank, getSystemOneProvider, type MemoryCandidate } from "../context/system-one.js";
+
+/** Optional post-ranker; admission and local candidate selection remain the caller's policy. */
+export function rerankMemory<T extends MemoryCandidate>(query: string, candidates: readonly T[]): readonly T[] {
+  return applySystemOneRerank(getSystemOneProvider(), query, candidates);
+}
+
 /**
  * One way to judge whether a record answers a question, shared by the three paths that look things
  * up: the notes a prompt gets (facts.ts), `snout recall` (memory.ts) and `snout_memory_search`

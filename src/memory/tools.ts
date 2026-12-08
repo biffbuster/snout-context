@@ -17,7 +17,7 @@
  */
 import { dirname } from "node:path";
 import { CARD_KIND, cardFiles, cardIndex, cardPrograms, cardsDir, embedText, isStopWord, readCards, staleClaimsIn, terms, variants, withoutStaleClaims, wordForms, type Card, type StaleClaim } from "./memory.js";
-import { distinctWords, sharedWords } from "./retrieve.js";
+import { distinctWords, rerankMemory, sharedWords } from "./retrieve.js";
 import { candidates, plain } from "./sqlite.js";
 import { adjacent, confidence, evidence, nameForms, namesFile, parseQuery, type Query } from "./retrieve.js";
 import { cite, fileHashes, heldBack, staleClaims, TESTS, verified } from "./facts.js";
@@ -326,7 +326,7 @@ export function rankSearch(ctx: MemoryContext, query: string, opts: SearchOption
       return { ...h, score: Math.max(own, after?.score ?? 0) + h.boost, phrase: !!after?.phrase || adjacent(parsed.words, h.text), topical: !!h.topic && parsed.words.some((w) => variants(w).some((v) => h.topic!.has(v))) };
     });
   hits.sort((a, b) => b.score - a.score || Number(b.note) - Number(a.note) || Number(!!b.fix) - Number(!!a.fix) || Number(b.phrase) - Number(a.phrase) || Number(b.topical) - Number(a.topical) || b.at.localeCompare(a.at));
-  return { hits, all, judged: judged.map((j) => ({ id: j.h.id, at: j.h.at, e: j.e, admitted: admit(j) })) };
+  return { hits: [...rerankMemory(query, hits)], all, judged: judged.map((j) => ({ id: j.h.id, at: j.h.at, e: j.e, admitted: admit(j) })) };
 }
 
 /**
