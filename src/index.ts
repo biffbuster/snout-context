@@ -36,6 +36,9 @@ export { routeTask, routeInProject, renderRoute, type RouteProvider, type RouteI
 export { recordRouteOutcome, readRouteOutcomes, summarizeRouteOutcomes, calibrateTier, type RouteOutcome, type RouteOutcomeSummary, type ShapeOutcomeSummary } from "./context/route-ledger.js";
 export { applySystemOneGate, applySystemOneRerank, applySystemOneRoute, localSystemOneProvider, setSystemOneProvider, getSystemOneProvider, type SystemOneProvider, type AmbiguousGateInput, type AmbiguousGateDecision, type MemoryCandidate, type SystemOneRouteInput } from "./context/system-one.js";
 export { sendTask, buildSendInvocation, resolveSendBin, type SendInvocation, type SendOptions, type SendRequest, type SendTarget } from "./context/send.js";
+export { parseAgentLine, parseClaudeLine, parseCodexLine, HARNESS_AGENTS, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./harness/stream.js";
+export { buildTurnInvocation, runTurn, type TurnOptions, type TurnRequest, type TurnSummary } from "./harness/run.js";
+export { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type Thread, type ThreadOptions, type ThreadTurn, type ThreadTurnRequest } from "./harness/thread.js";
 export { loadRepoProfile, saveRepoProfile, clearRepoProfile, detectRepoProfile, updateRepoProfileFromFacts, renderRepoProfile, type RepoProfile, type RepoProfileFacts, type VerifiedCommand, type CommandKind } from "./context/profile.js";
 export { desktopConfigFile } from "./agents/mcp-init.js";
 export { startUiServer, type UiOptions } from "./ui/server.js";
