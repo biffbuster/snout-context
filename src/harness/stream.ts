@@ -6,7 +6,7 @@
 import { scrub } from "../memory/history.js";
 import { safeText } from "../util/safe.js";
 
-export const HARNESS_AGENTS = ["claude", "codex"] as const;
+export const HARNESS_AGENTS = ["claude", "codex", "antigravity"] as const;
 export type HarnessAgent = (typeof HARNESS_AGENTS)[number];
 
 export interface HarnessTokens { input: number; cacheRead: number; cacheWrite: number; output: number }
@@ -117,5 +117,32 @@ export function parseCodexLine(line: string): HarnessEvent[] {
 }
 
 export function parseAgentLine(agent: HarnessAgent, line: string): HarnessEvent[] {
-  return agent === "claude" ? parseClaudeLine(line) : parseCodexLine(line);
+  return agent === "claude" ? parseClaudeLine(line) : agent === "codex" ? parseCodexLine(line) : parseAntigravityLine(line);
+}
+
+/** Response deltas are assembled per step by runTurn before parsing. */
+export function parseAntigravityLine(line: string): HarnessEvent[] {
+  const row = parse(line);
+  if (!row) return [];
+  if (row.event === "init") return session(row.conversation_id);
+  const tokensOf = (u: Record<string, any> | undefined): HarnessTokens => ({ input: count(u?.input_tokens), cacheRead: count(u?.cache_read_tokens), cacheWrite: 0, output: count(u?.output_tokens) });
+  if (row.event === "step_update") {
+    const step = object(row.step_update);
+    if (step?.state === "ACTIVE" && step.step_type === "tool") {
+      const name = label(step.tool_name ?? step.tool_info?.name, 80), p = object(step.tool_info?.parameters);
+      const detail = label(p?.Path ?? p?.path ?? p?.file_path ?? p?.CommandLine ?? p?.command ?? p?.Query ?? p?.query ?? p?.Pattern ?? p?.pattern ?? p?.url);
+      return name ? [{ type: "tool", name, ...(detail ? { detail } : {}) }] : [];
+    }
+    if (step?.state === "DONE" && step.step_type === "agent_response") {
+      const out: HarnessEvent[] = [];
+      if (text(step.text_delta).trim()) out.push({ type: "text", text: text(step.text_delta) });
+      if (object(step.usage)) { const tokens = tokensOf(step.usage); out.push({ type: "usage", tokens, contextTokens: tokens.input + tokens.cacheRead }); }
+      return out;
+    }
+  }
+  if (row.event === "result" && object(row.result)) {
+    const r = row.result, ok = r.status === "SUCCESS";
+    return [{ type: "result", ok, tokens: tokensOf(object(r.usage)), ...(!ok ? { error: label(r.error?.message ?? r.error ?? r.response, 240) ?? "The turn failed." } : {}) }];
+  }
+  return [];
 }

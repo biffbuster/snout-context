@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildTurnInvocation, listThreads, loadThread, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, threadTotals } from "../dist/lib.mjs";
+import { buildTurnInvocation, listThreads, loadThread, parseClaudeLine, parseCodexLine, parseAntigravityLine, writeHandoff, readRouteOutcomes, runThreadTurn, runTurn, threadTotals } from "../dist/lib.mjs";
 
 const SECRET = "ghp_" + "a".repeat(30);
 
@@ -29,6 +29,12 @@ if (agent === "claude") {
       usage: { input_tokens: 10, cache_read_input_tokens: 40000, cache_creation_input_tokens: 1000, output_tokens: 90 } });
     process.exitCode = fail ? 1 : 0;
   }, 20);
+ } else if (agent === "agy" || agent === "antigravity") {
+  const usage = { input_tokens: 2673, cache_read_tokens: 11360, output_tokens: 220 };
+  out({ event: "init", conversation_id: "cccccccc-2222-3333-4444-555555555555" });
+  for (const [step_index, state, text_delta] of [[1,"ACTIVE","hello "],[2,"ACTIVE","second "],[1,"DONE","world"],[2,"DONE","block"]])
+    out({ event: "step_update", step_update: { step_index, state, text_delta, step_type: "agent_response", ...(state === "DONE" ? {usage} : {}) } });
+  out({ event: "result", result: { status: "SUCCESS", response: "duplicate", usage } });
 } else {
   out({ type: "thread.started", thread_id: args.includes("resume") ? args.at(-2) : "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
   out({ type: "item.completed", item: { type: "command_execution", command: "npm test", exit_code: 0 } });
@@ -97,7 +103,7 @@ test("turn invocations resume, pick models and refuse unsafe input", () => {
   assert.throws(() => buildTurnInvocation({ agent: "claude", prompt: "--dangerously-skip-permissions" }, resolveBin), /dash/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", resume: "--last" }, resolveBin), /session id/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", model: "a b" }, resolveBin), /model/);
-  assert.throws(() => buildTurnInvocation({ agent: "gemini", prompt: "x" }, resolveBin), /claude or codex/);
+  assert.throws(() => buildTurnInvocation({ agent: "gemini", prompt: "x" }, resolveBin), /claude, codex or antigravity/);
 });
 
 test("a thread resumes the same agent, hands off on a switch, and records every outcome", async (t) => {
@@ -137,17 +143,18 @@ test("a thread resumes the same agent, hands off on a switch, and records every 
   const failed = await runThreadTurn(root, { threadId: id, agent: "codex", prompt: "Fix the flaky one" }, { resolveBin, projectOnly: true });
   assert.equal(failed.turn.ok, false);
   assert.equal(failed.turn.error, "model overloaded");
-  assert.equal(failed.turn.postHandoffId, undefined);
+  assert.ok(failed.turn.postHandoffId, "failed turns leave their error for the next agent");
 
   delete process.env.FAKE_FAIL;
   const back = await runThreadTurn(root, { threadId: id, agent: "claude", prompt: "Take it from here" }, { resolveBin, projectOnly: true });
-  assert.equal(back.turn.handoffId, resumed.turn.postHandoffId, "after a failed turn the last checkpoint carries over");
+  assert.equal(back.turn.handoffId, failed.turn.postHandoffId, "after a failed turn its error checkpoint carries over");
   const opening = calls()[5].args.at(-1);
   assert.ok(!calls()[5].args.includes("--resume"), "returning to Claude after Codex starts fresh with the handoff");
-  for (const step of ["Cover the empty filter case", "Write the tests", "Also add the client name column"]) {
+  for (const step of ["Fix the flaky one", "Cover the empty filter case", "Write the tests"]) {
     assert.ok(opening.includes(step), `the handoff carries the earlier step: ${step}`);
   }
   assert.ok(!opening.includes(SECRET));
+  assert.ok(opening.includes("model overloaded"), "the next agent sees the failed turn error");
 
   const outcomes = readRouteOutcomes(root, join(root, ".snout"));
   assert.deepEqual(outcomes.map((o) => [o.harness, o.passed]), [["claude", true], ["claude", true], ["codex", true], ["codex", true], ["codex", false], ["claude", true]]);
@@ -181,4 +188,57 @@ test("a pre-aborted signal cancels runTurn immediately without spawning the agen
   assert.equal(res.exitCode, 130);
   assert.equal(res.error, "Turn cancelled.");
   assert.deepEqual(calls(), []);
+});
+test("Antigravity parses verified events, usage and bounded scrubbed tool details", () => {
+  const parse = (o) => parseAntigravityLine(JSON.stringify(o));
+  assert.deepEqual(parse({event:"init",conversation_id:"cccccccc-2222-3333-4444-555555555555"}), [{type:"session",sessionId:"cccccccc-2222-3333-4444-555555555555"}]);
+  const step = {step_type:"tool",tool_name:"read_file",tool_info:{parameters:{Path:SECRET+"\n"+"x".repeat(200)}}};
+  assert.deepEqual(parse({event:"step_update",step_update:{...step,state:"DONE"}}), []);
+  const tool = parse({event:"step_update",step_update:{...step,state:"ACTIVE"}})[0];
+  assert.equal(tool.name,"read_file"); assert.ok(tool.detail.length <= 160); assert.ok(!tool.detail.includes(SECRET));
+  const usage = {input_tokens:2673,cache_read_tokens:11360,output_tokens:220};
+  assert.deepEqual(parse({event:"step_update",step_update:{step_type:"agent_response",state:"DONE",usage}}), [{type:"usage",tokens:{input:2673,cacheRead:11360,cacheWrite:0,output:220},contextTokens:14033}]);
+  assert.equal(parse({event:"result",result:{status:"FAILED",error:SECRET}})[0].ok,false);
+  assert.ok(!parse({event:"result",result:{status:"FAILED",error:SECRET}})[0].error.includes(SECRET));
+  for (const junk of ["not json","[]","null"]) assert.deepEqual(parseAntigravityLine(junk),[]);
+});
+
+test("Antigravity invocation preserves -p adjacency, omits plan mode and resolves agy first", () => {
+  const names=[]; const resolve=(name)=>{names.push(name);return {file:process.execPath,args:[]}};
+  const request={agent:"antigravity",prompt:"hello",model:"gemini-4-neon-low"};
+  assert.deepEqual(buildTurnInvocation(request,resolve).args,["--output-format","stream-json","--model","gemini-4-neon-low","-p","hello"]);
+  assert.deepEqual(names,["agy"]);
+  assert.deepEqual(buildTurnInvocation({...request,write:true,resume:"abcdefgh-1234"},resolve).args,["--output-format","stream-json","--model","gemini-4-neon-low","--mode","accept-edits","--resume","abcdefgh-1234","-p","hello"]);
+  assert.ok(buildTurnInvocation(request,n=>n === "antigravity" ? {file:process.execPath,args:[]} : undefined));
+});
+
+test("Antigravity buffers interleaved deltas per step and all agent pairs switch with checkpoints", async (t) => {
+  const {root,resolveBin,calls}=fixture(t), events=[];
+  const summary=await runTurn(root,{agent:"antigravity",prompt:"hello"},{resolveBin,onEvent:e=>events.push(e)});
+  assert.equal(summary.ok,true); assert.deepEqual(events.filter(e=>e.type==="text").map(e=>e.text),["hello world","second block"]);
+  assert.equal(summary.contextTokens,14033); assert.equal(summary.tokens.input,2673);
+  for (const from of ["claude","codex","antigravity"]) for (const to of ["claude","codex","antigravity"]) {
+    const first=await runThreadTurn(root,{agent:from,prompt:"Keep the constraints"},{resolveBin,projectOnly:true});
+    const next=await runThreadTurn(root,{threadId:first.thread.id,agent:to,prompt:"Continue"},{resolveBin,projectOnly:true});
+    assert.equal(next.turn.ok,true);
+    if(from===to) assert.ok(calls().at(-1).args.includes(from==="codex" ? "resume" : "--resume"));
+    else { assert.equal(next.turn.handoffId,first.turn.postHandoffId); assert.ok(next.turn.handoffTokensEst>0); }
+  }
+  const controller=new AbortController();controller.abort();
+  assert.equal((await runTurn(root,{agent:"antigravity",prompt:"x"},{signal:controller.signal,resolveBin:()=>{throw Error("must not resolve")}})).exitCode,130);
+});
+
+test("a new thread picks the exact checkpoint, preserves constraints and refuses invalid pickup", async(t)=>{
+  const {root,resolveBin,calls}=fixture(t), snout=join(root,".snout");
+  const packet=writeHandoff(root,snout,{sourceHarness:"antigravity",sourceModel:"gemini-4-neon-high",objective:"Exact selected objective",hardConstraints:["Never change the schema"],decisions:["Use compact state"],changedFiles:["a.txt"],testStatus:{command:"npm test",result:"one failing test",passed:false}});
+  writeHandoff(root,snout,{objective:"Wrong latest checkpoint"});
+  writeFileSync(join(root,"a.txt"),"drift\n");
+  const result=await runThreadTurn(root,{agent:"claude",prompt:"Pick up",handoffId:packet.id},{resolveBin,projectOnly:true});
+  assert.equal(result.turn.handoffId,packet.id); assert.ok(result.turn.handoffTokensEst>0);
+  const prompt=calls().at(-1).args.at(-1);
+  for(const value of ["Exact selected objective","Never change the schema","one failing test","modified"]) assert.ok(prompt.includes(value),value);
+  const next=JSON.parse(readFileSync(join(snout,"handoffs",result.turn.postHandoffId+".json"),"utf8"));
+  assert.deepEqual(next.hardConstraints,packet.hardConstraints); assert.deepEqual(next.testStatus,packet.testStatus);
+  for(const handoffId of ["../escape","ho_missing123"]) await assert.rejects(runThreadTurn(root,{agent:"codex",prompt:"x",handoffId},{resolveBin,projectOnly:true}),/handoff/);
+  await assert.rejects(runThreadTurn(root,{agent:"codex",prompt:"x",handoffId:packet.id,threadId:result.thread.id},{resolveBin,projectOnly:true}),/combined/);
 });

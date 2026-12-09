@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig, resolvePaths, type Config } from "../config.js";
-import { listHandoffs, loadLatestHandoff, targetHandoff, writeHandoff } from "../context/handoff.js";
+import { isHandoffId, listHandoffs, loadLatestHandoff, targetHandoff, writeHandoff } from "../context/handoff.js";
 import { routeInProject, type ModelTier, type TaskShape } from "../context/route.js";
 import { MODEL_TIERS, recordRouteOutcome } from "../context/route-ledger.js";
 import { estimateTokens } from "../ledger/tokens.js";
@@ -44,7 +44,7 @@ export interface ThreadTurn {
   error?: string;
 }
 export interface Thread { v: 1; id: string; title: string; createdAt: string; updatedAt: string; turns: ThreadTurn[] }
-export interface ThreadTurnRequest { threadId?: string; agent: HarnessAgent; prompt: string; model?: string; write?: boolean }
+export interface ThreadTurnRequest { threadId?: string; handoffId?: string; agent: HarnessAgent; prompt: string; model?: string; write?: boolean }
 export interface ThreadOptions extends TurnOptions { config?: Config; projectOnly?: boolean }
 
 const THREAD_ID = /^th_[A-Za-z0-9_-]{8,40}$/;
@@ -92,9 +92,11 @@ export function threadTotals(thread: Thread) {
 
 export async function runThreadTurn(projectDir: string, request: ThreadTurnRequest, options: ThreadOptions = {}) {
   const { agent, prompt, model, write } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose claude or codex.");
+  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose claude, codex or antigravity.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (request.threadId !== undefined && !isThreadId(request.threadId)) throw new Error("Invalid thread id.");
+  if (request.handoffId !== undefined && !isHandoffId(request.handoffId)) throw new Error("Invalid handoff id.");
+  if (request.handoffId !== undefined && request.threadId !== undefined) throw new Error("A handoff id cannot be combined with a thread id.");
   const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });
   const storeRoot = !options.projectOnly && process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir;
   containedPath(storeRoot, paths.snoutDir);
@@ -109,9 +111,10 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
 
   // Same agent: its own session already holds the conversation. Another agent: open with the handoff.
   const resume = last?.agent === agent && last.sessionId ? last.sessionId : undefined;
-  // A failed last turn leaves no checkpoint; the one before it still describes the work.
-  const checkpoint = resume ? undefined : checkpointBefore(thread);
+  // Use the latest checkpoint, including any failed turn and its unresolved error.
+  const checkpoint = resume ? undefined : request.handoffId ?? checkpointBefore(thread);
   const loaded = checkpoint ? loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: checkpoint, cfg }) : null;
+  if (request.handoffId && !loaded) throw new Error("No handoff found with that id.");
   const handoff = loaded && targetHandoff(agent, loaded, paths.projectDir, cfg, paths.snoutDir);
   const fullPrompt = handoff ? `${handoff.prompt}\n\nTask:\n${prompt}` : prompt;
 
@@ -137,22 +140,25 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
       promptTokensEst: estimateTokens(Buffer.byteLength(fullPrompt), "resume.md") });
   } catch { /* The ledger is a receipt; a full disk cannot lose the turn. */ }
 
-  if (summary.ok) {
+  if (summary.exitCode !== 130) {
     try {
       // Prefer the checkpoint the agent's own Snout hooks wrote during the turn.
       const after = listHandoffs(paths.snoutDir, { cfg }).find((p) => projectHarness(p.sourceHarness) === agent);
-      if (after && Date.parse(after.createdAt) >= startedAt && (after.id !== previous?.id || after.createdAt !== previous.createdAt)) {
-        turn.postHandoffId = after.id;
-      } else {
+      const hooked = after && Date.parse(after.createdAt) >= startedAt && (after.id !== previous?.id || after.createdAt !== previous.createdAt) ? after : undefined;
+      {
         const { dirty, branch } = workingState(paths.projectDir);
         // The title alone loses the middle of the thread: carry each earlier request and answer forward.
         const before = checkpointBefore(thread);
-        const carried = before ? loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: before, cfg })?.packet.decisions.map((d) => d.text) ?? [] : [];
+        const prior = before ? loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: before, cfg })?.packet : loaded?.packet;
+        const carried = prior?.decisions ?? [];
         const step = `${agent}: ${safeText(scrub(prompt.trim()), 60)} → ${safeText(scrub(summary.reply.trim()), 45) || "(no reply)"}`;
         turn.postHandoffId = writeHandoff(paths.projectDir, paths.snoutDir, {
           sourceHarness: agent, sourceModel: summary.model, objective: thread.title, branch,
-          decisions: [step, ...carried].slice(0, MAX_STEPS),
-          changedFiles: [...dirty].filter((file) => !inside(paths.snoutDir, resolve(paths.projectDir, file))),
+          decisions: [step, ...(hooked?.decisions ?? []), ...carried].slice(0, MAX_STEPS),
+          hardConstraints: [...(hooked?.hardConstraints ?? []), ...(prior?.hardConstraints ?? [])], testStatus: hooked?.testStatus ?? prior?.testStatus,
+          unresolvedErrors: [...(summary.error ? [summary.error] : []), ...(hooked?.unresolvedErrors ?? []), ...(prior?.unresolvedErrors ?? [])], openTasks: hooked?.openTasks ?? prior?.openTasks,
+          triedAndFailed: [...(hooked?.triedAndFailed ?? []), ...(prior?.triedAndFailed ?? [])], nextPointers: hooked?.nextPointers ?? prior?.nextPointers,
+          changedFiles: [...new Set([...dirty, ...(hooked?.changedFiles.map((f) => f.path) ?? []), ...(prior?.changedFiles.map((f) => f.path) ?? [])])].filter((file) => !inside(paths.snoutDir, resolve(paths.projectDir, file))),
         }, { cfg }).id;
       }
     } catch { /* No checkpoint: the next agent starts from the project as it is. */ }

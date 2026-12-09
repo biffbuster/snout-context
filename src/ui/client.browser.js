@@ -4,8 +4,9 @@ const token = document.querySelector('meta[name="snout-token"]').content;
 const content = $("content"), dialog = $("dialog"), status = $("status");
 const names = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"};
 const kinds = ["fact","decision","gotcha","convention","command","preference"];
-const views = {overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
-let tab = "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
+const views = {chat:["New task","Chat with Claude Code, Codex or Antigravity. Snout carries the work when you switch."],overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
+// Pages without the workbench thread rail start on the shared session hub.
+let tab = $("thread-rail") ? "chat" : "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
 let chainStrip, overviewMetrics, sessionStream, sessionSignature;
 const relayTurns = [];
 const num = (n) => Number(n || 0).toLocaleString();
@@ -34,6 +35,12 @@ function aiIcon(agent) {
     auto: [["path",{d:"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2Z",fill:"none",stroke:"currentColor","stroke-width":1.7}], ["circle",{cx:12,cy:12,r:2}]],
   };
   const key = Object.hasOwn(marks,agent) ? agent : "auto", cls = "ai-logo ai-logo-"+key;
+  // Providers with a published mark use it, served from loopback with the UI.
+  const brand = {claude:"claude",codex:"openai",antigravity:"antigravity"}[key];
+  if (brand) {
+    const img = el("img",cls); img.src = "/brand/"+brand+".png"; img.alt = ""; img.width = 20; img.height = 20; img.setAttribute("aria-hidden","true");
+    return img;
+  }
   if (typeof document.createElementNS !== "function") {
     const fallback = el("span",cls,{claude:"C",codex:"CX",gemini:"G",antigravity:"A",cursor:"CU",vscode:"VS",auto:"S"}[key]);
     fallback.setAttribute("aria-hidden","true");
@@ -107,8 +114,12 @@ const drift = (d) => {
   return badge(n ? n + (n === 1 ? " file drifted" : " files drifted") : changed ? "Branch / HEAD changed" : "SHA-256 clean",changed ? "warn" : "good");
 };
 function head() {
-  const label = views[tab];
-  $("heading").replaceChildren(el("div","",el("h1","",label[0]),el("p","",label[1])));
+  const label = tab === "chat" && chat.view ? [chat.view.thread.title,chatSubtitle()] : views[tab];
+  $("heading").replaceChildren(el("div","",el("h1","",label[0]),tab === "chat" && chat.view ? chainLine() : el("p","",label[1])));
+  const panel = $("panel");
+  if (panel) panel.hidden = tab !== "chat" || !chat.panelOpen;
+  $("main")?.classList?.toggle("chat-mode",tab === "chat");
+  $("meter")?.replaceChildren(...(tab === "chat" ? meter() : []));
   document.querySelectorAll("[data-tab]").forEach((b) => b.dataset.tab === tab ? b.setAttribute("aria-current","page") : b.removeAttribute("aria-current"));
 }
 function project(data) {
@@ -196,12 +207,18 @@ function sessionFiles(session) {
   })) : empty("No file changes recorded.");
 }
 function checkpointTurn(session) {
-  const notes = [["Hard constraints",session.hardConstraints],["Tried & failed",session.triedAndFailed]].filter(([,items]) => items.length);
+  const decisions = (session.decisions || []).map((d) => typeof d === "string" ? d : d?.text).filter(Boolean);
+  const notes = [["Hard constraints",session.hardConstraints],["Unresolved errors",session.unresolvedErrors || []],["Tried & failed",session.triedAndFailed]].filter(([,items]) => items.length);
   return el("article","thread-turn checkpoint-turn",
-    el("div","turn-heading",aiBadge(session.sourceHarness),badge("Checkpoint · ~"+num(session.tokensEst)+" tok"),drift(session.drift)),
+    el("div","turn-heading",aiBadge(session.sourceHarness),session.sourceModel ? badge(session.sourceModel) : null,badge("Checkpoint · ~"+num(session.tokensEst)+" tok (est.)"),drift(session.drift)),
     description((session.branch || "No git branch")+" · "+date(session.updatedAt)),el("p","turn-objective text",session.objective),
+    decisions.length ? el("div","stack",el("h3","","Decisions carried forward"),el("ul","file-list",decisions.map((s) => el("li","text",s)))) : null,
     session.changedFiles.length ? sessionFiles(session) : null,
     session.testStatus ? el("div","actions",badge(session.testStatus.command,session.testStatus.passed ? "good" : "bad"),description(session.testStatus.passed ? "Last test passed" : "Last test failed"),description(session.testStatus.result)) : null,
+    button("Continue in Chat",() => {
+      if (chat.controller) { say("Stop the running turn first.",true); return; }
+      resetChat(null); chat.seedHandoff = session; return openTab("chat");
+    },"primary"),
     notes.length ? el("details","turn-notes",el("summary","","Constraints & attempts"),notes.map(([title,items]) =>
       el("div","stack",el("h3","",title),el("ul","file-list",items.map((s) => el("li","text",s)))))) : null);
 }
@@ -397,7 +414,7 @@ function showHandoffs(data,profiles) {
   const preview = el("div","stack");
   function render(result) {
     const output = el("pre","receipt",result.prompt);
-    preview.replaceChildren(el("div","row",badge("~"+num(result.tokensEst)+" tokens","pink"),drift(result.drift)),output,
+    preview.replaceChildren(el("div","row",badge("~"+num(result.tokensEst)+" tokens (est.)","pink"),drift(result.drift)),output,
       el("div","actions",button("Copy resume prompt",() => copy(result.prompt),"primary")));
   }
   async function prepare() {
@@ -631,6 +648,309 @@ function showAudit(data) {
     ])) : empty("No cross-harness instruction overlaps found.")),card("Flagged files",findings),
     el("details","card",el("summary","","Restore archived files ("+num(data.archives.length)+")"),el("div","line",restore))));
 }
+// Chat: one thread per task, any mix of agents. Turns stream as JSON lines from the local harness.
+const chat = {seedHandoff:null,id:null,view:null,threads:[],agents:[],profiles:null,live:[],history:new Map(),controller:null,panelOpen:true,panelTab:"context",agent:"auto",model:"",write:false,draft:"",input:null,log:null};
+try { if (localStorage.getItem("snout-panel") === "closed") chat.panelOpen = false; } catch { /* The panel stays open without local storage. */ }
+// #thread=<id> opens a thread directly: a link the desktop shell can deep-link to.
+if (typeof location === "object" && /^#thread=th_[A-Za-z0-9_-]{8,40}$/.test(location.hash)) chat.id = location.hash.slice(8);
+const agentNames = {claude:"Claude",codex:"Codex",antigravity:"Antigravity",auto:"Auto"};
+const agentName = (a) => agentNames[a] || name(a);
+const short = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + "k" : String(n || 0);
+const seconds = (ms) => ms >= 60000 ? Math.floor(ms / 60000) + "m " + Math.round(ms % 60000 / 1000) + "s" : Math.max(1,Math.round(ms / 1000)) + "s";
+const clock = (v) => v && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : "";
+function chatSubtitle() {
+  const t = chat.view?.totals;
+  if (!t) return views.chat[1];
+  return t.turns + (t.turns === 1 ? " turn" : " turns") + " · " + t.agents.map(agentName).join(" → ") + (t.handoffs ? " · " + t.handoffs + (t.handoffs === 1 ? " handoff" : " handoffs") : "");
+}
+/** The models a task moved through, in order, with what switching kept out of the next prompt. */
+function chainLine() {
+  const turns = chat.view.thread.turns, steps = [];
+  for (const t of turns) if (steps.at(-1) !== t.agent) steps.push(t.agent);
+  const saved = notResent();
+  return el("p","chain",...steps.flatMap((a,i) => [i ? el("span","chain-sep","→") : null,aiIcon(a),el("span","",agentName(a))]),
+    el("span","chain-sep","·"),el("span","",turns.length + (turns.length === 1 ? " turn" : " turns")),
+    saved ? el("span","chain-sep","·") : null,saved ? el("span","saving",short(saved) + " tokens not resent") : null);
+}
+/** Context the previous model was carrying at each switch, minus the checkpoint sent instead. Only where the agent reported it. */
+function notResent() {
+  const turns = chat.view?.thread.turns || [];
+  return turns.reduce((sum,t,i) => sum + (t.handoffId && turns[i - 1]?.contextTokens ? Math.max(0,turns[i - 1].contextTokens - (t.handoffTokensEst || 0)) : 0),0);
+}
+function lastContext() {
+  for (let i = chat.live.length - 1; i >= 0; i--) if (chat.live[i].contextTokens) return chat.live[i].contextTokens;
+  const turns = chat.view?.thread.turns || [];
+  for (let i = turns.length - 1; i >= 0; i--) if (turns[i].contextTokens) return turns[i].contextTokens;
+  return 0;
+}
+function meter() {
+  const ctx = lastContext(), fill = el("span","meter-fill");
+  // A 200k-token window is the common ceiling; the bar is a guide, the number is what the agent reported.
+  if (fill.style) fill.style.width = Math.min(100,Math.round(ctx / 2000)) + "%";
+  const b = el("button","meter-btn",el("span","meter-bar",fill),el("span","mono",ctx ? short(ctx) + " context" : "No context yet"),el("span","sep","·"),el("span","mono",money(chat.view?.totals.costUsd || 0)));
+  b.type = "button"; b.setAttribute("aria-pressed",String(chat.panelOpen)); b.setAttribute("aria-label","Show what the model sees");
+  b.addEventListener("click",togglePanel);
+  return [b];
+}
+function togglePanel() {
+  chat.panelOpen = !chat.panelOpen;
+  try { localStorage.setItem("snout-panel",chat.panelOpen ? "open" : "closed"); } catch { /* This session keeps the choice. */ }
+  head(); renderPanel();
+}
+function resetChat(id) {
+  if (chat.id && chat.live.length) chat.history.set(chat.id,chat.live);
+  chat.seedHandoff = null;
+  chat.id = id; chat.view = null; chat.live = id ? chat.history.get(id) || [] : [];
+}
+async function loadChat(run) {
+  const [list,profiles] = await Promise.all([api("/api/threads"),chat.profiles ? null : api("/api/profiles").catch(() => null),
+    overview ? null : loadOverview().catch(() => null),hub ? null : loadHub().catch(() => null)]);
+  if (run !== ticket) return;
+  chat.threads = list.threads; chat.agents = list.agents;
+  if (profiles) chat.profiles = profiles;
+  if (chat.id && !chat.controller) chat.view = await api("/api/thread?id=" + encodeURIComponent(chat.id));
+  if (run !== ticket) return;
+  head(); renderThreadRail(); renderChat(); renderPanel();
+}
+function renderThreadRail() {
+  const rail = $("thread-rail");
+  if (!rail) return;
+  if (!chat.threads.length) { rail.replaceChildren(el("p","rail-empty","Threads you start show up here, across every model.")); return; }
+  rail.replaceChildren(...chat.threads.map((t) => {
+    const item = el("button","thread-item",el("span","thread-title",t.title),
+      el("span","thread-meta",el("span","thread-logos",...t.agents.map((a) => aiIcon(a))),
+        el("span","grow",t.turns + (t.turns === 1 ? " turn" : " turns") + (t.ok ? "" : " · last turn failed")),
+        el("span","mono",t.unpriced === t.turns ? "–" : money(t.costUsd))));
+    item.type = "button"; item.setAttribute("aria-pressed",String(t.id === chat.id));
+    item.addEventListener("click",() => openThread(t.id));
+    return item;
+  }));
+}
+function openThread(id) {
+  if (chat.controller) { say("Stop the running turn first.",true); return; }
+  resetChat(id);
+  return tab === "chat" ? load() : openTab("chat");
+}
+function userBubble(live) {
+  return el("div","msg-user",el("div","bubble text",live.prompt),el("span","msg-meta","You · " + clock(live.at) + " · to " + agentName(live.requested)));
+}
+function statusBadge(state) {
+  return el("span","turn-status " + state,{working:"Working",done:"Done",failed:"Failed",stopped:"Stopped"}[state]);
+}
+function agentHead(agent, model, tier, state, at) {
+  return el("div","msg-head",el("strong","",agentName(agent)),model || tier ? el("span","chip mono",[model,tier].filter(Boolean).join(" · ")) : null,statusBadge(state),at ? el("span","msg-time",clock(at)) : null);
+}
+function turnMeta(t) {
+  const parts = [];
+  if (t.contextTokens) parts.push(short(t.contextTokens) + " context");
+  if (t.tokens) parts.push(short(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite) + " in · " + short(t.tokens.output) + " out (model-reported)");
+  if (t.costUsd !== undefined) parts.push(money(t.costUsd));
+  if (t.durationMs) parts.push(seconds(t.durationMs));
+  return el("div","msg-foot",...parts.map((p) => el("span","mono",p)));
+}
+function handoffCard(turn, prev) {
+  const sent = turn.handoffTokensEst ? "~" + num(turn.handoffTokensEst) + "-token (est.) checkpoint" : "A checkpoint";
+  return el("div","snout-event",el("span","snout-event-icon",prev ? aiIcon(prev.agent) : null,el("span","chain-sep","→"),aiIcon(turn.agent)),
+    el("div","snout-event-text",el("strong","","Snout handed this task from " + (prev ? agentName(prev.agent) : "the last model") + " to " + agentName(turn.agent)),
+      el("span","",sent + (prev?.contextTokens ? " instead of the " + short(prev.contextTokens) + " tokens " + agentName(prev.agent) + " was carrying" : " instead of the whole conversation"))),
+    button("View handoff",() => { chat.panelOpen = true; chat.panelTab = "handoff"; head(); renderPanel(); },"ghost"));
+}
+const toolPill = (t) => el("span","tool-pill",el("span","tool-name",t.name),t.detail ? el("span","mono tool-detail",t.detail) : null);
+function receiptBlocks(turn, prev) {
+  return [...(turn.handoffId ? [handoffCard(turn,prev)] : []),
+    el("div","msg-agent",el("div","msg-avatar",aiIcon(turn.agent)),el("div","msg-body",agentHead(turn.agent,turn.model,turn.tier,turn.ok ? "done" : "failed",turn.ts),
+      turn.error ? el("p","turn-error",turn.error) : null,turnMeta(turn)))];
+}
+function liveBlocks(live) {
+  const agent = live.turn?.agent || live.agent || "auto";
+  const blocks = [userBubble(live)];
+  if (live.route) blocks.push(el("div","route-note",aiIcon("auto"),el("span","","Snout picked " + agentName(live.route.agent) + (live.route.model ? " · " + live.route.model : "") + " (" + live.route.tier + ") for this " + live.route.shape.replace("-"," ") + " task." + (live.route.calibrationReason ? " " + live.route.calibrationReason : ""))));
+  if (live.turn?.handoffId) blocks.push(handoffCard(live.turn,chat.view?.thread.turns[live.index - 1]));
+  const tools = el("div","tool-pills",...live.tools.map(toolPill)), text = el("div","msg-text",...live.texts.map((t) => el("p","",t)));
+  live.nodes = {tools,text};
+  blocks.push(el("div","msg-agent",el("div","msg-avatar",aiIcon(agent)),el("div","msg-body",
+    agentHead(agent,live.turn?.model || live.model,live.turn?.tier || live.route?.tier,live.state,live.turn?.ts),tools,text,
+    live.error ? el("p","turn-error",live.error) : null,live.turn ? turnMeta(live.turn) : null)));
+  return blocks;
+}
+function welcome() {
+  return el("div","chat-welcome",el("h2","","What should we work on?"),
+    el("p","","Pick Claude Code, Codex or Antigravity, or let Snout route each message to the cheapest tier that has worked here."),
+    el("p","","Switch models mid-task. The next one opens with a checkpoint of the work, not the whole chat."));
+}
+function scrollLog() { if (chat.log) chat.log.scrollTop = chat.log.scrollHeight; }
+function renderChat() {
+  if (tab !== "chat") return;
+  const turns = chat.view?.thread.turns || [], log = el("div","chat-log");
+  const live = new Map(chat.live.filter((t) => t.index !== undefined).map((t) => [t.index,t]));
+  if (!turns.length && !chat.live.length) log.append(welcome());
+  if (turns.some((_,i) => !live.has(i))) log.append(el("p","receipt-note","Earlier turns show what ran and what it cost. Their prompts and replies stay in each agent's own transcript."));
+  turns.forEach((turn,i) => log.append(...(live.has(i) ? liveBlocks(live.get(i)) : receiptBlocks(turn,turns[i - 1]))));
+  for (const t of chat.live) if (t.index === undefined) log.append(...liveBlocks(t));
+  chat.log = log;
+  content.replaceChildren(el("div","chat",log,composer()));
+  scrollLog();
+}
+function modelOptions(agent) {
+  if (agent === "auto") return [["","Cheapest tier that works"]];
+  const saved = chat.profiles?.routeProfiles?.[agent] || {}, preset = chat.profiles?.suggested?.[agent] || {}, seen = new Set(), out = [["","Default model"]];
+  for (const tier of ["fast","balanced","deep"]) {
+    const model = saved[tier] || preset[tier];
+    if (model && !seen.has(model)) { seen.add(model); out.push([model,model + " · " + tier]); }
+  }
+  return out;
+}
+function composer() {
+  const box = textarea("Ask Claude Code, Codex or Antigravity. Enter sends, Shift+Enter adds a line.",16000,chat.draft);
+  box.className = "composer-input"; box.rows = 2;
+  box.addEventListener("input",() => { chat.draft = box.value; });
+  box.addEventListener("keydown",(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendTurn(); } });
+  chat.input = box;
+  const agentPick = select([["auto","Auto · Snout picks"],...chat.agents.map((a) => [a,name(a)])],chat.agent);
+  const modelPick = select(modelOptions(chat.agent),chat.model), logo = el("span","pick-logo",aiIcon(chat.agent));
+  agentPick.setAttribute("aria-label","Model provider"); modelPick.setAttribute("aria-label","Model");
+  modelPick.disabled = chat.agent === "auto";
+  agentPick.addEventListener("change",() => {
+    chat.agent = agentPick.value; chat.model = ""; logo.replaceChildren(aiIcon(chat.agent));
+    modelPick.replaceChildren(...select(modelOptions(chat.agent)).children); modelPick.value = ""; modelPick.disabled = chat.agent === "auto";
+  });
+  modelPick.addEventListener("change",() => { chat.model = modelPick.value; });
+  const write = el("input"); write.type = "checkbox"; write.checked = chat.write;
+  write.addEventListener("change",() => {
+    if (!write.checked) { chat.write = false; return; }
+    write.checked = false;
+    confirm("Let agents edit files in this project? Claude and Antigravity accept edits and Codex runs in its workspace-write sandbox. Anything else that needs approval stays blocked.",
+      async () => { chat.write = true; write.checked = true; });
+  });
+  const action = chat.controller ? button("Stop",() => chat.controller?.abort(),"danger") : button("Send",sendTurn,"primary send");
+  const hint = !chat.agents.length ? "Install the claude, codex or agy CLI to chat from here."
+    : chat.agent === "auto" ? "Auto sends each message to the cheapest tier that has passed this kind of task here."
+    : "Switching models keeps the task: the next model gets Snout's checkpoint.";
+  const seed = chat.seedHandoff;
+  const banner = seed ? el("div","seed-handoff row",aiBadge(seed.sourceHarness),seed.sourceModel ? badge(seed.sourceModel) : null,
+    badge("~"+num(seed.tokensEst)+" tok (est.)"),drift(seed.drift),button("Dismiss checkpoint",() => { chat.seedHandoff = null; renderChat(); })) : null;
+  return el("div","composer",banner,el("p","composer-hint",hint),el("div","composer-box",box,
+    el("div","composer-row",el("label","toggle",write,"Can edit files"),el("div","composer-pick",logo,agentPick,modelPick),action)));
+}
+async function sendTurn() {
+  const prompt = (chat.input?.value || "").trim();
+  if (!prompt || chat.controller) return;
+  if (prompt.startsWith("-")) { say("A message cannot start with a dash.",true); return; }
+  const live = {prompt,requested:chat.agent,agent:chat.agent === "auto" ? null : chat.agent,model:chat.model || null,at:new Date().toISOString(),tools:[],texts:[],state:"working",contextTokens:0};
+  const controller = new AbortController();
+  chat.live.push(live); chat.draft = ""; chat.controller = controller;
+  say(""); head(); renderChat(); renderPanel();
+  const body = {prompt,agent:chat.agent,...(chat.model ? {model:chat.model} : {}),...(chat.id ? {threadId:chat.id} : chat.seedHandoff ? {handoffId:chat.seedHandoff.id} : {}),...(chat.write ? {write:true,confirmed:true} : {})};
+  let started = false;
+  try {
+    const r = await fetch("/api/threads/turn",{method:"POST",headers:{"X-Snout-Token":token,"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",signal:controller.signal});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "The turn could not start."); }
+    started = true; chat.seedHandoff = null;
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value,{stream:true});
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        const line = buffer.slice(0,at); buffer = buffer.slice(at + 1);
+        if (line.trim()) onTurnLine(live,JSON.parse(line));
+      }
+    }
+  } catch (e) {
+    const stopped = controller.signal.aborted;
+    if (live.state === "working") { live.state = stopped ? "stopped" : "failed"; live.error = stopped ? "Stopped. Snout records this turn as not finished." : e.message; }
+    if (!started && !stopped) { chat.live.pop(); chat.draft = prompt; say(e.message,true); }
+  } finally {
+    if (live.state === "working") { live.state = "failed"; live.error ||= "The connection closed before the turn finished."; }
+    chat.controller = null;
+    await syncAfterTurn(live);
+    if (tab === "chat") { head(); renderThreadRail(); renderChat(); renderPanel(); }
+  }
+}
+/** A stopped turn sends no final line; find the receipt the server saved for it. */
+async function syncAfterTurn(live) {
+  try {
+    if (live.state === "stopped") await new Promise((done) => setTimeout(done,400));
+    const list = await api("/api/threads");
+    chat.threads = list.threads; chat.agents = list.agents;
+    if (live.index !== undefined || !chat.live.includes(live)) return;
+    const id = chat.id || chat.threads.find((t) => Date.parse(t.updatedAt) >= Date.parse(live.at))?.id;
+    if (!id) return;
+    chat.id = id; chat.view = await api("/api/thread?id=" + encodeURIComponent(id));
+    const turns = chat.view.thread.turns;
+    if (turns.length && Date.parse(turns.at(-1).ts) >= Date.parse(live.at)) live.index = turns.length - 1;
+  } catch { /* The rail catches up on the next load. */ }
+}
+function onTurnLine(live, msg) {
+  if (msg.type === "route") { live.route = msg; live.agent = msg.agent; live.model = msg.model; renderChat(); return; }
+  if (msg.type === "error") { live.state = "failed"; live.error = msg.error; return; }
+  if (msg.type === "done") {
+    live.turn = msg.turn; live.agent = msg.turn.agent; live.state = msg.turn.ok ? "done" : "failed"; live.error = msg.turn.error;
+    live.index = msg.thread.turns.length - 1; chat.id = msg.thread.id;
+    chat.view = {thread:msg.thread,totals:msg.totals,checkpoint:msg.checkpoint,routeOutcomes:msg.routeOutcomes};
+    return;
+  }
+  const e = msg.event;
+  if (!e || !live.nodes) return;
+  if (e.type === "tool") { live.tools.push(e); live.nodes.tools.append(toolPill(e)); }
+  else if (e.type === "text") { live.texts.push(e.text); live.nodes.text.append(el("p","",e.text)); }
+  else if (e.type === "usage" && e.contextTokens) { live.contextTokens = e.contextTokens; $("meter")?.replaceChildren(...meter()); }
+  else if (e.type === "error") live.error = e.message;
+  scrollLog();
+}
+function renderPanel() {
+  const panel = $("panel");
+  if (!panel) return;
+  panel.hidden = tab !== "chat" || !chat.panelOpen;
+  if (panel.hidden) return;
+  const top = el("div","panel-head",el("div","panel-title",el("strong","","What the model sees"),
+    el("small","",chat.controller ? "Updating live" : chat.view ? "This thread" : "Start a thread to fill this in")),button("Close",togglePanel,"ghost"));
+  const tabs = el("div","panel-tabs",...[["context","Context"],["handoff","Handoff"],["cost","Cost"]].map(([id,label]) => {
+    const b = el("button","panel-tab",label); b.type = "button"; b.setAttribute("aria-pressed",String(chat.panelTab === id));
+    b.addEventListener("click",() => { chat.panelTab = id; renderPanel(); });
+    return b;
+  }));
+  const body = chat.panelTab === "handoff" ? handoffPanel() : chat.panelTab === "cost" ? costPanel() : contextPanel();
+  panel.replaceChildren(top,tabs,el("div","panel-body",...body));
+}
+const stat = (label, value, caption) => el("div","panel-stat",el("span","label",label),el("strong","mono big",value),el("small","",caption));
+const section = (title, ...body) => el("div","panel-section",el("h3","",title),...body);
+const panelRow = (...cells) => el("div","panel-row",...cells);
+function contextPanel() {
+  const view = chat.view, ctx = lastContext(), last = view?.thread.turns.at(-1), totals = view?.totals;
+  return [
+    stat("Sent on the last model call",ctx ? num(ctx) : "–",ctx ? "tokens (model-reported)" : last?.agent === "codex" ? "Codex reports tokens per turn, not per call" : "Appears with the first reply"),
+    view?.checkpoint ? stat("Checkpoint the next model opens with","~" + num(view.checkpoint.tokensEst),"tokens (estimate), instead of the whole conversation") : null,
+    notResent() ? stat("Not resent on switches",num(notResent()),"tokens the previous model was carrying, minus the checkpoint sent instead") : null,
+    totals ? section("THIS THREAD: MODEL-REPORTED TOKENS",...[["Fresh input",totals.tokens.input],["Read from cache",totals.tokens.cacheRead],["Written to cache",totals.tokens.cacheWrite],["Output",totals.tokens.output]].map(([k,v]) => panelRow(el("span","grow",k),el("span","mono",num(v))))) : null,
+    section("WHAT SNOUT DOES",el("p","note","Same model: resumes its own session. New model: opens with a checkpoint of the goal, recent steps, changed files and test command. Every turn's outcome feeds the routing ledger.")),
+  ].filter(Boolean);
+}
+function handoffPanel() {
+  const cp = chat.view?.checkpoint;
+  if (!cp) return [empty("A checkpoint appears after the first finished turn. It is what the next model opens with.")];
+  return [
+    panelRow(el("span","mono grow",cp.id),drift(cp.drift)),
+    section("GOAL",el("p","text",cp.objective)),
+    section("STEPS CARRIED",cp.steps.length ? el("ol","timeline",...cp.steps.map((s) => el("li","text",s))) : empty("No steps yet.")),
+    section("CHANGED FILES",cp.changedFiles.length ? el("ul","file-list",...cp.changedFiles.map((f) => el("li","mono",f))) : empty("No files changed.")),
+    cp.testStatus ? section("TEST",panelRow(el("span","mono grow",cp.testStatus.command),badge(cp.testStatus.passed ? "Passed" : "Not passing",cp.testStatus.passed ? "good" : "warn"))) : null,
+    el("p","note","~" + num(cp.tokensEst) + " tokens (estimate). Files are checked for drift before every switch."),
+  ].filter(Boolean);
+}
+function costPanel() {
+  const view = chat.view;
+  if (!view) return [empty("Costs appear with the first reply.")];
+  const t = view.totals, outcomes = Object.entries(view.routeOutcomes || {});
+  return [
+    stat("This thread",money(t.costUsd),t.turns + (t.turns === 1 ? " turn" : " turns") + (t.unpriced ? " · " + t.unpriced + " unpriced" : "")),
+    section("TURNS",...view.thread.turns.map((turn) => panelRow(aiIcon(turn.agent),el("span","grow",(turn.model || agentName(turn.agent)) + " · " + turn.tier),
+      badge(turn.ok ? "done" : "failed",turn.ok ? "good" : "bad"),el("span","mono",turn.costUsd === undefined ? "unpriced" : money(turn.costUsd))))),
+    section("WHAT HAS PASSED HERE",...(outcomes.length ? outcomes.map(([shape,s]) => panelRow(el("span","grow",shape.replace("-"," ")),el("span","mono",s.passes + "/" + s.attempts),s.recommendedFloor ? badge("floor " + s.recommendedFloor,"warn") : null)) : [empty("Outcomes build up as turns finish.")])),
+    el("p","note","API list prices. On a Claude or ChatGPT plan this is what the same work would cost on the API."),
+  ];
+}
 async function loadOverview() { overview = await api("/api/overview"); project(overview); return overview; }
 async function loadHub() {
   [hub,onboarding,hubProfile] = await Promise.all([api("/api/sessions"),api("/api/onboarding"),api("/api/profile")]);
@@ -641,7 +961,9 @@ async function load() {
   const run = ++ticket, selected = tab;
   say("Loading…"); head();
   try {
-    if (selected === "overview") {
+    if (selected === "chat") {
+      await loadChat(run);
+    } else if (selected === "overview") {
       const [data] = await Promise.all([loadOverview(),loadHub()]);
       if (run === ticket) {
         showOverview(data);
@@ -667,8 +989,14 @@ $("refresh").addEventListener("click",() => {
   void load();
 });
 $("setup")?.addEventListener("click",() => { void openSetup().catch((e) => say(e.message,true)); });
+$("new-task")?.addEventListener("click",() => {
+  if (chat.controller) { say("Stop the running turn first.",true); return; }
+  resetChat(null);
+  void (tab === "chat" ? load() : openTab("chat")).then(() => chat.input?.focus?.());
+});
+// Warm charcoal is the workbench's home; light stays one click away.
 let theme = "dark";
-try { if (localStorage.getItem("snout-theme") === "light") theme = "light"; } catch { /* Theme still works when local storage is disabled. */ }
+try { const saved = localStorage.getItem("snout-theme"); if (saved === "light" || saved === "dark") theme = saved; } catch { /* Theme still works when local storage is disabled. */ }
 function applyTheme() {
   document.documentElement?.setAttribute("data-theme",theme);
   const control = $("theme");
