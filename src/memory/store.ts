@@ -21,7 +21,6 @@ import { spawnSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { writeAtomic } from "../util/atomic.js";
-import { readPrefs } from "./prefs.js";
 import { indexedRecords, indexFileFor, type RecordKind } from "./sqlite.js";
 import { indexForms } from "./retrieve.js";
 
@@ -350,8 +349,21 @@ export function deleteObservation(s: Stores, id: string): Observation | null {
   return o;
 }
 
+function readLegacyPrefs(snoutDir: string): Array<{ text: string; session?: string }> {
+  const file = join(snoutDir, "memory", "preferences.json");
+  if (!existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { prefs?: Array<{ text?: unknown; session?: unknown }> };
+    return Array.isArray(parsed?.prefs)
+      ? parsed.prefs.flatMap((p) => (typeof p?.text === "string" && p.text.trim() ? [{ text: p.text, ...(typeof p.session === "string" ? { session: p.session } : {}) }] : []))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Moves the preferences Jev saved (.snout/memory/preferences.json) into the private store. They
+ * Moves legacy preferences (.snout/memory/preferences.json) into the private store. They
  * are what one person said about how they work, so they become private, not shared. Idempotent:
  * running it again adds nothing. The old file is left in place.
  */
@@ -359,7 +371,7 @@ export function migratePrefs(snoutDir: string, s: Stores, user: string | null, n
   if (!user) return [];
   const before = new Set(listObservations(s).map((o) => o.id));
   const out: Observation[] = [];
-  for (const p of readPrefs(snoutDir)) {
+  for (const p of readLegacyPrefs(snoutDir)) {
     const o = addObservation(s, user, { kind: "preference", text: p.text, scope: "private", via: "migrate:prefs", session: p.session }, now);
     if (!before.has(o.id)) out.push(o);
   }

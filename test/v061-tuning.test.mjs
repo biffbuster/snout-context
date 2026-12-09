@@ -73,7 +73,7 @@ test("default help shows the core workflow and both full-help forms expose diagn
   assert.match(normal, /init [^\n]*desktop/);
   const advanced = f.run(["help", "--all"]);
   assert.equal(f.run(["--help", "--all"]), advanced);
-  for (const name of ["replay", "scan", "explain", "allow", "doctor", "economics", "symbols", "docs", "map", "import", "coach", "output", "apply", "fast", "statusline", "reset"]) {
+  for (const name of ["scan", "explain", "allow", "doctor", "economics", "symbols", "docs", "import", "output", "apply", "fast", "statusline", "reset"]) {
     assert.ok(!normal.includes("snout " + name), name);
     assert.ok(advanced.includes("snout " + name), name);
   }

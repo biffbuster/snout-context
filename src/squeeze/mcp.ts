@@ -81,7 +81,7 @@ function trimJson(v: unknown, depth = 0): unknown {
     const rest = v.slice(KEEP_ITEMS);
     const index = rest.length <= MAX_INDEX ? rest.map(indexLine) : [];
     if (index.length && index.every((l) => l !== null)) {
-      kept.push(`… ${rest.length} more items (${v.length} total), one line each; full items in the saved result:`, ...(index as string[]));
+      kept.push(`… ${rest.length} more items (${v.length} total), all indexed below by naming fields (one line each; full raw items in saved file):`, ...(index as string[]));
     } else kept.push(`… ${rest.length} more items (${v.length} total)`);
     return kept;
   }

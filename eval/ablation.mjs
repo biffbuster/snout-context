@@ -20,8 +20,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   addObservation,
-  buildMap,
-  candidates,
   closeDocIndex,
   closeIndex,
   closeSymbolIndex,
@@ -156,7 +154,6 @@ function runAblation() {
       { id: "code-jwt", query: "verifySessionJwt", file: "src/auth/jwt.ts", fullText: fx.authFile, needle: "if (parts.length !== 3) throw new Error('malformed jwt')" },
     ];
 
-    const { map } = buildMap(fx.root);
     const track1 = {
       native: { solved: 0, total: retrievalTasks.length, tokens: 0 },
       "existing-snout": { solved: 0, total: retrievalTasks.length, tokens: 0 },
@@ -169,10 +166,9 @@ function runAblation() {
       track1.native.tokens += tok(t.fullText, t.file);
       if (t.fullText.includes(t.needle)) track1.native.solved++;
 
-      // Existing SNOUT (repo map candidate + blind 60-line head trim)
-      const mapCands = candidates(map, t.query, 5);
+      // Existing SNOUT baseline (blind 60-line head trim)
       const head60 = t.fullText.split("\n").slice(0, 60).join("\n");
-      track1["existing-snout"].tokens += tok(JSON.stringify(mapCands) + head60, t.file);
+      track1["existing-snout"].tokens += tok(head60, t.file);
       if (head60.includes(t.needle)) track1["existing-snout"].solved++;
 
       // Symbol index only: exact syntax-aware block

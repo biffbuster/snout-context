@@ -92,7 +92,7 @@ export function threadTotals(thread: Thread) {
 
 export async function runThreadTurn(projectDir: string, request: ThreadTurnRequest, options: ThreadOptions = {}) {
   const { agent, prompt, model, write } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose claude or codex.");
+  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (request.threadId !== undefined && !isThreadId(request.threadId)) throw new Error("Invalid thread id.");
   const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });

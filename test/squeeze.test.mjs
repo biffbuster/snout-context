@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { squeeze, kindOf } from "../dist/lib.mjs";
+import { squeeze, kindOf, SQUEEZE_IFS } from "../dist/lib.mjs";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
@@ -141,4 +141,22 @@ test("a verbose Django run drops its passing lines but keeps every file-and-line
   assert.match(s.text, /File "\/testbed\/django\/forms\/boundfield\.py", line 88/);
   assert.match(s.text, /Ran 192 tests/);
   assert.match(s.text, /OK \(skipped=1\)/);
+});
+
+test("noisy Node project check/verify scripts are recognised and squeezed while generic node -e scripts stay untouched", () => {
+  assert.ok(SQUEEZE_IFS.includes("node *"), "SQUEEZE_IFS must hook node * commands");
+  assert.equal(kindOf("node scripts/run-checks.mjs"), "test");
+  assert.equal(kindOf("node scripts/verify-audit.mjs"), "test");
+  assert.equal(kindOf("node scripts/run-tests.js"), "test");
+  assert.equal(kindOf("node -e 'console.log(1)'"), null);
+  assert.equal(kindOf("node server.js"), null);
+
+  const noisy = [
+    ...Array.from({ length: 300 }, (_, i) => `[trace ${String(i + 1).padStart(3, "0")}] depot=depot-1 sku=SKU-0001 delta=15 status=VERIFIED_OK`),
+    "ALL CHECKS PASSED (3/3)",
+  ].join("\n");
+  const s = squeeze("test", noisy, ".snout/squeeze/node.log");
+  assert.ok(s, "noisy node check runner output should be squeezed");
+  assert.match(s.text, /ALL CHECKS PASSED/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.25);
 });

@@ -11,10 +11,10 @@ import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  DEFAULTS, addObservation, applySystemOneGate, applySystemOneRerank, applySystemOneRoute, calibrateTier, closeIndex,
-  decide, getSystemOneProvider, localSystemOneProvider, localViewer, rankSearch, readRouteOutcomes, recordRouteOutcome,
-  rerankMemory, routeInProject, routeTask, sendTask, setSystemOneProvider, startUiServer, storesFor,
-  summarizeRouteOutcomes, userPrincipal,
+  DEFAULTS, calibrateTier, closeIndex,
+  decide, readRouteOutcomes, recordRouteOutcome,
+  rerankMemory, routeInProject, routeTask, sendTask, startUiServer, storesFor,
+  summarizeRouteOutcomes,
 } from "../dist/lib.mjs";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
@@ -31,7 +31,7 @@ function fixture(t) {
   for (const dir of [root, home, bin]) mkdirSync(dir);
   const stores = storesFor(root, snout, home);
   t.after(() => {
-    setSystemOneProvider(); closeIndex(stores.indexFile);
+    closeIndex(stores.indexFile);
     const actual = realpathSync(base);
     assert.match(relative(temp, actual), /^snout-system-one-[^/\\]+$/);
     rmSync(actual, { recursive: true, force: true, maxRetries: 4, retryDelay: 75 });
@@ -216,126 +216,6 @@ for (const boundary of ["store", "ledger"]) test(`route outcomes refuse ${bounda
   assert.equal(runs, 0); assert.deepEqual(snapshot(outside), before);
 });
 
-const gateInput = { relPath: "logs/events.txt", bytes: 100_000, ext: "txt", preview: "Repeated event data", tier0Rule: "unclassified" };
-test("System-1 gate trims only at or above 0.85 and source guard never invokes the provider", () => {
-  const trim = (confidence) => provider({ gateAmbiguous: () => ({ action: "trim", confidence, reason: "Repeated bulk events." }) });
-  assert.equal(applySystemOneGate(trim(0.85), gateInput).action, "trim");
-  assert.equal(applySystemOneGate(trim(1), gateInput).action, "trim");
-  assert.equal(applySystemOneGate(trim(0.849), gateInput).action, "allow");
-  assert.equal(applySystemOneGate(trim(0.9), gateInput, 0.95).action, "allow");
-  assert.equal(applySystemOneGate(trim(0.8), gateInput, 0.1).action, "allow");
-  let calls = 0;
-  assert.equal(applySystemOneGate(provider({ gateAmbiguous: () => { calls++; return { action: "trim", confidence: 1, reason: "Trim source" }; } }), { ...gateInput, tier0Rule: "source" }).action, "allow");
-  assert.equal(calls, 0);
-});
-
-for (const malformed of [null, undefined, {}, { action: "deny", confidence: 1, reason: "No" }, { action: "trim", confidence: NaN, reason: "No" },
-  { action: "trim", confidence: 1.01, reason: "No" }, { action: "trim", confidence: "1", reason: "No" },
-  { action: "trim", confidence: 1, reason: "" }, { action: "trim", confidence: 1, reason: null }]) {
-  test(`System-1 gate fails open on malformed output ${JSON.stringify(malformed)}`, () => {
-    assert.equal(applySystemOneGate(provider({ gateAmbiguous: () => malformed }), gateInput).action, "allow");
-  });
-}
-test("System-1 gate fails open on absent or throwing providers and scrubs preview and reasons", () => {
-  for (const p of [undefined, localSystemOneProvider, provider({ gateAmbiguous: () => { throw new Error(SECRET); } })]) assert.equal(applySystemOneGate(p, gateInput).action, "allow");
-  let seen;
-  const result = applySystemOneGate(provider({ gateAmbiguous: (input) => { seen = input; return { action: "trim", confidence: 1, reason: "api_key=" + SECRET + "\nnext" }; } }),
-    { ...gateInput, preview: "password=" + SECRET });
-  assert.ok(!JSON.stringify(seen).includes(SECRET) && !JSON.stringify(result).includes(SECRET)); assert.ok(!result.reason.includes("\n"));
-  assert.equal(applySystemOneGate(provider({ gateAmbiguous: () => Object.assign([], { action: "trim", confidence: 1, reason: "Invalid container" }) }), gateInput).action, "allow");
-});
-
-test("decide wires optional bulk trims safely and default gate behavior stays identical", (t) => {
-  const f = fixture(t), bulk = f.put("events.txt", "event\n".repeat(5_000));
-  const cfg = { ...DEFAULTS, mode: "enforce" }, input = { projectDir: f.root, absPath: bulk, cfg };
-  const baseline = decide(input); assert.equal(baseline.verdict, "allow"); assert.equal(baseline.trim, undefined);
-  setSystemOneProvider(provider({ gateAmbiguous: () => ({ action: "trim", confidence: 0.9, reason: "Repeated event data." }) }));
-  const result = decide(input); assert.equal(result.verdict, "allow"); assert.equal(result.trim, true); assert.equal(result.tier, 1);
-  assert.equal(decide({ ...input, cfg: { ...cfg, mode: "observe" } }).trim, undefined);
-  for (const name of ["src/code.ts", "test/code.test.ts", "Makefile", "src/code.sql", "README.md"]) {
-    const source = f.put(name, "export const answer = 42;\n");
-    assert.equal(decide({ ...input, absPath: source }).trim, undefined);
-  }
-  setSystemOneProvider(); assert.deepEqual(decide(input), baseline);
-});
-
-test("System-1 rerank sorts known IDs, drops unknown, duplicate and nonfinite scores and keeps the tail", () => {
-  const candidates = [{ id: "a", text: "alpha" }, { id: "b", text: "beta" }, { id: "c" }, { id: "d" }];
-  const ranked = applySystemOneRerank(provider({ rerankMemory: () => [
-    { id: "injected", score: 1_000 }, { id: "b", score: NaN }, { id: "b", score: 9 }, { id: "b", score: 100 },
-    { id: "c", score: Infinity }, { id: "c", score: 7 }, { id: "d", score: "50" }, null,
-  ] }), "query", candidates);
-  assert.deepEqual(ranked.map((c) => c.id), ["b", "c", "a", "d"]); assert.equal(ranked[0], candidates[1]);
-  assert.deepEqual(candidates.map((c) => c.id), ["a", "b", "c", "d"]);
-});
-
-test("System-1 rerank preserves the exact original on null, error or malformed result and contains plugin mutation", () => {
-  const candidates = [{ id: "a", text: "password=" + SECRET }, { id: "b" }];
-  for (const result of [null, undefined, {}]) assert.equal(applySystemOneRerank(provider({ rerankMemory: () => result }), "q", candidates), candidates);
-  const throwing = provider({ rerankMemory: (_query, copies) => { copies.reverse(); copies[1].id = "injected"; throw new Error("fail"); } });
-  assert.equal(applySystemOneRerank(throwing, "q", candidates), candidates); assert.equal(candidates[0].id, "a");
-  assert.equal(applySystemOneRerank(localSystemOneProvider, "q", candidates), candidates);
-  let seen;
-  applySystemOneRerank(provider({ rerankMemory: (q, cs) => { seen = [q, cs]; return null; } }), "api_key=" + SECRET, candidates);
-  assert.ok(!JSON.stringify(seen).includes(SECRET));
-});
-
-test("memory search applies the registered reranker after local candidate admission", (t) => {
-  const f = fixture(t), user = userPrincipal(f.root), viewer = localViewer(f.root, f.stores.project, user);
-  const ctx = { stores: f.stores, snoutDir: f.snout, projectDir: f.root, viewer, user };
-  for (const text of ["Parser timeout is configured in the settings.", "Parser timeout allows a bounded retry.", "Unrelated weather forecast."])
-    addObservation(f.stores, user, { kind: "fact", text, scope: "private", via: "manual", files: [] });
-  const baseline = rankSearch(ctx, "parser timeout").hits; assert.ok(baseline.length >= 2);
-  let called = 0;
-  setSystemOneProvider(provider({ rerankMemory: (_query, candidates) => { called++; assert.equal(candidates.length, baseline.length);
-    return [...candidates].reverse().map((c, i) => ({ id: c.id, score: candidates.length - i })); } }));
-  assert.deepEqual(rankSearch(ctx, "parser timeout").hits.map((h) => h.id), baseline.map((h) => h.id).reverse());
-  assert.equal(called, 1); if (Number(process.versions.node.split(".")[0]) >= 22) assert.ok(statSync(f.stores.indexFile).size > 0);
-  setSystemOneProvider(); assert.deepEqual(rankSearch(ctx, "parser timeout").hits.map((h) => h.id), baseline.map((h) => h.id));
-});
-
-test("System-1 route accepts a complete custom route and scrubs returned text", () => {
-  const input = { task: TASK }, fallback = routeTask(input);
-  const custom = { ...fallback, tier: "deep", profile: { harness: "codex", model: "custom-model" }, rationale: "api_key=" + SECRET };
-  const actual = applySystemOneRoute(provider({ routeTask: () => custom }), input, () => { throw new Error("Fallback called"); });
-  assert.equal(actual.tier, "deep"); assert.equal(actual.profile.model, "custom-model"); assert.ok(!actual.rationale.includes(SECRET));
-});
-
-test("System-1 route rejects invalid shapes, tiers, profiles and fields and falls back deterministically", () => {
-  const input = { task: TASK, available: ["codex"] }, fallback = routeTask(input);
-  const bad = [null, {}, { ...fallback, shape: "injected" }, { ...fallback, tier: "ultra" }, { ...fallback, profile: null },
-    { ...fallback, profile: { harness: "unknown", model: "m" } }, { ...fallback, profile: { harness: "claude", model: "m" } },
-    { ...fallback, profile: { harness: "codex", model: "" } }, { ...fallback, contextRisk: "other" }, { ...fallback, handoffRecommended: "true" },
-    { ...fallback, compactionHint: null }, { ...fallback, rationale: "" }, { ...fallback, estimatedTierCost: "other" }, { ...fallback, calibrated: "yes" }];
-  for (const output of bad) assert.equal(applySystemOneRoute(provider({ routeTask: () => output }), input, () => fallback), fallback);
-  assert.equal(applySystemOneRoute(provider({ routeTask: () => { throw new Error("fail"); } }), input, () => fallback), fallback);
-  assert.equal(applySystemOneRoute(undefined, input, () => fallback), fallback);
-});
-
-test("project routing supplies outcome summaries and retains calibrated Tier-0 fallback on invalid providers", (t) => {
-  const f = fixture(t); f.record(row()); f.record(row());
-  const fallback = routeInProject(f.root, TASK, undefined, undefined, ["codex"]);
-  assert.equal(fallback.tier, "balanced");
-  for (const output of [null, { ...fallback, tier: "bad" }]) {
-    setSystemOneProvider(provider({ routeTask: (input) => { assert.equal(input.outcomes.lookup.failures, 2); input.available.reverse(); return output; } }));
-    assert.deepEqual(routeInProject(f.root, TASK, undefined, undefined, ["codex"]), fallback);
-  }
-  setSystemOneProvider(provider({ routeTask: () => { throw new Error("offline"); } }));
-  assert.deepEqual(routeInProject(f.root, TASK, undefined, undefined, ["codex"]), fallback);
-  const custom = { ...fallback, tier: "deep", rationale: "Custom local reasoning." };
-  setSystemOneProvider(provider({ routeTask: () => custom }));
-  assert.equal(routeInProject(f.root, TASK, undefined, undefined, ["codex"]).tier, "deep");
-});
-
-test("provider registration resets to the zero-I/O local provider and default hooks are no-ops", (t) => {
-  fixture(t); setSystemOneProvider(); assert.equal(getSystemOneProvider(), localSystemOneProvider);
-  const cs = [{ id: "a" }]; assert.equal(rerankMemory("query", cs), cs);
-  const p = provider(); setSystemOneProvider(p); assert.equal(getSystemOneProvider(), p);
-  setSystemOneProvider(null); assert.equal(getSystemOneProvider(), localSystemOneProvider);
-  assert.equal(applySystemOneGate(localSystemOneProvider, gateInput).action, "allow");
-  assert.deepEqual(summarizeRouteOutcomes([]), {});
-});
-
 test("default local routing, gate, reranking and live receipts make zero network calls", async (t) => {
   const f = fixture(t), file = f.put("events.txt", "event data\n");
   let calls = 0;
@@ -344,7 +224,7 @@ test("default local routing, gate, reranking and live receipts make zero network
     [net, "connect"], [net, "createConnection"], [net.Socket.prototype, "connect"]]) t.mock.method(object, key, refuse);
   syncBuiltinESMExports();
   try {
-    setSystemOneProvider(); routeTask({ task: TASK }); routeInProject(f.root, TASK);
+    routeTask({ task: TASK }); routeInProject(f.root, TASK);
     decide({ projectDir: f.root, absPath: file, cfg: DEFAULTS }); rerankMemory("query", [{ id: "a" }]);
     await f.send(); assert.equal(f.read().length, 1); assert.equal(calls, 0);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }

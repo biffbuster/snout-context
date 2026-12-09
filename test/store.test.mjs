@@ -191,7 +191,7 @@ test("observe mode shows what would be injected and injects nothing; CI gets sha
 
 // ---------- Step 3 of the roadmap: memory that writes itself ----------
 
-import { applyDistilled, cite, distillCard, fittingNotes, generalTestCommand, keepSuggestion, lasting, lessonQuestion, onPath, parseLessons, rejectSuggestion, retireInstalled, retireOneOff, shareObservation, suggestions } from "../dist/lib.mjs";
+import { applyDistilled, cite, distillCard, fittingNotes, generalTestCommand, keepSuggestion, lasting, onPath, rejectSuggestion, retireInstalled, retireOneOff, shareObservation, suggestions } from "../dist/lib.mjs";
 
 const card = (o = {}) => ({ v: 1, id: "c", session: "s1", agent: "claude", started: "", updated: "", changed: [], rules: [], commits: [], ...o });
 
@@ -326,39 +326,6 @@ test("sharing moves one observation from private to the team, listed once", () =
   assert.equal(shareObservation(s, ANA, mine.id), null, "an already-shared one is not shared twice");
 });
 
-test("lessons (opt-in, off by default): a session that got past a failure is asked once for a lesson, kept as a checked proposal and never shown on a prompt", () => {
-  const r = hookRepo();
-  const transcript = join(r.root, "t.jsonl");
-  const rows = [
-    { type: "user", message: { content: "Add checkout as the API notes describe." } },
-    { type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "node scripts/test.mjs" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: true, content: "Refusing to run the tests: they write to the store. Set APP_ENV=test." }] } },
-    { type: "assistant", message: { content: [{ type: "tool_use", id: "b2", name: "Bash", input: { command: "APP_ENV=test node scripts/test.mjs" } }] } },
-    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b2", content: "✔ checkout\nℹ tests 3\nℹ pass 3\nℹ fail 0\n" }] } },
-    { type: "assistant", message: { content: [{ type: "text", text: "Checkout is in and the tests pass." }] } },
-  ];
-  const write = (extra = []) => writeFileSync(transcript, [...rows, ...extra].map((x) => JSON.stringify(x)).join("\n") + "\n");
-  const stop = (extra = {}) => { const o = spawnSync(process.execPath, [CLI, "stop"], { cwd: r.root, encoding: "utf8", input: JSON.stringify({ cwd: r.root, session_id: "s1", transcript_path: transcript, ...extra }), env: { ...process.env, SNOUT_CONFIG_DIR: r.cfg, CLAUDE_PROJECT_DIR: r.root, SNOUT_MODE: "enforce", CI: "", SNOUT_TOKEN: "" } }).stdout.trim(); return o ? JSON.parse(o) : {}; };
-  write();
-  assert.equal(stop().decision, undefined, "off by default: nothing is asked");
-  assert.match(r.cli(["memory", "lessons", "on"]), /Lessons on/);
-  const ask = stop();
-  assert.equal(ask.decision, "block");
-  assert.match(ask.reason, /got past it \(`node scripts\/test\.mjs`: Refusing to run the tests/);
-  assert.match(ask.reason, /Already kept, don't repeat: "Run the tests with: APP_ENV=test node scripts\/test\.mjs"/, "the rule-based note is shown so the lesson adds to it");
-  write([{ type: "assistant", message: { content: [{ type: "text", text: "Lesson: the suite refuses to run without APP_ENV=test; run `APP_ENV=test node scripts/test.mjs`, npm test needs pnpm, which isn't installed." }] } }]);
-  assert.equal(stop({ stop_hook_active: true }).decision, undefined, "asked once: the answer ends the session");
-  const review = r.cli(["memory", "review"]);
-  assert.match(review, /the suite refuses to run without APP_ENV=test/);
-  assert.match(review, /proposed, evidence checked/, "the record shows the failure and the passing run");
-  assert.match(review, /record: +APP_ENV=test node scripts\/test\.mjs → .*after "Refusing to run the tests/);
-  assert.doesNotMatch(r.cli(["memory", "list"]), /the suite refuses/, "a proposal is not in use until a person approves it");
-  assert.equal(stop().decision, undefined, "kept once: a later Stop asks nothing");
-  const ctx = r.prompt("Add the webhook and run the tests; the suite refuses to run without the right setting.", { SNOUT_MODE: "enforce" });
-  assert.match(ctx, /Run the tests with: APP_ENV=test node scripts\/test\.mjs/, "the verified test command is shown");
-  assert.doesNotMatch(ctx, /Lesson|refuses to run without APP_ENV/, "an agent-written lesson is not verified, so it is never shown");
-});
-
 test("which notes fit a task: tests for a task with tests, a missing tool the task or its scripts use, two shared words otherwise", () => {
   const { s } = setup();
   const testCmd = addObservation(s, ANA, { kind: "command", text: "Run the tests with: APP_ENV=test node scripts/test.mjs", tags: ["test"], via: "distill" });
@@ -382,13 +349,6 @@ test("which notes fit a task: tests for a task with tests, a missing tool the ta
   const here = addObservation(s, ANA, { kind: "gotcha", text: "go test ./... runs past the agent's tool time limit: run a narrower selection of tests.", tags: ["slow"], via: "distill" });
   assert.deepEqual(fittingNotes("Fix the parser and run the tests.", [elsewhere, here]).map((o) => o.id), [here.id]);
   assert.deepEqual(fittingNotes("Reword the README intro.", [here]), []);
-});
-
-test("lesson replies: up to two, none of 'none', never a secret", () => {
-  assert.deepEqual(parseLessons("Lesson: none"), []);
-  assert.deepEqual(parseLessons("Done. Lesson: run migrations with `make db` before tests. Lesson: run migrations with `make db` before tests."), ["run migrations with `make db` before tests."]);
-  assert.deepEqual(parseLessons("Lesson: deploys need API_KEY=sk-abcdefghijklmnopqrstuv set"), []);
-  assert.equal(lessonQuestion({ recovered: undefined }, []), null, "no failure got past: nothing asked");
 });
 
 test("a session that ran its tests leaves that behind, and a later prompt that involves tests, in any agent, gets it", () => {

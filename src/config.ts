@@ -14,30 +14,16 @@ export interface Config {
   alwaysDeny: string[];
   redact: string[];
   redactExempt: string[];
-  /** Prompt coach: "tip" (local rules, default), "jev" (TypeSafe Jev, opt-in, sends the prompt), "off". */
-  coach?: "off" | "tip" | "jev";
   /** Answer a re-read of an unchanged file with one line plus a pointer to the earlier copy. Default on. */
   repeatReads?: boolean;
   /** Whole-file reads of long docs and logs return a section map (docs) or the tail (logs). Default on. */
   longDocs?: boolean;
   /** "concise" adds one short output-style instruction at session start (opt-in); default "normal". */
   output?: "normal" | "concise";
-  /** Suggest the files linked to names in each prompt, from a local repo map (opt-in). Default off. */
-  repoMap?: boolean;
   /** Cross-session memory: a card per session in .snout/memory, recalled when a prompt bears on it. Default on; false turns both off. */
   memory?: boolean;
-  /** "jev": after each turn, TypeSafe Jev judges which of the user's sentences are lasting preferences (opt-in, sends them). Default off. */
-  memoryJudge?: "off" | "jev";
   /** Tokens the session-start memory block may use (memory/store.ts). Default 600; 0 injects none. */
   memoryBudget?: number;
-  /**
-   * Meaning for automatic notes (memory/semantic.ts, facts.ts): when no note fits a prompt on its
-   * rules, the note closest to it in meaning, at a high similarity only. Search and recall don't use
-   * it. Opt-in, default off; it needs `snout memory model install`, and without it notes go by words.
-   */
-  memorySemantic?: boolean;
-  /** When a session got past a failure, the agent is asked once for a one-line lesson, kept privately (memory/lessons.ts). Opt-in, default off. */
-  memoryLessons?: boolean;
   /**
    * Notes shown on the prompts they fit, in enforce mode (cli.ts, promptNotes). Opt-in, default off:
    * Gate 3 did not pass on fresh sets with words alone (docs/memory-gates.md, round 11). Notes are
@@ -74,11 +60,6 @@ export interface Config {
    * tokens. Kept so Snout replaces and removes only its own value. Unset: the agents' defaults.
    */
   compactAt?: number;
-  /**
-   * Opt-in experiment (2026-11-10): after the agent first reads a source file in a session, the few
-   * commits that last changed it, from this checkout's history (memory/file-history.ts). Off unless true.
-   */
-  memoryFileHistory?: boolean;
   /**
    * The session start's daily background import also reads PRs and failed CI runs with the user's
    * `gh` login (cli.ts startImport, memory/history.ts). Opt-in, default off: git and past sessions only.
@@ -254,13 +235,11 @@ export function loadConfig(paths: Paths, opts: { readOnly?: boolean; userFile?: 
   if (envMode === "observe" || envMode === "advise" || envMode === "enforce") cfg.mode = envMode;
   if (process.env.SNOUT_DISABLE) cfg.mode = "observe";
   if (process.env.SNOUT_MEMORY === "1" || process.env.SNOUT_MEMORY === "0") cfg.memory = process.env.SNOUT_MEMORY === "1";
-  if (process.env.SNOUT_REPO_MAP === "1" || process.env.SNOUT_REPO_MAP === "0") cfg.repoMap = process.env.SNOUT_REPO_MAP === "1";
   if (process.env.SNOUT_MEMORY_NOTES === "1" || process.env.SNOUT_MEMORY_NOTES === "0") cfg.memoryNotes = process.env.SNOUT_MEMORY_NOTES === "1";
   if (process.env.SNOUT_MEMORY_HINT === "1" || process.env.SNOUT_MEMORY_HINT === "0") cfg.memoryHint = process.env.SNOUT_MEMORY_HINT === "1";
   if (process.env.SNOUT_MEMORY_RECENT === "1" || process.env.SNOUT_MEMORY_RECENT === "0") cfg.memoryRecent = process.env.SNOUT_MEMORY_RECENT === "1";
   if (process.env.SNOUT_MEMORY_LEFTOFF === "1" || process.env.SNOUT_MEMORY_LEFTOFF === "0") cfg.memoryLeftOff = process.env.SNOUT_MEMORY_LEFTOFF === "1";
   if (process.env.SNOUT_MEMORY_COMPACT === "1" || process.env.SNOUT_MEMORY_COMPACT === "0") cfg.memoryCompact = process.env.SNOUT_MEMORY_COMPACT === "1";
-  if (process.env.SNOUT_MEMORY_FILE_HISTORY === "1" || process.env.SNOUT_MEMORY_FILE_HISTORY === "0") cfg.memoryFileHistory = process.env.SNOUT_MEMORY_FILE_HISTORY === "1";
 
   return cfg;
 }

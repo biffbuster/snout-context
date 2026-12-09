@@ -92,7 +92,7 @@ export function resolveSendBin(name: string, env: NodeJS.ProcessEnv = process.en
   }
 }
 
-function findRunner(target: SendTarget, resolveBin: ResolveBin) {
+export function resolveSendTargetBin(target: SendTarget, resolveBin: ResolveBin = resolveSendBin) {
   return target === "antigravity" ? resolveBin("agy") ?? resolveBin("antigravity") : resolveBin(target);
 }
 
@@ -109,7 +109,7 @@ export function buildSendInvocation(name: SendTarget | "agy", prompt: string, mo
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   // Some adapters take -p as a switch, others as a value. Refuse a flag-shaped prompt.
   if (prompt.startsWith("-")) throw new Error("A standalone task cannot start with a dash. Describe the task before its flags.");
-  const bin = findRunner(target, resolveBin);
+  const bin = resolveSendTargetBin(target, resolveBin);
   if (!bin || !isAbsolute(bin.file)) throw new Error(`No usable ${target} CLI on PATH. Install its native executable or standard npm launcher.`);
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
   const modelArgs = model && target !== "antigravity" ? [target === "claude" ? "--model" : "-m", model] : [];
@@ -177,7 +177,7 @@ export async function sendTask(projectDir: string, request: SendRequest, options
   if (routed) {
     const available = new Map<SendTarget, SendInvocation>();
     for (const agent of TARGETS) {
-      const bin = findRunner(agent, resolveBin);
+      const bin = resolveSendTargetBin(agent, resolveBin);
       if (bin) available.set(agent, bin);
     }
     if (!available.size) throw new Error("No usable CLI on PATH. Install or add claude, codex, agy (or antigravity), or gemini.");

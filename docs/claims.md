@@ -2,7 +2,7 @@
 
 The install check below used the clean 0.7.0 bundle at `fdc7683`. The strict claims check verifies its build stamp and bundle hash.
 
-Snout 0.7.0 adds the evidence-backed Living Repo Profile (`snout profile show|refresh|pin|clear`) with automatic `Stop` distillation across Claude Code, Codex, Gemini CLI, and Antigravity, BYOI task-tier routing with local pass/fail outcome calibration (`snout route --stats`, `.snout/route-outcomes.jsonl`), the zero-I/O pluggable `SystemOneProvider` interface (`docs/system-one.md`), explicit sandboxed `snout send codex --write`, and the local Shared Session Hub & 60-second BYOI setup UI (`snout ui`). The [quickstart](quickstart.md) and [integration guide](integrations.md) describe each command and harness setup.
+Snout 0.7.0 adds the evidence-backed Living Repo Profile (`snout profile show|refresh|pin|clear`) with automatic `Stop` distillation across Claude Code, Codex, Gemini CLI, and Antigravity, BYOI task-tier routing with local pass/fail outcome calibration (`snout route --stats`, `.snout/route-outcomes.jsonl`), explicit sandboxed `snout send codex --write`, and the local Shared Session Hub & 60-second BYOI setup UI (`snout ui`). The [quickstart](quickstart.md) and [integration guide](integrations.md) describe each command and harness setup.
 
 ## Fresh install
 
@@ -31,6 +31,22 @@ All cost figures below report **Cost Per Successful Task (CPST)**: total billed 
   - `~448` static tokens/turn (`3` plugin MCP tools, `3` slash commands, `2` skills) vs. `6,727` MCP schema tokens for `@modelcontextprotocol/server-memory@2.2.2` (`−93.3%`, `15×` smaller), with **`0` added tokens** on `"hi"` prompts.
 - **55-day continuous dogfooding ledger (`snout-context`, Oct 13 – Dec 7, 2026):**
   - `34` active days, `39` sessions, `2,667` real reads across Claude Code and Codex: `404` low-value reads flagged (`~1.54M` tokens = `28%` of `5.52M` read tokens), `~713k` tokens withheld in enforce mode at `35ms` p50 / `40ms` p95 latency, `0` source-code false denies (`3` of `73` ask/deny overrides were `package-lock.json` during benchmark probes).
+
+## Fast benchmark sprint (cross-session continuity, CPST, and noisy MCP/tool control)
+
+Measured with the frozen local sprint runner (`bench/fast-sprint/run.mjs`) grading deterministic acceptance tests before savings, keeping Claude Code (`claude-sonnet-5-5`, low) and Codex (`gpt-6.1-sol`, low) strictly separate, with `0` retries and `0` background model calls:
+
+- **Bloated-session handoff (`handoff-bloated-session`, Claude → Claude, `1/1` vs. `1/1` passed):**
+  - **−61.7% real API-equivalent USD** (`$0.2559` → `$0.0979`) and **−75.2% total tokens** (`472,075` → `117,106`), faster active time (`25.74s` → `24.93s`).
+  - **Step 2 (`--resume` vs. fresh session + `431`-token verbatim Snout checkpoint):** `234,793` tok (`$0.0407`) → `35,649` tok (`$0.0239`) (**−84.8% Step-2 tokens / −41.3% Step-2 USD**).
+- **Cross-model handoff (`handoff-cross-model`, Claude → Codex):**
+  - Plain fresh Codex session: **FAIL** (`102,920` tokens spent; native resume unavailable across vendors).
+  - Snout `430`-token drift-checked checkpoint: **PASS** (`126,166` tokens total; `100%` hidden policy checks passed).
+- **Noisy MCP, small MCP, and combined coding (Claude Code, `5/5` passed in both arms):**
+  - `mcp-small`: `23,978` → `23,979` tokens (**+0.0%** pass-through overhead; Codex: `76,172` → `76,177`, **+0.01%**).
+  - `mcp-noisy`: `55,459` → `34,716` tokens (**−37.4%** session tokens; **−86%** raw payload delivered).
+  - `combined-coding` (agent chooses all tool calls): `130,778` → `97,228` tokens (**−25.7%**, with `1` fewer tool call).
+  - *Where native `--resume` still wins:* on a tiny 2-turn same-harness session resumed seconds later inside a warm prompt cache (`handoff-decision`), re-reading the small warm cache cost less than cold-starting a fresh session (`58,232` vs. `91,818` tokens on Claude; `151,623` vs. `205,378` on Codex).
 
 ## Earlier releases
 

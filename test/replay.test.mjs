@@ -2,15 +2,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
-test("replay finds what Snout would hold back and trim, carries it to later requests, and writes nothing to the project", () => {
+test("replay finds what Snout would hold back and trim, carries it to later requests, and writes nothing to the project", async () => {
+  const { replaySession, replayTotals } = await import("../dist/lib.mjs");
   const dir = mkdtempSync(join(tmpdir(), "snout-replay-"));
+  const scratchSnout = mkdtempSync(join(tmpdir(), "snout-replay-dir-"));
+  mkdirSync(scratchSnout, { recursive: true });
+  writeFileSync(join(scratchSnout, "config.json"), JSON.stringify({ mode: "enforce", memory: false }));
   // Under Claude Code's 256 KB read limit, above which it refuses the read itself and Snout steps aside.
   const pkgs = Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [`node_modules/p${i}`, { version: "1.0.0" }]));
   const lock = JSON.stringify({ lockfileVersion: 3, packages: pkgs }, null, 2);
@@ -30,9 +34,17 @@ test("replay finds what Snout would hold back and trim, carries it to later requ
   ].map(at);
   const file = join(dir, "session.jsonl");
   writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
-  const out = spawnSync(process.execPath, [CLI, "replay", "--json", file], { cwd: dir, encoding: "utf8", env: { ...process.env, SNOUT_MODE: "" } });
-  const { totals, sessions } = JSON.parse(out.stdout);
-  const s = sessions[0];
+  const env = { ...process.env, SNOUT_DIR: scratchSnout, SNOUT_MODE: "enforce", SNOUT_CONFIG_DIR: scratchSnout, SNOUT_IMPORT: "off" };
+  const call = (event, input) => {
+    const out = spawnSync(process.execPath, [CLI, event], { cwd: dir, input: JSON.stringify(input), encoding: "utf8", env });
+    return out.stdout.trim() ? JSON.parse(out.stdout) : null;
+  };
+  const s = replaySession(file, {
+    pre: (input) => call("pre-tool", input),
+    squeeze: (input) => call("squeeze", input),
+    post: (input) => void call("post-tool", input),
+  });
+  const totals = replayTotals([s]);
   assert.equal(s.narrowed, 1, "the lockfile read is narrowed to its head");
   assert.equal(s.trimmed, 1, "the passing test output is trimmed");
   assert.ok(s.keptOut > 5000, `kept out ${s.keptOut}`);

@@ -1,7 +1,7 @@
 {
   "name": "usesnout",
   "version": "0.7.0",
-  "description": "Smarter context for coding agents, carried across sessions. Save and resume local project handoffs across Claude Code, Codex, Antigravity, and Gemini CLI, with file change checks.",
+  "description": "Smarter context for coding agents: lower Cost Per Solved Task (CPST) and lossless <450-token drift-checked cross-session handoffs across Claude Code, Codex, Antigravity, and Gemini CLI.",
   "license": "MIT",
   "type": "module",
   "private": false,

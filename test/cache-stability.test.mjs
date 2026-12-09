@@ -83,37 +83,3 @@ test("renderContextPacket keeps a static prefix when lower-ranked tail items cha
   const onePrefix = one.slice(0, one.indexOf("\n<!-- snout:"));
   assert.ok(two.startsWith(onePrefix), "adding a tail item must keep the entire preceding rendered prefix byte-identical");
 });
-
-test("suggestFiles deduplicates repoMap paths across turns so Turn 2 emits zero duplicate cache writes", () => {
-  const root = mkdtempSync(join(tmpdir(), "snout-cache-map-"));
-  const snoutDir = join(root, ".snout");
-  mkdirSync(join(root, "src"), { recursive: true });
-  mkdirSync(snoutDir, { recursive: true });
-  try {
-    writeFileSync(join(root, "src/billing.ts"), "export function calculateProration(a: number) { return a; }\n");
-    writeFileSync(join(snoutDir, "config.json"), JSON.stringify({ mode: "enforce", repoMap: true, coach: "off", memory: false }));
-
-    const env = { ...process.env, SNOUT_DIR: snoutDir };
-    const turn1 = spawnSync(process.execPath, [CLI, "prompt-submit"], {
-      cwd: root,
-      encoding: "utf8",
-      env,
-      input: JSON.stringify({ session_id: "s-map-1", cwd: root, prompt: "Fix calculateProration in src/billing.ts" }),
-    });
-    assert.equal(turn1.status, 0, turn1.stderr);
-    const out1 = JSON.parse(turn1.stdout);
-    assert.match(out1.hookSpecificOutput?.additionalContext ?? "", /src\/billing\.ts/, "turn 1 suggests src/billing.ts");
-
-    const turn2 = spawnSync(process.execPath, [CLI, "prompt-submit"], {
-      cwd: root,
-      encoding: "utf8",
-      env,
-      input: JSON.stringify({ session_id: "s-map-1", cwd: root, prompt: "Also check calculateProration edge cases in src/billing.ts" }),
-    });
-    assert.equal(turn2.status, 0, turn2.stderr);
-    const out2 = turn2.stdout.trim() ? JSON.parse(turn2.stdout) : {};
-    assert.equal(out2.hookSpecificOutput?.additionalContext, undefined, "turn 2 must NOT re-inject already-suggested src/billing.ts");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});

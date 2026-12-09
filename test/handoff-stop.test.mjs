@@ -3,10 +3,14 @@
 // callback undone. A stop bounds one session: the note leaves it out, the record keeps it as history.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { leftOff, localViewer, memoryFetch, memorySearch, sessionFacts, stopsSession, storesFor } from "../dist/lib.mjs";
+import { fileURLToPath } from "node:url";
+import { leftOff, loadLatestHandoff, localViewer, memoryFetch, memorySearch, sessionFacts, stopsSession, storesFor } from "../dist/lib.mjs";
+
+const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
 const ANA = "user:aaaaaaaaaaaaaaaa";
 // The giver's request, verbatim from the pilot's record.
@@ -37,6 +41,53 @@ test("the record of a session lists no stop among its standing instructions", ()
   const file = join(dir, "t.jsonl");
   writeFileSync(file, `${JSON.stringify({ type: "user", message: { role: "user", content: "Implement the parser. Never commit without asking me. Stop after the first file." } })}\n`);
   assert.deepEqual(sessionFacts(file, dir).rules, ["Never commit without asking me."]);
+});
+
+function captureStop(t, { linked = false } = {}) {
+  const base = mkdtempSync(join(tmpdir(), "snout-stop-scope-"));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 4, retryDelay: 75 }));
+  const project = join(base, "inventory");
+  const outside = join(base, "sdk");
+  mkdirSync(project);
+  const git = (...args) => {
+    const run = spawnSync("git", ["-C", project, ...args], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr || run.error);
+  };
+  if (linked) {
+    git("init", "-q");
+    git("worktree", "add", "-q", "--orphan", "-b", "linked-inventory", outside);
+  } else mkdirSync(outside);
+  for (const folder of [project, outside]) mkdirSync(join(folder, ".snout"));
+  const expected = linked ? outside : project;
+  const file = join(expected, "inventory.py");
+  writeFileSync(file, "ITEMS = []\n");
+  const transcript = join(base, "session.jsonl");
+  writeFileSync(transcript, [
+    { type: "user", message: { role: "user", content: "Implement the inventory search tool." } },
+    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "edit", name: "Write", input: { file_path: file } }] } },
+  ].map(JSON.stringify).join("\n") + "\n");
+  const env = { ...process.env, CLAUDE_PROJECT_DIR: project, SNOUT_DIR: "", SNOUT_CONFIG_DIR: join(base, "cfg"),
+    SNOUT_HOME: join(base, "cfg"), SNOUT_IMPORT: "off", SNOUT_MODE: "observe", CI: "1" };
+  const stop = spawnSync(process.execPath, [CLI, "stop"], { cwd: outside, env, encoding: "utf8",
+    input: JSON.stringify({ hook_event_name: "Stop", cwd: outside, session_id: "inventory", transcript_path: transcript }) });
+  assert.equal(stop.status, 0, stop.stderr);
+  return { expected, other: linked ? project : outside };
+}
+
+test("Claude Stop saves to the launch project after the shell moves into a dependency directory", (t) => {
+  const { expected, other } = captureStop(t);
+  const loaded = loadLatestHandoff(expected, join(expected, ".snout"));
+  assert.equal(loaded?.packet.sessionId, "inventory");
+  assert.deepEqual(loaded.packet.changedFiles.map((file) => file.path), ["inventory.py"]);
+  assert.equal(loaded.drift.driftedFiles.length, 0);
+  assert.equal(existsSync(join(other, ".snout", "hooks.jsonl")), false);
+  assert.equal(existsSync(join(other, ".snout", "handoffs")), false);
+});
+
+test("Claude Stop preserves the checkpoint in an active linked worktree", (t) => {
+  const { expected, other } = captureStop(t, { linked: true });
+  assert.equal(loadLatestHandoff(expected, join(expected, ".snout"))?.packet.sessionId, "inventory");
+  assert.equal(existsSync(join(other, ".snout", "handoffs")), false);
 });
 
 test("asked to continue, the receiver hears the unfinished callback and the billing rules, not the giver's stop", () => {

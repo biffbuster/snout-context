@@ -45,3 +45,6 @@ __pycache__/
 
 # Written by Claude Code when it loads the mod from this folder (API types for the editor).
 .claude-plugin/types/
+
+# Local fast-sprint live run outputs (frozen suite scripts + freeze.json stay tracked).
+bench/fast-sprint/runs/

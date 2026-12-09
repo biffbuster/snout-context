@@ -9,7 +9,7 @@ import { scrub, scrubLines } from "../memory/history.js";
 import { indexEnabled } from "../memory/sqlite.js";
 import { safeText } from "../util/safe.js";
 import { projectTextFile } from "../util/project-file.js";
-import { listFiles } from "./map.js";
+import { listFiles } from "./files.js";
 import { numberedExcerpt } from "./excerpt.js";
 
 export interface DocSection {

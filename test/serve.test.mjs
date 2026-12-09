@@ -276,25 +276,3 @@ test("a server left running older code of the same version is replaced by the ne
     await stopServe();
   }
 });
-
-test("embedTexts chunks >256 texts across /snout/v1/embed batches instead of hitting HTTP 400", async () => {
-  const port = String(47000 + Math.floor(Math.random() * 900));
-  const cfg = mkdtempSync(join(tmpdir(), "snout-embed-batch-"));
-  const eEnv = { ...process.env, SNOUT_PORT: port, SNOUT_CONFIG_DIR: cfg, SNOUT_EMBED_FAKE: "1" };
-  spawnSync(process.execPath, [CLI, "serve", "--ensure"], { env: eEnv, timeout: 10000 });
-  const eBase = `http://127.0.0.1:${port}/snout/v1`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${eBase}/health`)).ok) break; } catch {}
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  try {
-    const script = `import { embedTexts } from ${JSON.stringify(new URL("../dist/lib.mjs", import.meta.url).href)}; const xs = Array.from({ length: 260 }, (_, i) => "record " + i); const got = await embedTexts(xs, false); console.log(JSON.stringify({ len: got?.length ?? -1 }));`;
-    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env: eEnv, encoding: "utf8", timeout: 15000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(JSON.parse(r.stdout.trim()).len, 260, "260 texts must batch cleanly over /snout/v1/embed");
-  } finally {
-    let token = "";
-    try { token = readFileSync(join(cfg, `serve-${port}.token`), "utf8").trim(); } catch {}
-    await fetch(`${eBase}/shutdown`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-snout-token": token } : {}) } }).catch(() => {});
-  }
-});

@@ -11,11 +11,11 @@
  * User-facing text goes in `systemMessage`, which the user reads and the model never sees.
  * We deliberately emit no `additionalContext` in Phase 0.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync, type Dirent } from "node:fs";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { attach, configDir, ensureDir, loadConfig, isValidMode, readLayer, resolvePaths, userConfigPath, configSource, writeConfigKey, DEFAULTS, type Config, type Paths } from "./config.js";
 import { applyMode, bandOf, decide, searchHint, withOverride, worthGating, THRESHOLDS, type Band } from "./gate/decide.js";
 import { fingerprintOf, scoreFile, sizeOf, tier0, toRel } from "./gate/tier0.js";
@@ -41,7 +41,6 @@ import { agentHooksFile, codexHooksBesidePlugin, detectHarnesses, initAgent, nee
 import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
-import { compactionWhatIf, COMPACTION_COSTS, renderReplay, replaySession, totals, type HookRunner } from "./replay/replay.js";
 import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
 import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
@@ -50,21 +49,17 @@ import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
 import { dailyAggregates, summarizeLedger } from "./ledger/summary.js";
-import { scorePrompt, scoreWithJev } from "./coach/coach.js";
 import { kindOf, squeeze } from "./squeeze/squeeze.js";
-import { mcpBlocks, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
+import { mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
-import { auditCi, renderCi } from "./audit/ci.js";
 import { docWindow, type DocWindow } from "./gate/longdoc.js";
-import { afterCompaction, asksToContinue, captureSession, COMMITS, continuesWork, embedKey, embedText, withoutStaleClaims, forgetCard, leftOff, LEFT_OFF_DAYS, linkCommit, listCards, packVector, readCard, readCards, readVectors, recall, renderRecall, repoBrief, shareMemory, unpackVector, withShellEdits, workCards, workingState, writeVectors, CARD_KIND, cardsDir } from "./memory/memory.js";
-import { memoryFetch, memoryHint, memorySearch, prepareHistorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
-import { commandFiles, fileHistoryNotes, fileHistoryStateFile, type FileHistoryState } from "./memory/file-history.js";
+import { afterCompaction, asksToContinue, captureSession, COMMITS, continuesWork, withoutStaleClaims, forgetCard, leftOff, LEFT_OFF_DAYS, linkCommit, listCards, readCard, readCards, recall, renderRecall, repoBrief, shareMemory, withShellEdits, workCards, workingState, CARD_KIND, cardsDir } from "./memory/memory.js";
+import { memoryFetch, memoryHint, memorySearch, recentIndex, type MemoryContext } from "./memory/tools.js";
 import { catchUpSession, claimImport, githubNudge, sessionStartedAt, HIST_KIND, importHistory, readImportState, scrub, type ImportResult } from "./memory/history.js";
 import { applyDistilled, installedFor, keepSuggestion, rejectSuggestion, replaceOlder, retireElsewhere, retireInstalled, retireOneOff, suggestions } from "./memory/distill.js";
 import { coveredBy, instructionText, lastUses, nearDuplicate, restoreObservation, retireUnused, verification } from "./memory/quality.js";
-import { lessonQuestion, parseLessons } from "./memory/lessons.js";
-import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeLesson, proposeSessionLesson, rejectLesson, replaceLesson } from "./memory/review.js";
+import { approved as approvedLesson, approveLesson, checkProposals, editLesson, lessonCite, lessonDetail, lessons as allLessons, proposals, proposeSessionLesson, rejectLesson, replaceLesson } from "./memory/review.js";
 import { installMemorySkill, memorySkillPath, promote, promotionPreview, removeMemorySkill } from "./memory/skill.js";
 import { cite, factKey, FACTS_HEAD, fittingLessons, heldBack, MAX_PROMPT_NOTES, rankedFit, staleClaims, verified } from "./memory/facts.js";
 import { onPath } from "./util/path.js";
@@ -72,10 +67,6 @@ import { containedPath, inside, projectTextFile } from "./util/project-file.js";
 import { acceptObservation, addObservation, archiveObservation, deleteObservation, shareObservation, listObservations, localViewer, MEMORY_BUDGET, memoryBlock, migratePrefs, OBS_KIND, projectKey, recallable, sessionViewer, storesFor, supersedeObservation, userPrincipal, type MemoryBlock, type ObsKind, type Observation } from "./memory/store.js";
 import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
-import { forgetPref, judgeAndSave, prefCandidates, readPrefs } from "./memory/prefs.js";
-import { installModel, loadEmbedder, MODEL, modelDir, modelReady, removeModel } from "./memory/embed.js";
-import { prepareMeaning, semanticOn } from "./memory/semantic.js";
-import { buildMap, candidates, renderCandidates, shouldSuggest, type RepoMap } from "./map/map.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
@@ -86,7 +77,7 @@ import { carryRepoProfile, clearRepoProfile, detectRepoProfile, loadRepoProfile,
 import { startUiServer } from "./ui/server.js";
 import { pathsIn } from "./memory/retrieve.js";
 import { compareArms, readTrialLog, renderEconomicsReport } from "./ledger/economics.js";
-import { closeReadsDb, forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
+import { forgetReads, rememberRead, repeatOf, repeatOutput, requestedWindow, returnedWindow } from "./gate/repeat.js";
 
 /** This bundle, by absolute path: what the gate hook runs. */
 const BIN = resolve(process.argv[1] ?? "dist/snout.mjs");
@@ -95,7 +86,7 @@ const BIN = resolve(process.argv[1] ?? "dist/snout.mjs");
 let requestStart = 0;
 const elapsedMs = () => Math.round(performance.now() - requestStart);
 
-const HOOK_EVENTS = new Set(["session-start", "prompt-submit", "pre-tool", "post-tool", "pre-compact", "stop", "squeeze", "file-history"]);
+const HOOK_EVENTS = new Set(["session-start", "prompt-submit", "pre-tool", "post-tool", "pre-compact", "stop", "squeeze"]);
 
 /** The hooks that ship non-blocking. `pre-tool` is opt-in, so its absence is not a fault. */
 const RECORDING_HOOKS = ["session-start", "prompt-submit", "post-tool", "pre-compact", "stop"];
@@ -146,11 +137,6 @@ function main(): void {
     void cmdAudit(process.argv.slice(3)).catch((err) => recordError("audit", err)).finally(() => process.exit(0));
     return;
   }
-  if (command === "memory" && process.argv[3] === "model") {
-    pending = true;
-    void cmdMemoryModel(process.argv[4]).catch((err) => say(`snout memory model: ${safeText((err as Error).message, 200)}`)).finally(() => process.exit(0));
-    return;
-  }
   // Only hook invocations read JSON payloads from stdin; CLI commands must not block on open non-TTY pipes.
   const input = HOOK_EVENTS.has(command) || command === "hook" ? readHookInput() : {};
   if (command === "route") return cmdRoute(process.argv.slice(3));
@@ -164,17 +150,8 @@ function main(): void {
       args.some((a) => ["--all", "--desktop", "--desktop-config", "--dry-run", "--json"].includes(a));
     return activation ? cmdActivation(args) : cmdInit(args[0], input.cwd);
   }
-  const run = () => (command === "hook" ? onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>) : dispatch(command, input));
-  // With meaning on (memory/semantic.ts), a prompt waits for its vectors first; the hook itself stays synchronous.
-  const promptInput = command === "hook" && process.argv[3] === "gemini" && process.argv[4] === "BeforeAgent" && input
-    ? toInternal("gemini", "BeforeAgent", input as Record<string, unknown>)?.input : undefined;
-  const meaningInput = promptInput ?? input;
-  if ((promptInput || command === "prompt-submit" || (command === "hook" && process.argv[4] === "UserPromptSubmit")) && meaningWanted(meaningInput)) {
-    pending = true;
-    void prepareMeaningFor(meaningInput).catch((err) => recordError("meaning", err)).finally(() => { run(); process.exit(0); });
-    return;
-  }
-  run();
+  if (command === "hook") return onAgentHook(process.argv[3], process.argv[4] ?? "", input as Record<string, unknown>);
+  dispatch(command, input, command === "stop" ? claudeStopDirectory(input.cwd) : input.cwd);
 }
 
 async function cmdUi(args: string[]): Promise<void> {
@@ -203,24 +180,6 @@ async function cmdUi(args: string[]): Promise<void> {
   const browser = spawn(program!, params, { stdio: "ignore", windowsHide: true });
   browser.on("error", () => { /* the URL is already printed */ });
   browser.unref();
-}
-
-function meaningWanted(input: HookInput): boolean {
-  try {
-    const cfg = loadConfig(resolvePaths(input.cwd));
-    return cfg.memory !== false && semanticOn(cfg) && typeof input.prompt === "string" && !!input.prompt.trim();
-  } catch {
-    return false;
-  }
-}
-
-/** The vectors a prompt's notes are weighed with: the prompt's and every note it may see. */
-async function prepareMeaningFor(input: HookInput): Promise<void> {
-  if (!meaningWanted(input)) return;
-  const paths = resolvePaths(input.cwd);
-  const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
-  const notes = recallable(stores, [sessionViewer(paths.projectDir, stores.project)]).map((o) => o.text);
-  await prepareMeaning(paths.snoutDir, input.prompt!, notes);
 }
 
 /**
@@ -504,7 +463,30 @@ function validateInitPaths(agent: Parameters<typeof initAgent>[0], dir: string):
   if (agent !== "cursor") memorySkillPath(dir, agent);
 }
 
-function dispatch(command: string, input: HookInput): void {
+function gitDirectories(cwd: string): [string, string] | null {
+  const result = spawnSync("git", ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], {
+    cwd, encoding: "utf8", timeout: 1500, windowsHide: true,
+  });
+  if (result.status !== 0) return null;
+  const [directory, common] = result.stdout.trimEnd().split(/\r?\n/);
+  return directory && common && isAbsolute(directory) && isAbsolute(common) ? [directory, common] : null;
+}
+
+/** Claude's shell cwd can leave the project. Keep Stop on the launch project or its active linked checkout. */
+function claudeStopDirectory(cwd?: string): string | undefined {
+  const declared = process.env.CLAUDE_PROJECT_DIR;
+  if (!cwd || !declared || !isAbsolute(declared) || inside(declared, cwd)) return cwd;
+  try {
+    if (!statSync(declared).isDirectory()) return cwd;
+    const active = gitDirectories(cwd);
+    if (active && active[0] !== active[1] && gitDirectories(declared)?.[1] === active[1]) return cwd;
+    return declared;
+  } catch {
+    return cwd;
+  }
+}
+
+function dispatch(command: string, input: HookInput, cwd = input.cwd): void {
   // A hook event with no payload means we could not read stdin. `cwd` is the only reliable
   // source of the project directory, so without it we must not guess and must not write:
   // a misrouted .snout directory is worse than a missed decision.
@@ -513,14 +495,13 @@ function dispatch(command: string, input: HookInput): void {
     return;
   }
 
-  // `snout replay` runs the real handlers against a temporary .snout directory, always enforcing.
-  const paths = replayDir ? rebase(resolvePaths(input.cwd), replayDir) : resolvePaths(input.cwd);
+  const paths = resolvePaths(cwd);
   if (client === "antigravity" && input.session_id) paths.state = antigravityState(paths.snoutDir, input.session_id);
   attach(paths);
-  const cfg: Config = replayDir ? { ...loadConfig(paths), mode: "enforce" } : loadConfig(paths);
+  const cfg: Config = loadConfig(paths);
 
   if (HOOK_EVENTS.has(command)) recordHeartbeat(paths, command, input);
-  pluginNotice = !client && !replayDir && (command === "pre-tool" || command === "squeeze") ? pluginMissingNotice(paths, input) : null;
+  pluginNotice = !client && (command === "pre-tool" || command === "squeeze") ? pluginMissingNotice(paths, input) : null;
 
   switch (command) {
     case "session-start": return onSessionStart(input, paths, cfg);
@@ -528,12 +509,10 @@ function dispatch(command: string, input: HookInput): void {
     case "pre-tool": return onPreTool(input, paths, cfg);
     case "post-tool": return onPostTool(input, paths, cfg);
     case "squeeze": return onSqueeze(input, paths, cfg);
-    case "file-history": return onFileHistory(input, paths, cfg);
     case "pre-compact": return onPreCompact(input, paths, cfg);
     case "stop": return onStop(input, paths, cfg);
 
     case "report": return cmdReport(paths, cfg, process.argv.slice(3));
-    case "replay": return cmdReplay(paths, process.argv.slice(3));
     case "statusline": return cmdStatusline(paths, cfg);
     case "mode": return cmdMode(paths, cfg, process.argv[3]);
     case "compact": return cmdCompact(paths, cfg, process.argv.slice(3));
@@ -544,9 +523,7 @@ function dispatch(command: string, input: HookInput): void {
     case "reset": return cmdReset(paths);
     case "doctor": return cmdDoctor(paths, cfg);
     case "spend": return cmdSpend(paths, process.argv.slice(3));
-    case "coach": return cmdCoach(paths, cfg, process.argv.slice(3));
     case "output": return cmdOutput(paths, cfg, process.argv.slice(3));
-    case "map": return cmdMap(paths, cfg, process.argv.slice(3));
     case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
     case "docs": return cmdDocs(paths, cfg, process.argv.slice(3));
     case "handoff": return cmdHandoff(paths, process.argv.slice(3));
@@ -714,7 +691,6 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
   // Clear prior read windows on compaction startup too, including installs missing PreCompact.
   if ((input.source ?? input.session_start_reason) === "compact") forgetReads(paths.snoutDir, state.session);
   if (!client) markPluginStarted(paths, session);
-  if (cfg.mode !== "observe") warmMap(paths, cfg);
 
   // Only Claude's plugin owns its .claude gate and fast-path server. Other agents
   // must not repair or start Claude hooks when their own session begins.
@@ -731,14 +707,6 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
       } catch (err) {
         recordError("ensureServer", err);
       }
-    }
-  }
-  // The memory model lives in `snout serve`: start it now (it exits at once if one is already up) and it warms the model.
-  if (cfg.mode !== "observe" && cfg.memory !== false && !replayDir && modelReady() && !(!client && fastGateInstalled(paths))) {
-    try {
-      spawn(process.execPath, [BIN, "serve"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-    } catch (err) {
-      recordError("memoryServe", err);
     }
   }
   startImport(paths, cfg);
@@ -769,7 +737,7 @@ function onSessionStart(input: HookInput, paths: Paths, cfg: Config): void {
  * memoryCompact is false. Its record is brought up to date first, so the note's pointer opens it.
  */
 function afterCompactNote(input: HookInput, paths: Paths, cfg: Config, session: string): string {
-  if ((input.source ?? input.session_start_reason) !== "compact" || cfg.memory === false || cfg.memoryCompact === false || !input.transcript_path || replayDir) return "";
+  if ((input.source ?? input.session_start_reason) !== "compact" || cfg.memory === false || cfg.memoryCompact === false || !input.transcript_path) return "";
   try {
     if (client === "gemini") return restoreGeminiCompaction(paths, cfg, session);
     const facts = readHookFacts(input.transcript_path, paths)!;
@@ -860,12 +828,15 @@ function scriptsText(projectDir: string): string {
  * recorded (recall.jsonl "inject") and not shown.
  */
 function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionState): string {
-  if (cfg.memory === false || replayDir) return "";
+  if (cfg.memory === false) return "";
   try {
     let left = "";
     let handoffShown = false;
     const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4000) : MEMORY_BUDGET;
-    if (state.turn === 1) {
+    // If the user prompt already carries an embedded Snout Handoff v2 checkpoint (from `handoff to`,
+    // `send`, or a thread switch), do not inject a duplicate checkpoint on Turn 1.
+    const alreadyHasHandoff = /Snout Handoff v2 \(id=ho_[A-Za-z0-9_-]+/.test(prompt);
+    if (state.turn === 1 && !alreadyHasHandoff) {
       try {
         // A session cut off before its last Stop has no card yet, or an old one (catchUpSession).
         if (cfg.memoryLeftOff !== false || cfg.memoryNotes === true) {
@@ -889,7 +860,7 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
             const dirty = files.some((path) => ws.dirty.has(path));
             const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
             return (branchMatches || dirty) &&
-              !!(dirty || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+              !!(dirty || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
               continuesWork(prompt, files);
           },
         }) : null;
@@ -964,7 +935,6 @@ function withOutputStyle(cfg: Config, out: Record<string, unknown>): Record<stri
  */
 async function cmdAudit(args: string[]): Promise<void> {
   if (args[0] === "context") return cmdAuditContext(args.slice(1));
-  if (args[0] === "ci") return cmdAuditCi(args.slice(1));
   const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   const days = Math.max(1, Number(flag("--days")) || 30);
   const dir = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "--days");
@@ -997,13 +967,6 @@ async function cmdAudit(args: string[]): Promise<void> {
   if (!measure) lines.push("", "Add --measure to start each local server once and count what its tool list costs.");
   if (reports.some((r) => r.source === "Claude account connector")) lines.push("Connectors from your Claude account can't be listed from local files, so unused ones don't show here. Claude Code loads large tool sets on demand, which limits their cost; review them at claude.ai → Settings → Connectors.");
   say(lines.join("\n"));
-}
-
-/** `snout audit ci [dir] [--json]`: AI agents in GitHub Actions, what triggers them, and what makes them run more than intended. */
-function cmdAuditCi(args: string[]): void {
-  const dir = args.find((a) => !a.startsWith("-"));
-  const a = auditCi(resolvePaths(dir).projectDir);
-  say(args.includes("--json") ? JSON.stringify(a, null, 2) : renderCi(a));
 }
 
 /**
@@ -1154,34 +1117,6 @@ function firstForCall(paths: Paths, id: string | undefined): boolean {
 
 let duplicateCall = false;
 
-/**
- * memoryFileHistory (opt-in experiment): after a read of a source file, the few commits that last
- * changed it (memory/file-history.ts), once per file per session. A foreground PostToolUse hook, so the
- * note is in context before the agent's next step; Claude Code's own async post-tool hook would be too late.
- */
-function onFileHistory(input: HookInput, paths: Paths, cfg: Config): void {
-  if (cfg.mode === "observe" || cfg.memoryFileHistory !== true || !input.session_id) return emit({});
-  try {
-    const tool = input.tool_name ?? "";
-    const cwd = input.cwd ?? paths.projectDir;
-    const read = stringField(input.tool_input, "file_path");
-    const files = tool === "Read" && read ? [resolve(cwd, read)] : tool === "Bash" ? commandFiles(stringField(input.tool_input, "command") ?? "", cwd) : [];
-    if (!files.length) return emit({});
-    const stateFile = fileHistoryStateFile(paths.snoutDir, input.session_id);
-    let state: FileHistoryState = { files: [], tokens: 0 };
-    try { state = JSON.parse(readFileSync(stateFile, "utf8")) as FileHistoryState; } catch { /* the session's first read */ }
-    const r = fileHistoryNotes(paths.projectDir, files, state);
-    mkdirSync(dirname(stateFile), { recursive: true });
-    writeFileSync(stateFile, JSON.stringify(r.state));
-    if (!r.text) return emit({});
-    appendRow(join(paths.snoutDir, "recall.jsonl"), { ts: new Date().toISOString(), session: input.session_id, kind: "file-history", tool, files: r.files, tokensEst: estimateTokens(Buffer.byteLength(r.text), "x.md") });
-    emit({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: r.text } });
-  } catch (err) {
-    recordError("fileHistory", err);
-    emit({});
-  }
-}
-
 function onSqueeze(input: HookInput, paths: Paths, cfg: Config): void {
   const started = Date.now();
   duplicateCall = !firstForCall(paths, input.tool_use_id);
@@ -1288,15 +1223,13 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
       return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
     }
   }
-  const hint = issueHint(input, paths, cfg);
   const dir = join(paths.snoutDir, "squeeze");
   const logName = `${new Date().toISOString().replace(/[:.]/g, "-")}-${createHash("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
   // An issue's own text is the task: it is never shortened.
   const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName));
   if (!t) {
     recordToolOutput(input, paths, loadState(paths.state, input.session_id ?? "unknown"), responseBytes(input.tool_response));
-    const noted = hint ? withNote(input.tool_response, hint) : null;
-    return emit(noted ? { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: noted } } : {});
+    return emit({});
   }
   try {
     mkdirSync(dir, { recursive: true });
@@ -1318,78 +1251,12 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
     latencyMs: Date.now() - started, model: null, reversedByUser: false, trimmed: true,
     ...(input.agent_id ? { agentId: input.agent_id, agentType: input.agent_type } : {}),
   });
-  emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: (hint && withNote(t.output, hint)) || t.output } });
+  emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: t.output } });
 }
 
-/**
- * An MCP tool that returns one issue or ticket (GitHub, Linear, Jira and the like). A request like
- * "fix #123" names nothing in the code, so the prompt gives recall and the repo map nothing to go on;
- * the issue's own text does, the moment the agent reads it.
- */
+/** An MCP tool that returns one issue or ticket (GitHub, Linear, Jira): never shortened. */
 const ISSUE_TOOL = /^(?:get_?issue(?:_comments)?|issue_?read|read_?issue|view_?issue|get_?ticket)$/i;
-const ISSUE_FIELDS = new Set(["title", "body", "description", "text"]);
-
-/**
- * The issue's title, body and comments from an MCP result (JSON or plain text), up to 50,000
- * characters: on Hugo #15234 the files the issue names came after the first 8,000.
- */
-function issueText(response: unknown): string {
-  const blocks = mcpBlocks(response);
-  const parts: string[] = [];
-  const walk = (v: unknown, key = ""): void => {
-    if (typeof v === "string") { if (ISSUE_FIELDS.has(key)) parts.push(v); return; }
-    if (Array.isArray(v)) { for (const x of v) walk(x, key); return; }
-    if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, k);
-  };
-  for (const b of Array.isArray(blocks) ? blocks : []) {
-    if (b?.type !== "text" || typeof b.text !== "string") continue;
-    try { walk(JSON.parse(b.text)); } catch { parts.push(b.text); }
-  }
-  return parts.join("\n").slice(0, 50_000);
-}
-
 const isIssueTool = (tool: string | undefined) => ISSUE_TOOL.test(String(tool ?? "").split("__").pop() ?? "");
-
-/**
- * Builds the repo map in a background process when it has none yet. A first build of a large repo
- * takes seconds, longer than the blocking hooks may run (measured on Hugo: the MCP hook timed out,
- * and the trim it would have made was lost with it), so a hook never builds it itself.
- */
-function warmMap(paths: Paths, cfg: Config): boolean {
-  if (existsSync(paths.map)) return true;
-  if (!cfg.repoMap || client || capturing) return false;
-  const marker = `${paths.map}.building`;
-  try {
-    if (existsSync(marker) && Date.now() - statSync(marker).mtimeMs < 120_000) return false;
-    mkdirSync(dirname(marker), { recursive: true });
-    writeFileSync(marker, String(process.pid));
-    spawn(process.execPath, [BIN, "map"], { cwd: paths.projectDir, stdio: "ignore", detached: true, windowsHide: true }).on("error", () => {}).unref();
-  } catch (err) {
-    recordError("warmMap", err);
-  }
-  return false;
-}
-
-/** The files the repo map ranks for an issue, when the agent reads one (`snout map on`). Earlier sessions' summaries are not added. */
-function issueHint(input: HookInput, paths: Paths, cfg: Config): string {
-  if (!cfg.repoMap || !isIssueTool(input.tool_name)) return "";
-  if (!warmMap(paths, cfg)) return "";
-  const text = issueText(input.tool_response);
-  if (text.trim().length < 40) return "";
-  const state = loadState(paths.state, input.session_id ?? "unknown");
-  const files = suggestFiles(text, paths, cfg, state);
-  saveState(paths.state, state);
-  return files;
-}
-
-/** The MCP result with one more text block at the end, in its own shape; null for a shape it can't extend. */
-function withNote(response: unknown, text: string): unknown {
-  if (typeof response === "string") return `${response}\n\n${text}`;
-  const note = { type: "text", text };
-  if (Array.isArray(response)) return [...response, note];
-  const content = (response as { content?: unknown } | null)?.content;
-  return Array.isArray(content) ? { ...(response as object), content: [...content, note] } : null;
-}
 
 function onPromptSubmit(input: HookInput, paths: Paths, cfg: Config): void {
   const session = input.session_id ?? "unknown";
@@ -1405,16 +1272,12 @@ function onPromptSubmit(input: HookInput, paths: Paths, cfg: Config): void {
   reviveServer(paths, cfg);
   state.turn += 1;
   state.goalHash = hash;
-  const tip = coachPrompt(input.prompt ?? "", paths, cfg, state);
-  const files = cfg.repoMap ? suggestFiles(input.prompt ?? "", paths, cfg, state) : "";
   // Only verified notes that fit (promptNotes). Earlier sessions' summaries are not added on their
   // own: they are records, not verified facts; `snout recall` and snout_memory_search find them on request.
   const restored = client === "gemini" ? restoreGeminiCompaction(paths, cfg, session) : "";
-  const notes = restored || promptNotes(input.prompt ?? "", paths, cfg, state);
+  const context = restored || promptNotes(input.prompt ?? "", paths, cfg, state);
   saveState(paths.state, state);
-  const context = [notes, files].filter(Boolean).join("\n\n");
   emit({
-    ...(tip ? { systemMessage: tip } : {}),
     ...(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {}),
   });
 }
@@ -1456,7 +1319,7 @@ function sessionLessonStores(paths: Paths, cfg: Config) {
 
 /** This session's memory card, refreshed from its transcript at each Stop. */
 function captureCard(input: HookInput, paths: Paths, cfg: Config, session: string): void {
-  if (cfg.memory === false || !input.transcript_path || replayDir) return;
+  if (cfg.memory === false || !input.transcript_path) return;
   try {
     containedPath(process.env.SNOUT_DIR ? paths.snoutDir : paths.projectDir, paths.snoutDir);
     // With the files it changed through the shell, which its tool calls don't name (withShellEdits).
@@ -1485,43 +1348,9 @@ function captureCard(input: HookInput, paths: Paths, cfg: Config, session: strin
         recordError("lessonCheck", err);
       }
     }
-    // Opt-in: one Jev call for the sentences not judged before. Stop is the turn's end, so the
-    // agent waits on nothing, and the call has a hard 5 s timeout.
-    if (client !== "gemini" && client !== "antigravity" && cfg.memoryJudge === "jev" && process.env.TYPESAFE_API_KEY) {
-      try {
-        judgeAndSave(paths.snoutDir, session, prefCandidates([...facts.rules, facts.request, facts.goal]));
-      } catch (err) {
-        recordError("memoryJudge", err);
-      }
-    }
   } catch (err) {
     recordError("memoryCapture", err);
   }
-}
-
-/** `snout memory model [install|remove]`: the optional local embedding model that lets recall match by meaning. */
-async function cmdMemoryModel(v: string | undefined): Promise<void> {
-  if (v === "install") {
-    await installModel((line) => say(line));
-    const paths = resolvePaths(process.cwd());
-    const t0 = Date.now();
-    const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
-    const user = userPrincipal(paths.projectDir);
-    const viewer = sessionViewer(paths.projectDir, stores.project);
-    const notes = recallable(stores, [viewer]).filter(verified).map((o) => o.text);
-    if (notes.length) await prepareMeaning(paths.snoutDir, "", notes, true);
-    const left = await prepareHistorySearch({ stores, viewer, user, snoutDir: paths.snoutDir, projectDir: paths.projectDir }, null, true);
-    return say([
-      `Memory model ready: ${MODEL} (q8), local, in ${modelDir()}.`,
-      notes.length ? `Embedded ${notes.length} note${notes.length === 1 ? "" : "s"} in ${Date.now() - t0} ms.` : "No verified notes in this repo yet.",
-      left === 0 ? "History vectors are up to date." : `${left} history record${left === 1 ? "" : "s"} still pending embedding.`,
-      "With memorySemantic on, a prompt no note fits by its words may get the one note closest in meaning. `snout serve` keeps the model loaded; without it a prompt falls back to words.",
-    ].join("\n"));
-  }
-  if (v === "remove") return say(removeModel() ? `Removed ${modelDir()}. Recall is back to words only.` : "No memory model installed.");
-  say(modelReady()
-    ? `Memory model installed: ${MODEL} in ${modelDir()}. With memorySemantic on, notes may match a prompt by meaning. Remove with: snout memory model remove`
-    : "No memory model. Recall ranks past sessions by words, checked against the repo map.\nInstall the optional local model (bge-small, ~34 MB, plus its runtime from npm) with: snout memory model install");
 }
 
 /**
@@ -1713,31 +1542,6 @@ Usage: snout memory leftoff on|off`);
       ? "Left-off note on. A new session's first prompt gets a short note on where the last session stopped (what it was asked, its uncommitted changes, open to-dos, a failing test), only when that work is still unfinished here and the prompt asks to continue it or names its files. Other prompts get nothing."
       : `Left-off note off.${cfg.memoryNotes ? " Automatic notes are on and still show it; snout memory notes off turns them off." : " The session-start line still names an unfinished session's id."}`);
   }
-  if (v === "lessons") {
-    const w = args[1];
-    if (w !== "on" && w !== "off") return say(`Lessons are ${cfg.memoryLessons ? "on" : "off"}.\nUsage: snout memory lessons on|off`);
-    setConfigKey(paths.config, "memoryLessons", w === "on" ? true : undefined);
-    return say(w === "on"
-      ? "Lessons on. When a session gets past a failure, the agent is asked once, as it finishes, for a one-line lesson; it's kept as a private note for your next session in Claude Code or Codex. Sessions with no failure are asked nothing."
-      : "Lessons off. Lessons already kept stay; see them with: snout memory list");
-  }
-  if (v === "judge") {
-    const w = args[1];
-    if (w !== "jev" && w !== "off") return say(`Preference judge is ${cfg.memoryJudge === "jev" ? "jev" : "off"}.\nUsage: snout memory judge jev|off`);
-    setConfigKey(paths.config, "memoryJudge", w);
-    return say(w === "jev"
-      ? `Preference judge on. After each turn, the user's new instruction sentences (up to 6) go to TypeSafe Jev in one call; those it rates 0.8 or higher as lasting preferences are saved to .snout/memory/preferences.json and shown at the start of later sessions.${process.env.TYPESAFE_API_KEY ? "" : "\nSet TYPESAFE_API_KEY first: without it nothing is sent and nothing is judged."}`
-      : "Preference judge off. Nothing is sent; saved preferences stay and are still shown. See them with: snout memory prefs");
-  }
-  if (v === "prefs") {
-    if (args[1] === "forget") {
-      const gone = forgetPref(paths.snoutDir, Number(args[2]));
-      return say(gone ? `Forgot: "${safeText(gone.text, 120)}"` : "Usage: snout memory prefs forget <n> (n from snout memory prefs)");
-    }
-    const prefs = readPrefs(paths.snoutDir);
-    if (!prefs.length) return say(`No saved preferences. ${cfg.memoryJudge === "jev" ? "The judge is on; they appear after a session states one." : "Turn on the judge with: snout memory judge jev"}`);
-    return say([`${prefs.length} saved preference${prefs.length === 1 ? "" : "s"} (judge ${cfg.memoryJudge === "jev" ? "on" : "off"}):`, ...prefs.map((p, i) => `  ${String(i + 1).padStart(2)}. ${safeText(p.text, 120)}  (${p.p}, ${p.ts.slice(0, 10)})`), "", "Forget one with: snout memory prefs forget <n>"].join("\n"));
-  }
   if (v === "reindex") {
     const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
     const st = rebuildIndex(stores.indexFile!, [[stores.privateDir, OBS_KIND], [stores.globalDir, OBS_KIND], [stores.sharedDir, OBS_KIND], [cardsDir(paths.snoutDir), CARD_KIND], [stores.historyDir!, HIST_KIND]]);
@@ -1745,7 +1549,7 @@ Usage: snout memory leftoff on|off`);
       ? `Rebuilt the local index from the files: ${st.records} record${st.records === 1 ? "" : "s"}, ${(st.bytes / 1024).toFixed(0)} KB at ${st.file}. The JSON files are unchanged.`
       : "No local index on this Node (node:sqlite needs Node 22.13 or later), or SNOUT_INDEX=off: memory reads the files directly, with the same results.");
   }
-  if (v === "search" || v === "fetch") return cmdMemoryLookup(paths, cfg, v, args.slice(1));
+  if (v === "search" || v === "fetch") return cmdMemoryLookup(paths, v, args.slice(1));
   if (v === "forget") {
     const id = args[1];
     if (!id) return say("Usage: snout memory forget <session>");
@@ -1754,10 +1558,9 @@ Usage: snout memory leftoff on|off`);
   const cards = listCards(paths.snoutDir);
   const head = `Memory is ${cfg.memory === false ? "off" : "on"} · ${cards.length} session record${cards.length === 1 ? "" : "s"} in ${toRel(join(paths.snoutDir, "memory"), paths.projectDir)}`;
   const rows = cards.slice(0, 20).map((c) => `  ${c.updated.slice(0, 10)}  ${c.agent.padEnd(6)} ${safeText(c.session, 36)}  ${safeText(c.task ?? c.commits[0]?.subject ?? "", 70)}${c.commits.length ? `  [${c.commits.map((k) => k.sha.slice(0, 7)).join(" ")}]` : ""}`);
-  const ranks = `words${modelReady() ? "; with memorySemantic on, notes may also match a prompt by meaning" : ""}`;
   const index = indexStatus(storesFor(paths.projectDir, paths.snoutDir, configDir()).indexFile!);
   const indexLine = index.available ? `Local index: ${index.records} record${index.records === 1 ? "" : "s"}, ${(index.bytes / 1024).toFixed(0)} KB (SQLite, this machine only; snout memory reindex rebuilds it from the files)` : "Local index: none on this Node; memory reads the files directly";
-  say([head, ...memoryUseLines(paths, cfg), `Search ranks by ${ranks}`, indexLine, ...recallStatsLines(paths, cards), ...rows, "", 'Usage: snout memory on|off · snout memory review · snout memory approve|reject|edit|replace <id> · snout memory promote <id> --name <skill> · snout memory notes on|off · snout memory leftoff on|off · snout memory brief · snout memory list [--all] · snout memory add "<note>" · snout memory archive|drop <id> · snout memory share · snout memory judge jev|off · snout memory prefs [forget <n>] · snout memory forget <session> · snout memory search "<q>" [--as-of <date>] · snout memory fetch <id> · snout memory reindex · snout memory model [install|remove] · snout recall "<request>"'].join("\n"));
+  say([head, ...memoryUseLines(paths, cfg), "Search ranks by words", indexLine, ...recallStatsLines(paths, cards), ...rows, "", 'Usage: snout memory on|off · snout memory review · snout memory approve|reject|edit|replace <id> · snout memory promote <id> --name <skill> · snout memory notes on|off · snout memory leftoff on|off · snout memory brief · snout memory list [--all] · snout memory add "<note>" · snout memory archive|drop <id> · snout memory share · snout memory forget <session> · snout memory search "<q>" [--as-of <date>] · snout memory fetch <id> · snout memory reindex · snout recall "<request>"'].join("\n"));
 }
 
 /**
@@ -1807,7 +1610,7 @@ function cliMemoryContext(paths: Paths, asOf?: string): MemoryContext {
  * `snout memory search "<q>" [--as-of <date>] [--limit n] [--files a.ts,b.ts]` and `snout memory fetch
  * <id>`: what an agent's search would get. `--files`: files the agent is working on, as the MCP tool takes them.
  */
-function cmdMemoryLookup(paths: Paths, cfg: Config, v: "search" | "fetch", args: string[]): void {
+function cmdMemoryLookup(paths: Paths, v: "search" | "fetch", args: string[]): void {
   const flags = ["--as-of", "--limit", "--files"];
   const opt = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
   const asOf = opt("--as-of");
@@ -1816,25 +1619,12 @@ function cmdMemoryLookup(paths: Paths, cfg: Config, v: "search" | "fetch", args:
   const rest = args.filter((_, j) => !flags.includes(args[j]!) && !flags.includes(args[j - 1]!)).join(" ").trim();
   if (!rest) return say(v === "search" ? 'Usage: snout memory search "<words>" [--as-of 2026-10-01] [--limit 5] [--files a.ts,b.ts]' : "Usage: snout memory fetch <id> [--as-of 2026-10-01]");
   const ctx = cliMemoryContext(paths, asOf);
-  const run = () => {
-    try {
-      say(v === "search" ? memorySearch(ctx, rest, Number(opt("--limit")) || 5, files) : memoryFetch(ctx, rest));
-    } catch (err) {
-      say((err as Error).message);
-      process.exitCode = 1;
-    }
-  };
-  // With meaning on, the question's vector first (and those of history records still without one).
-  if (v !== "search" || !semanticOn(cfg)) return run();
-  pending = true;
-  void prepareHistorySearch(ctx, rest, true).catch((err) => recordError("meaning", err)).finally(() => { run(); process.exit(process.exitCode ?? 0); });
-}
-
-/** With meaning on, an import embeds the history records that have no vector yet, so searches don't wait for them. */
-function embedHistory(paths: Paths, cfg: Config): void {
-  if (!semanticOn(cfg)) return;
-  pending = true;
-  void prepareHistorySearch(cliMemoryContext(paths), null, true).catch((err) => recordError("meaning", err)).finally(() => process.exit(0));
+  try {
+    say(v === "search" ? memorySearch(ctx, rest, Number(opt("--limit")) || 5, files) : memoryFetch(ctx, rest));
+  } catch (err) {
+    say((err as Error).message);
+    process.exitCode = 1;
+  }
 }
 
 /**
@@ -1877,7 +1667,7 @@ function cmdImport(paths: Paths, cfg: Config, args: string[]): void {
   } finally {
     if (background) try { rmSync(join(configDir(), "history", stores.project, "running"), { force: true }); } catch { /* left; taken over after an hour */ }
   }
-  if (background) return embedHistory(paths, cfg);
+  if (background) return;
   const a = r.added;
   const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
   say([
@@ -1887,7 +1677,6 @@ function cmdImport(paths: Paths, cfg: Config, args: string[]): void {
     `Kept on this machine only: ${toRel(r.dir, paths.projectDir)}${a.session ? ` and session records in ${toRel(join(paths.snoutDir, "memory"), paths.projectDir)}` : ""}. Agents find it with snout_memory_search; try: snout memory search "<words>"`,
     cfg.memory === false ? "Memory is off here (snout memory on), so agents are not told it exists." : "",
   ].filter(Boolean).join("\n"));
-  embedHistory(paths, cfg);
 }
 
 /**
@@ -1897,7 +1686,7 @@ function cmdImport(paths: Paths, cfg: Config, args: string[]): void {
  * Off in CI, in replays, with memory off, or SNOUT_IMPORT=off.
  */
 function startImport(paths: Paths, cfg: Config): void {
-  if (cfg.memory === false || replayDir || process.env.CI || process.env.SNOUT_IMPORT === "off") return;
+  if (cfg.memory === false || process.env.CI || process.env.SNOUT_IMPORT === "off") return;
   try {
     const key = projectKey(paths.projectDir);
     if (!claimImport(configDir(), key)) return;
@@ -1909,7 +1698,7 @@ function startImport(paths: Paths, cfg: Config): void {
 
 /** The one-time line telling the user `snout import` adds GitHub (history.ts githubNudge). Shown to the user only. */
 function importNudge(paths: Paths, cfg: Config): string {
-  if (cfg.memory === false || replayDir || cfg.importGithub === true) return "";
+  if (cfg.memory === false || cfg.importGithub === true) return "";
   try {
     return githubNudge(configDir(), projectKey(paths.projectDir)) ?? "";
   } catch (err) {
@@ -1936,51 +1725,6 @@ function cmdRecall(paths: Paths, args: string[]): void {
  * Number of candidate files offered per prompt. Every one costs tokens on every later turn, and on
  * short tasks the list cost as much as it saved (PointFive C1), so it stays short.
  */
-const MAP_CANDIDATES = 4;
-
-/** Rebuilds the repo map, rereading only files whose size or mtime changed. Snout's own trim rules keep low-value files out. */
-function refreshMap(paths: Paths, cfg: Config): RepoMap {
-  let prev: RepoMap | null = null;
-  try { prev = JSON.parse(readFileSync(paths.map, "utf8")) as RepoMap; } catch { /* first build */ }
-  const lowValue = (rel: string) => {
-    try { return decide({ absPath: join(paths.projectDir, rel), projectDir: paths.projectDir, cfg }).value === 0; } catch { return false; }
-  };
-  const { map, read } = buildMap(paths.projectDir, prev, lowValue);
-  if (read || !prev) {
-    ensureDir(paths.snoutDir);
-    writeAtomic(paths.map, JSON.stringify(map));
-  }
-  return map;
-}
-
-/**
- * The candidate-files line for a prompt (opt-in, `snout map on`), or "" when the prompt names
- * nothing the map links to more than one file. Paths only, never contents; names in it come from
- * a strict identifier pattern and paths go through safePath. Each suggestion is logged with its
- * size, so its cost is counted and the benchmark can see which suggested files were opened.
- */
-function suggestFiles(prompt: string, paths: Paths, cfg: Config, state: SessionState): string {
-  if (!prompt.trim()) return "";
-  try {
-    const seen = new Set(state.mapShown ?? []);
-    const all = candidates(refreshMap(paths, cfg), prompt, MAP_CANDIDATES);
-    if (!shouldSuggest(all, prompt)) return "";
-    // Never re-inject file paths already suggested earlier in this session (avoids redundant cache writes).
-    const cs = all.filter((c) => !seen.has(c.path));
-    if (!cs.length) return "";
-    state.mapShown = [...seen, ...cs.map((c) => c.path)].slice(-60);
-    const line = renderCandidates(cs.map((c) => ({ ...c, path: safePath(c.path) })));
-    appendRow(join(paths.snoutDir, "map-suggestions.jsonl"), {
-      ts: new Date().toISOString(), session: state.session, turn: state.turn,
-      paths: cs.map((c) => c.path), tokensEst: estimateTokens(Buffer.byteLength(line), "x.txt"),
-    });
-    return line;
-  } catch (err) {
-    recordError("repoMap", err);
-    return "";
-  }
-}
-
 /** `snout fast on|off`: blocking hooks go through `snout serve` over HTTP, or back to one process per call. */
 function cmdFast(paths: Paths, cfg: Config, v?: string): void {
   if (v !== "on" && v !== "off") return say(`Fast hooks are ${cfg.fastHooks !== false ? "on" : "off"}. Usage: snout fast on|off`);
@@ -2114,9 +1858,6 @@ function startServer(): void {
       res.writeHead(200).end();
       return void setImmediate(() => process.exit(0));
     }
-    if (req.method === "POST" && url === "/snout/v1/embed" && String(req.headers["content-type"] ?? "").includes("application/json")) {
-      return void serveEmbed(req, res);
-    }
     const event = url.startsWith("/snout/v1/") ? url.slice("/snout/v1/".length) : "";
     if (req.method !== "POST" || !HOOK_EVENTS.has(event) || !String(req.headers["content-type"] ?? "").includes("application/json")) {
       return void res.writeHead(404).end();
@@ -2127,12 +1868,11 @@ function startServer(): void {
       size += c.length;
       if (size <= 16 * 1024 * 1024) chunks.push(c);
     });
-    req.on("end", async () => {
+    req.on("end", () => {
       let body = "";
       try {
         const input = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as HookInput;
         if (typeof input.cwd === "string" && input.cwd) served.add(resolvePaths(input.cwd).projectDir);
-        if (event === "prompt-submit") await prepareMeaningFor(input).catch((err) => recordError("meaning", err));
         requestStart = performance.now();
         capturing = true;
         captured = null;
@@ -2173,49 +1913,6 @@ function startServer(): void {
     }
   });
   server.listen(HOOK_PORT, "127.0.0.1");
-  // Warm the memory model now, so the first prompt doesn't wait for it to load.
-  if (modelReady()) void loadEmbedder().catch((err) => recordError("memoryModel", err));
-}
-
-/** POST /snout/v1/embed {texts}: vectors from the local memory model, as base64 Float32. */
-function serveEmbed(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse): void {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  req.on("data", (c: Buffer) => {
-    size += c.length;
-    if (size <= 4 * 1024 * 1024) chunks.push(c);
-  });
-  req.on("end", async () => {
-    try {
-      const { texts } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { texts?: unknown };
-      if (!modelReady() || !Array.isArray(texts) || texts.length > 256 || !texts.every((t) => typeof t === "string")) return void res.writeHead(400).end();
-      const out = await (await loadEmbedder())(texts.map((t: string) => t.slice(0, 4000)));
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ vectors: out.map(packVector) }));
-    } catch (err) {
-      recordError("serveEmbed", err);
-      if (!res.headersSent) res.writeHead(500);
-      res.end();
-    }
-  });
-}
-
-/** `snout map on|off` toggles suggestions; `snout map "<request>"` shows what a prompt would get. */
-function cmdMap(paths: Paths, cfg: Config, args: string[]): void {
-  const v = args[0];
-  if (v === "on" || v === "off") {
-    setConfigKey(paths.config, "repoMap", v === "on");
-    return say(v === "on"
-      ? "Repo map on. Each prompt that names code in this repo gets a short list of the files that define or use it (~300 tokens, paths only). Turn it off with `snout map off`."
-      : "Repo map off. Snout adds nothing to your prompts.");
-  }
-  const t0 = Date.now();
-  const map = refreshMap(paths, cfg);
-  const n = Object.keys(map.files).length;
-  const request = args.join(" ").trim();
-  if (!request) return say(`Repo map: ${n} files indexed in ${Date.now() - t0} ms (${cfg.repoMap ? "on" : "off"}). Usage: snout map on|off · snout map "<request>"`);
-  const line = renderCandidates(candidates(map, request, MAP_CANDIDATES).map((c) => ({ ...c, path: safePath(c.path) })));
-  say(line || "No file in the map is linked to names in that request.");
 }
 
 /** `snout symbols "<query>" [--limit N] [--json]`: exact syntax-aware symbol & code-block search. */
@@ -2439,63 +2136,6 @@ function cmdEconomics(args: string[]): void {
     say(`snout economics: ${safeText((err as Error).message, 200)}`);
     process.exitCode = 1;
   }
-}
-
-/** Coaching needs this many turns between tips, so a user iterating on a task is not nagged. */
-const COACH_GAP_TURNS = 3;
-
-/**
- * Scores the prompt and records the result (no prompt text, only its signals) so the A/B
- * and the dashboard can relate prompt scope to what the session then read. Returns the tip
- * to show the user, or null.
- */
-function coachPrompt(prompt: string, paths: Paths, cfg: Config, state: SessionState): string | null {
-  const mode = cfg.coach ?? "tip";
-  if (mode === "off" || !prompt) return null;
-  try {
-    const rules = scorePrompt(prompt);
-    const c = mode === "jev" ? scoreWithJev(prompt, rules) : rules;
-    const quiet = state.lastCoachTurn !== undefined && state.turn - state.lastCoachTurn < COACH_GAP_TURNS;
-    const tip = c.tip && !quiet ? c.tip : null;
-    if (tip) state.lastCoachTurn = state.turn;
-    if (c.taskLike) {
-      appendRow(join(paths.snoutDir, "prompts.jsonl"), {
-        ts: new Date().toISOString(), session: state.session, turn: state.turn, words: c.words,
-        score: c.score, target: c.target, behavior: c.behavior, verify: c.verify, missing: c.missing, tipped: !!tip, source: c.source,
-        ...(client ? { client } : {}),
-      });
-    }
-    return tip;
-  } catch (err) {
-    recordError("coach", err);
-    return null;
-  }
-}
-
-/** `snout coach "<prompt>"` scores a prompt by hand; `snout coach off|tip|jev` sets the mode. */
-function cmdCoach(paths: Paths, cfg: Config, args: string[]): void {
-  const first = args[0];
-  if (first === "off" || first === "tip" || first === "jev") {
-    setConfigKey(paths.config, "coach", first);
-    const note = first === "jev"
-      ? process.env.TYPESAFE_API_KEY ? " Prompts that look like tasks are now checked by TypeSafe's Jev; their text is sent to api.typesafe.ai." : " Set TYPESAFE_API_KEY first; until then the local rules are used."
-      : first === "tip" ? " Local rules only; nothing leaves the machine." : "";
-    return say(`Prompt coach: ${first}.${note}`);
-  }
-  const prompt = args.join(" ").trim();
-  if (!prompt) {
-    return say(`Prompt coach is "${cfg.coach ?? "tip"}". Usage:\n  snout coach "<prompt>"     score a prompt\n  snout coach off|tip|jev    tip = local rules (default), jev = TypeSafe Jev (sends the prompt)`);
-  }
-  const rules = scorePrompt(prompt);
-  const c = (cfg.coach ?? "tip") === "jev" ? scoreWithJev(prompt, rules) : rules;
-  const mark = (ok: boolean) => (ok ? "yes" : "no ");
-  say([
-    `prompt coach (${c.source}) · score ${c.score.toFixed(2)} · ${c.taskLike ? "task" : "not a task request, so no tip"}`,
-    `  target    ${mark(c.target)}  the file, function or error it's about`,
-    `  behavior  ${mark(c.behavior)}  what should happen, or what goes wrong now`,
-    `  verify    ${mark(c.verify)}  the test or command that proves it`,
-    c.tip ? `\n  ${c.tip}` : c.taskLike ? "\n  Scoped well: the agent can go straight to the work." : "",
-  ].join("\n"));
 }
 
 function onPreTool(input: HookInput, paths: Paths, cfg: Config): void {
@@ -3040,7 +2680,7 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
   } else if (input.tool_name === "Bash") {
     const resp = input.tool_response as Record<string, unknown> | undefined;
     const command = stringField(input.tool_input, "command");
-    if (command && COMMITS.test(command) && cfg.memory !== false && !replayDir) {
+    if (command && COMMITS.test(command) && cfg.memory !== false) {
       try { linkCommit(paths.snoutDir, paths.projectDir, state.session, agentName()); } catch (err) { recordError("memoryCommit", err); }
     }
     // An output Claude Code saved to a file reached the agent as a 2 KB preview: nothing it printed counts as read.
@@ -3103,7 +2743,7 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
 }
 
 function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: HookInput, facts?: SessionFacts, branch?: string): void {
-  if (cfg.memory === false || replayDir || !input.session_id || !input.transcript_path || client === "cursor") return;
+  if (cfg.memory === false || !input.session_id || !input.transcript_path || client === "cursor") return;
   try {
     const transcript = input.transcript_path;
     const snapshot = facts ?? readHookFacts(transcript, paths, session, input.cwd);
@@ -3121,7 +2761,7 @@ function geminiCompactFile(paths: Paths, session: string): string {
 /** Gemini offers PreCompress, then the next prompt is the first of these hooks that can inject. */
 function saveGeminiCompaction(input: HookInput, paths: Paths, cfg: Config): void {
   const session = input.session_id;
-  if (cfg.memory === false || !session || !input.transcript_path || replayDir) return;
+  if (cfg.memory === false || !session || !input.transcript_path) return;
   try {
     const facts = readHookFacts(input.transcript_path, paths, session);
     if (!facts) return;
@@ -3140,7 +2780,7 @@ function saveGeminiCompaction(input: HookInput, paths: Paths, cfg: Config): void
 }
 
 function restoreGeminiCompaction(paths: Paths, cfg: Config, session: string): string {
-  if (cfg.memory === false || cfg.memoryCompact === false || replayDir || session === "unknown") return "";
+  if (cfg.memory === false || cfg.memoryCompact === false || session === "unknown") return "";
   const file = geminiCompactFile(paths, session);
   if (!existsSync(file)) return "";
   const claimed = file + "." + process.pid;
@@ -3189,44 +2829,6 @@ function onPreCompact(input: HookInput, paths: Paths, cfg: Config): void {
   emit({});
 }
 
-/**
- * The lesson step (memory/lessons.ts), opt-in: the first Stop of a session that got past a failure
- * asks the agent for one `Lesson:` line (Stop's "block" makes it answer before it ends); the Stop
- * after that answer keeps the line as a private note. Asked once per session, saved once.
- */
-function lessonStep(paths: Paths, cfg: Config, session: string): Record<string, unknown> | null {
-  if (!cfg.memoryLessons || cfg.memory === false || cfg.mode === "observe" || replayDir || process.env.CI || process.env.SNOUT_TOKEN) return null;
-  try {
-    const card = readCard(paths.snoutDir, session);
-    if (!card) return null;
-    const log = join(paths.snoutDir, "recall.jsonl");
-    const mine = readRows<{ session?: string; kind?: string }>(log, 2000).filter((r) => r.session === session);
-    if (mine.some((r) => r.kind === "lesson")) return null;
-    const stores = storesFor(paths.projectDir, paths.snoutDir, configDir());
-    if (mine.some((r) => r.kind === "lesson-ask")) {
-      const user = userPrincipal(paths.projectDir);
-      // Proposals, as any agent's lesson: the record already shows the failure and the passing run, so each is checked, never approved.
-      const kept = user && card.recovered ? parseLessons(card.outcome ?? "").flatMap((line) => {
-        const [text, when] = line.split(/\s+When:\s*/i);
-        try {
-          return [proposeLesson(stores, user, { text: text!, basis: "test", applies: when || `running ${card.recovered!.command}`, evidence: card.test?.command ?? card.recovered!.command, session, agent: card.agent, instructions: instructionText(paths.projectDir) })];
-        } catch { return []; }
-      }) : [];
-      if (kept.length) checkProposals(stores, card, []);
-      appendRow(log, { ts: new Date().toISOString(), session, turn: 0, kind: "lesson", items: kept.map((o) => o.id) });
-      return null;
-    }
-    const known = listObservations(stores).filter((o) => o.status === "active" && o.project === stores.project).map((o) => o.text);
-    const question = lessonQuestion(card, known);
-    if (!question) return null;
-    appendRow(log, { ts: new Date().toISOString(), session, turn: 0, kind: "lesson-ask", tokensEst: estimateTokens(Buffer.byteLength(question), "x.txt") });
-    return { decision: "block", reason: question };
-  } catch (err) {
-    recordError("lessonStep", err);
-    return null;
-  }
-}
-
 function onStop(input: HookInput, paths: Paths, cfg: Config): void {
   const state = loadState(paths.state, input.session_id ?? "unknown");
   if (client === "antigravity" && input.antigravityIdle && (!input.prompt || state.goalHash === promptHash(input.prompt))) {
@@ -3234,18 +2836,13 @@ function onStop(input: HookInput, paths: Paths, cfg: Config): void {
     saveState(paths.state, state);
   }
   captureCard(input, paths, cfg, input.session_id ?? state.session);
-  const ask = client === "gemini" || client === "antigravity" ? null : lessonStep(paths, cfg, input.session_id ?? state.session);
-  if (ask) {
-    emit(ask);
-    return;
-  }
   const rows = readDecisions(paths.ledger, 2000).filter(
     (r) => r.session === state.session && r.turn === state.turn && r.rule !== "reversal",
   );
   // One row per completed turn, including turns with no reads, so per-turn numbers have the right
   // denominator. A second Stop for the same turn (a hook that made the agent continue) adds nothing.
   const recorded = readTurns(paths.turns, 50).some((r) => r.session === state.session && r.turn === state.turn);
-  if ((state.turn === 0 && rows.length === 0) || recorded || replayDir) {
+  if ((state.turn === 0 && rows.length === 0) || recorded) {
     emit({});
     return;
   }
@@ -4054,7 +3651,6 @@ Setup and relay
   snout profile [show|refresh|pin "<note>"|clear] [--json]
 
 Diagnostics and controls
-  snout replay [files]              offline savings estimate [--last N] [--compact-at 300k] [--json]
   snout scan                        inventory low-value context [--deny 0.95] [--ask 0.6] [--json]
   snout explain <file> [--json]      show the file decision
   snout allow <path-or-glob>        exempt an ordinary file from gating
@@ -4062,16 +3658,13 @@ Diagnostics and controls
   snout economics <file.jsonl>      compare cost and tokens per solved task
   snout symbols "<q>"                find cited code
   snout docs "<q>"                   find cited documents
-  snout map "<q>"                    find related project files [on|off]
   snout import [github on|off]       import local history or opt in to GitHub imports
-  snout coach [off|tip|jev]           configure prompt coaching
   snout output concise|normal       set response style
   snout apply [N] [--yes|--undo]      review or apply suggestions
   snout fast on|off                  switch between server and command hooks
   snout statusline                  print the status-line counter
   snout reset                       clear local logs and session state
   snout audit [--measure] [--days N] audit MCP overhead
-  snout audit ci                    audit CI context
   snout version                     print the installed version
 
   More options: https://github.com/biffbuster/snout-context#cli`;
@@ -4154,80 +3747,6 @@ function recordRow(path: string, row: object): void {
     }
   }
   appendRow(path, { ...row, ...(model ? { model } : {}), ...(client ? { client } : {}) });
-}
-
-/** Set while `snout replay` runs: handlers write here instead of the project's .snout. */
-let replayDir: string | null = null;
-
-function rebase(p: Paths, dir: string): Paths {
-  return { ...p, snoutDir: dir, config: join(dir, "config.json"), thresholds: join(dir, "thresholds.json"), ledger: join(dir, "ledger.jsonl"), turns: join(dir, "turns.jsonl"), errors: join(dir, "errors.jsonl"), hooks: join(dir, "hooks.jsonl"), state: join(dir, "state.json"), map: join(dir, "map.json") };
-}
-
-/** One hook event through the real handler, answer captured instead of printed. */
-function runHook(command: string, input: Record<string, unknown>): Record<string, any> | null {
-  captured = null;
-  capturing = true;
-  client = undefined;
-  try {
-    dispatch(command, input as HookInput);
-  } catch (err) {
-    recordError(`replay ${command}`, err);
-  } finally {
-    capturing = false;
-  }
-  debug("replay", command, String(input.tool_name), JSON.stringify(captured)?.slice(0, 160));
-  return captured as Record<string, any> | null;
-}
-
-/**
- * `snout replay [transcript.jsonl ...] [--last N] [--json]`: this project's recent Claude Code
- * sessions (or the given transcripts) through Snout's handlers, offline (replay/replay.ts).
- */
-function cmdReplay(paths: Paths, args: string[]): void {
-  const json = args.includes("--json");
-  const lastAt = args.indexOf("--last");
-  const last = lastAt >= 0 ? Math.max(1, Number(args[lastAt + 1]) || 20) : 20;
-  let files = args.filter((a, i) => a.endsWith(".jsonl") && args[i - 1] !== "--last");
-  if (!files.length) {
-    const dir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects", resolve(paths.projectDir).replace(/[^A-Za-z0-9]/g, "-"));
-    files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".jsonl")).map((f) => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).slice(0, last) : [];
-  }
-  if (!files.length) return say("snout replay: no Claude Code sessions found for this project. Pass transcript files (.jsonl) to replay others.");
-  const rows = [];
-  const run: HookRunner = {
-    pre: (input) => runHook("pre-tool", input),
-    squeeze: (input) => runHook("squeeze", input),
-    post: (input) => void runHook("post-tool", input),
-  };
-  for (const file of files) {
-    const dir = mkdtempSync(join(tmpdir(), "snout-replay-"));
-    // The project's own policy (allow lists, thresholds) applies; its ledger is never touched.
-    for (const name of ["config.json", "thresholds.json"]) {
-      const from = join(paths.snoutDir, name);
-      if (existsSync(from)) copyFileSync(from, join(dir, name));
-    }
-    replayDir = dir;
-    try {
-      rows.push(replaySession(file, run));
-    } catch (err) {
-      recordError("replay", err);
-    } finally {
-      replayDir = null;
-      closeReadsDb(dir);
-      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore transient Windows lock */ }
-    }
-  }
-  // --compact-at 300k[,400k]: what compacting whenever the context passes that size would have cost.
-  const capAt = args.indexOf("--compact-at");
-  const caps = capAt >= 0 ? String(args[capAt + 1] ?? "").split(",").map((c) => Math.round(parseFloat(c) * (/k$/i.test(c) ? 1000 : 1))).filter((c) => c > 0) : [];
-  const whatIf = caps.map((cap) => {
-    const sum = (k: "usual" | "harsh") => files.reduce((a, f) => { const w = compactionWhatIf(f, cap, COMPACTION_COSTS[k]); return { base: a.base + w.baseCost, cap: a.cap + w.capCost }; }, { base: 0, cap: 0 });
-    const u = sum("usual"), h = sum("harsh");
-    return { cap, usual: u.base ? u.cap / u.base - 1 : 0, harsh: h.base ? h.cap / h.base - 1 : 0 };
-  });
-  if (json) return say(JSON.stringify({ totals: totals(rows), sessions: rows, compactAt: whatIf }, null, 2));
-  const lines = whatIf.map((w) => `  compacting at ${Math.round(w.cap / 1000)}k tokens        ${(w.usual * 100).toFixed(1)}% cost (calibrated) · ${(w.harsh * 100).toFixed(1)}% if each compaction loses a lot`);
-  say(renderReplay(rows) + (lines.length ? `\n\n${lines.join("\n")}\n  From the sessions' own token counts, flat prices; calibrated on two runs measured both ways, where live savings were larger.` : ""));
 }
 
 function emit(payload: Record<string, unknown>, allowEmpty = false): void {
