@@ -149,6 +149,8 @@ export interface SessionState {
   notesShown?: string[];
   /** Repo-map file paths already suggested in this session, so follow-up turns never repeat them. */
   mapShown?: string[];
+  /** Distinctive non-secret terms/IDs from the latest user prompt for query-aware MCP trimming. */
+  promptTerms?: string[];
   /** Antigravity invocation receipt and local tool edits belong to this conversation. */
   antigravityIdle?: boolean;
   antigravityInvocation?: string;

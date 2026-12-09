@@ -10057,11 +10057,22 @@ import { join as join31 } from "node:path";
 var KINDS2 = [
   // A GitHub Actions run's log, as gh prints it. First: a log of a failed `npm test` is still a CI log.
   ["ci", /(^|[\s;&|(])gh\s+run\s+view\b[^;&|\n]*\s--log(-failed)?\b/],
-  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|deno\s+test\b|(?:node|python3?)\s+(?:\S*[/\\])?(?:run[-_])?(?:tests?|checks?|verify)(?:[-_]\w+)?\.(?:m?[jt]s|py)\b)/],
-  ["install", /(^|[\s;&|(])((npm|pnpm)\s+(i|install|ci|add)\b|yarn(\s+(install|add))?\s*($|[;&|])|bun\s+(i|install|add)\b|pip3?\s+install\b|poetry\s+install\b|bundle(\s+install)?\s*($|[;&|])|go\s+mod\s+(download|tidy)\b|cargo\s+fetch\b|brew\s+install\b)/],
-  ["build", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?build\b|npx\s+(tsc|vite|next|webpack)\b|\btsc\b|vite\s+build\b|next\s+build\b|webpack\b|cargo\s+build\b|go\s+build\b|make\b|mvn\b|\.?\/?gradlew?\b|docker\s+build\b)/],
-  // Searches that walk a tree: recursive grep, ripgrep and friends, git grep, find, ls -R.
-  ["search", /(^|[\s;&|(])(grep\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR]|rg\s|ag\s|ack\s|git\s+grep\b|find\s+(\.|\/|~|\S+\s+-)|ls\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*R)/]
+  // Git output walls: handled before search so `git grep` still matches search below.
+  ["git-diff", /(^|[\s;&|(])git\s+(diff|show)\b(?![^;&|\n]*\s--(?:stat|shortstat|numstat|name-only|name-status)\b)/],
+  ["git-status", /(^|[\s;&|(])git\s+status\b/],
+  ["git-log", /(^|[\s;&|(])git\s+log\b(?![^;&|\n]*\s--(?:oneline|format|pretty)\b)/],
+  // Container / cluster / service logs.
+  ["logs", /(^|[\s;&|(])(docker\s+(compose\s+)?logs\b|kubectl\s+logs\b|journalctl\b)/],
+  // Tests: JS/TS, Python (pytest/unittest/uv/poetry/Django), Go, Rust (test/nextest), Ruby, PHP, project check scripts.
+  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|pnpm\s+exec\s+(jest|vitest|mocha|playwright\s+test)\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|(uv|poetry|pipenv)\s+run\s+(pytest|python3?\s+-m\s+(pytest|unittest))\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+(test|nextest)\b|node\s+--test\b|deno\s+test\b|(?:node|python3?)\s+(?:\S*[/\\])?(?:run[-_])?(?:tests?|checks?|verify)(?:[-_]\w+)?\.(?:m?[jt]s|py)\b)/],
+  // Linters and static analyzers (errors + locations preserved; repeated warnings grouped).
+  ["lint", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?(lint|check)\b|(npx|pnpm\s+exec|uv\s+run|poetry\s+run)\s+(eslint|biome|ruff|flake8|mypy|pyright|prettier)\b|\b(eslint|biome|ruff|flake8|mypy|pyright|golangci-lint)\b|cargo\s+clippy\b)/],
+  // Package installs and syncs.
+  ["install", /(^|[\s;&|(])((npm|pnpm)\s+(i|install|ci|add|update|up)\b|yarn(\s+(install|add))?\s*($|[;&|])|bun\s+(i|install|add)\b|uv\s+(sync|pip\s+install|add)\b|pip3?\s+install\b|poetry\s+(install|add)\b|bundle(\s+install)?\s*($|[;&|])|go\s+mod\s+(download|tidy)\b|cargo\s+fetch\b|brew\s+install\b)/],
+  // Builds and typechecks.
+  ["build", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?(build|typecheck)\b|(npx|pnpm\s+exec)\s+(tsc|vite|next|webpack|tsup|esbuild|rollup|turbo|nx)\b|\btsc\b|vite\s+build\b|next\s+build\b|webpack\b|turbo\s+(run\s+)?build\b|nx\s+build\b|cargo\s+build\b|go\s+build\b|make\b|mvn\b|\.?\/?gradlew?\b|docker\s+(compose\s+)?build\b)/],
+  // Searches that walk a tree: recursive grep, ripgrep and friends, git grep, find, ls -R, PowerShell recursive search/list.
+  ["search", /(^|[\s;&|(])(grep\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR]|rg\s|ag\s|ack\s|git\s+grep\b|find\s+(\.|\/|~|\S+\s+-)|ls\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*R|(?:Select-String|sls)\b|(?:Get-ChildItem|gci)\b[^;&|\n]*\s-(?:Recurse|r)\b)/i]
 ];
 var unquoted = (command) => command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, "").replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
 function kindOf(command) {
@@ -10069,23 +10080,32 @@ function kindOf(command) {
   for (const [k, re] of KINDS2) if (re.test(bare)) return k;
   return null;
 }
-var MIN_BYTES = 4e3;
+var MIN_BYTES = 2400;
 var agentOutputLimit = () => Number(process.env.BASH_MAX_OUTPUT_LENGTH) || 3e4;
 var MIN_CUT = 0.3;
 var KEEP_HEAD = 5;
 var KEEP_TAIL = 15;
 var ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
 var TROUBLE = /(^|\s)not ok \d|\b(error|errors|err!|fail(ed|ure|ing)?|fatal|panic|exception|traceback|warn(ing)?s?|deprecated|vulnerab|critical|denied|cannot|can't|unable|not found|missing|undefined|timeout|timed out|segmentation)\b|✗|✕|×|❌|⚠|^\s*\(!\)/i;
+var HARD_ERROR = /(^|\s)not ok \d|\b(error|errors|err!|fail(ed|ure|ing)?|fatal|panic|exception|traceback|critical|segmentation)\b|✗|✕|❌|error\[E\d+\]|error TS\d+/i;
 var PASSING = /^\s*(✓|✔|√|ok\s+\d+\b|PASS\b|\S+::\S+.*\sPASSED(\s+\[\s*\d+%\])?$|\.{3,}$|test\s+\S+.*\.\.\.\s+ok$|\w+ \([\w.]+\)( \S+)? \.\.\. (ok|skipped\b.*|expected failure)$|--- PASS:|=== RUN\b|RUN\s|\[\s*PASSED\s*\]|\s*passed\s*$)/;
-var SUMMARY = /\b(tests?:|suites?:|passed|passing|failed|failing|skipped|pending|todo|duration|time:|elapsed|total|ran \d+|\d+ (tests?|specs?|examples?)|added \d+ packages?|removed \d+|changed \d+|audited \d+|up to date|found \d+ vulnerabilit|built in|compiled|done in|successfully|finished)\b|^#\s*(tests|pass|fail|suites|duration)/i;
+var SUMMARY = /\b(tests?:|suites?:|passed|passing|failed|failing|skipped|pending|todo|duration|time:|elapsed|total|ran \d+|\d+ (tests?|specs?|examples?|problems?|errors?|warnings?)|added \d+ packages?|removed \d+|changed \d+|audited \d+|up to date|found \d+ (vulnerabilit|errors?|warnings?)|built in|compiled|done in|successfully|finished|all checks passed|no issues found)\b|^#\s*(tests|pass|fail|suites|duration)/i;
 var LOCATION = /^\s*File "[^"]+", line \d+|^\s*at .+[(\s]\S+:\d+(:\d+)?\)?$|^\s*-->\s+\S+:\d+|^\s*\S+\.\w{1,6}:\d+(:\d+)?:\s/;
-var NOISE = /^\s*([|/\\\-]\s*$|\d{1,3}%|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|Downloading\b|Fetching\b|Resolving\b|Collecting\b|Using cached\b|Requirement already satisfied\b|Compiling \S+ v?\d|Checking \S+ v?\d|npm (http|timing|sill|verb)\b|#\d+ \[)/i;
+var NOISE = /^\s*([|/\\\-]\s*$|\d{1,3}%|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|Downloading\b|Fetching\b|Resolving\b|Collecting\b|Using cached\b|Requirement already satisfied\b|Compiling \S+ v?\d|Checking \S+ v?\d|npm (http|timing|sill|verb)\b|#\d+ \[|Resolved \d+ packages|Prepared \d+ packages|Installed \d+ packages)/i;
 function clean4(text3) {
   return text3.replace(ANSI, "").split("\n").map((l) => (l.includes("\r") ? l.slice(l.lastIndexOf("\r") + 1) : l).replace(/\s+$/, ""));
+}
+function templateKey(line) {
+  return line.trim().replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<TS>").replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<UUID>").replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "<IP>").replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{12,}\b/gi, "<HEX>").replace(/\b\d+(?:\.\d+)?(?:ms|us|ns|s|kb|mb|gb|b|%)\b/gi, "<QTY>").replace(/\b\d+\b/g, "<N>");
 }
 function squeeze(kind, output, savedTo) {
   if (Buffer.byteLength(output) < MIN_BYTES || output.length > agentOutputLimit()) return null;
   if (kind === "search") return squeezeSearch(output, savedTo);
+  if (kind === "git-diff") return squeezeGitDiff(output, savedTo);
+  if (kind === "git-status") return squeezeGitStatus(output, savedTo);
+  if (kind === "git-log") return squeezeGitLog(output, savedTo);
+  if (kind === "lint") return squeezeLint(output, savedTo);
+  if (kind === "logs") return squeezeLogs(output, savedTo);
   if (kind === "ci") {
     const c = squeezeCiLog(output, savedTo);
     if (c !== void 0) return c;
@@ -10107,6 +10127,16 @@ function squeeze(kind, output, savedTo) {
     else if (SUMMARY.test(l) || LOCATION.test(l)) keep[i] = true;
     else if (NOISE.test(l)) keep[i] = false;
   }
+  const tplCounts = /* @__PURE__ */ new Map();
+  for (let i = 0; i < n; i++) {
+    if (!keep[i]) continue;
+    const l = lines[i];
+    if (!l.trim() || HARD_ERROR.test(l) || LOCATION.test(l) || SUMMARY.test(l)) continue;
+    const key = templateKey(l);
+    tplCounts.set(key, (tplCounts.get(key) ?? 0) + 1);
+  }
+  const tplSeen = /* @__PURE__ */ new Map();
+  const tplCollapsed = /* @__PURE__ */ new Map();
   const out = [];
   let dropped = 0;
   let last = "";
@@ -10121,15 +10151,29 @@ function squeeze(kind, output, savedTo) {
       if (l.trim()) dropped += 1;
       continue;
     }
+    if (l === last && l.trim()) {
+      repeats += 1;
+      continue;
+    }
+    if (l.trim() && !HARD_ERROR.test(l) && !LOCATION.test(l) && !SUMMARY.test(l) && i < n - KEEP_TAIL) {
+      const key = templateKey(l);
+      if ((tplCounts.get(key) ?? 0) >= 5) {
+        const seen = (tplSeen.get(key) ?? 0) + 1;
+        tplSeen.set(key, seen);
+        if (seen > 2) {
+          const prev = tplCollapsed.get(key);
+          if (prev) prev.count += 1;
+          else tplCollapsed.set(key, { count: 1, sample: l.trim().slice(0, 100) });
+          dropped += 1;
+          continue;
+        }
+      }
+    }
     if (dropped > 0) {
       flushRepeats();
       out.push(`  \u2026 ${dropped} line${dropped === 1 ? "" : "s"} omitted`);
       dropped = 0;
       last = "";
-    }
-    if (l === last && l.trim()) {
-      repeats += 1;
-      continue;
     }
     flushRepeats();
     out.push(l);
@@ -10137,6 +10181,10 @@ function squeeze(kind, output, savedTo) {
   }
   flushRepeats();
   if (dropped > 0) out.push(`  \u2026 ${dropped} line${dropped === 1 ? "" : "s"} omitted`);
+  if (tplCollapsed.size > 0) {
+    const top = [...tplCollapsed.values()].sort((a, b) => b.count - a.count).slice(0, 3);
+    out.push(`  (collapsed repeated patterns: ${top.map((t) => `"${t.sample}" \xD7${t.count + 2}`).join("; ")})`);
+  }
   const body = out.join("\n");
   const text3 = `${body}
 
@@ -10145,6 +10193,314 @@ function squeeze(kind, output, savedTo) {
   const afterBytes = Buffer.byteLength(text3);
   if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
   return { kind, text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+var LOW_VALUE_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|go\.sum|Pipfile\.lock|bun\.lockb?)$|\.min\.(?:m?js|css)$|\.gen\.[a-z0-9]+$|\.pb\.go$|_pb2\.py$|\.snap$|(?:^|\/)(?:dist|build|vendor|node_modules|__snapshots__)\//i;
+function diffSectionLabel(path) {
+  if (/(?:lock|go\.sum)/i.test(path)) return "lockfile";
+  if (/\.min\./i.test(path)) return "minified";
+  if (/\.snap$|__snapshots__/i.test(path)) return "snapshot";
+  if (/\.gen\.|\.pb\.go$|_pb2\.py$/i.test(path)) return "generated";
+  return "build/vendor artifact";
+}
+function squeezeGitDiff(output, savedTo) {
+  const lines = clean4(output);
+  const n = lines.length;
+  const starts2 = [];
+  for (let i = 0; i < n; i++) if (lines[i].startsWith("diff --git ")) starts2.push(i);
+  if (!starts2.length) return null;
+  const out = [];
+  if (starts2[0] > 0) out.push(...lines.slice(0, starts2[0]));
+  let collapsedSections = 0;
+  let collapsedLines = 0;
+  for (let s = 0; s < starts2.length; s++) {
+    const from = starts2[s];
+    const to = s + 1 < starts2.length ? starts2[s + 1] : n;
+    const header = lines[from];
+    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(header);
+    const path = m?.[2] ?? m?.[1] ?? "";
+    const section = lines.slice(from, to);
+    if (path && LOW_VALUE_DIFF_PATH.test(path) && section.length > 12) {
+      let added = 0;
+      let removed = 0;
+      for (const l of section) {
+        if (l.startsWith("+") && !l.startsWith("+++")) added++;
+        else if (l.startsWith("-") && !l.startsWith("---")) removed++;
+      }
+      collapsedSections++;
+      collapsedLines += section.length;
+      out.push(`${header}  [collapsed by Snout: +${added} / -${removed} lines (${diffSectionLabel(path)})]`);
+    } else {
+      out.push(...section);
+    }
+  }
+  if (collapsedSections === 0) return null;
+  const text3 = `${out.join("\n")}
+
+[Snout kept all source hunks intact and collapsed ${collapsedSections} low-value diff section${collapsedSections === 1 ? "" : "s"} (${collapsedLines} lines). Full diff: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text3);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-diff", text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+function squeezeGitStatus(output, savedTo) {
+  const lines = clean4(output);
+  const n = lines.length;
+  const isPorcelain = lines.filter((l) => /^(?:[ MARCUD?!]{2} |## )/.test(l)).length > n * 0.6;
+  const isLong = lines.some((l) => /^On branch |^HEAD detached |^Untracked files:|^Changes not staged|^Changes to be committed/.test(l));
+  if (!isPorcelain && !isLong) return null;
+  const out = [];
+  if (isPorcelain) {
+    const tracked = [];
+    const untracked = [];
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      if (l.startsWith("## ")) out.push(l);
+      else if (l.startsWith("?? ")) untracked.push(l.slice(3).trim());
+      else tracked.push(l);
+    }
+    const maxTracked = 40;
+    out.push(...tracked.slice(0, maxTracked));
+    if (tracked.length > maxTracked) {
+      out.push(`  \u2026 ${tracked.length - maxTracked} more modified/staged paths grouped by folder:`);
+      for (const line of groupPathsByDir(tracked.slice(maxTracked).map((l) => l.slice(3).trim()))) out.push(line);
+    }
+    if (untracked.length > 20) {
+      out.push(`?? (${untracked.length} untracked paths; first 10 shown, rest grouped by folder):`);
+      for (const p of untracked.slice(0, 10)) out.push(`?? ${p}`);
+      for (const line of groupPathsByDir(untracked.slice(10))) out.push(line);
+    } else {
+      for (const p of untracked) out.push(`?? ${p}`);
+    }
+  } else {
+    let inUntracked = false;
+    const untracked = [];
+    for (const l of lines) {
+      if (/^Untracked files:/i.test(l)) {
+        inUntracked = true;
+        out.push(l);
+        continue;
+      }
+      if (inUntracked) {
+        if (/^\s+\(use "git /.test(l) || !l.trim()) {
+          if (untracked.length && !l.trim()) inUntracked = false;
+          continue;
+        }
+        if (/^\t/.test(l)) {
+          untracked.push(l.trim());
+          continue;
+        }
+        inUntracked = false;
+      }
+      out.push(l);
+    }
+    if (untracked.length > 20) {
+      for (const p of untracked.slice(0, 10)) out.push(`	${p}`);
+      out.push(`	\u2026 ${untracked.length - 10} more untracked paths grouped by folder:`);
+      for (const line of groupPathsByDir(untracked.slice(10))) out.push(line);
+    } else {
+      for (const p of untracked) out.push(`	${p}`);
+    }
+  }
+  const text3 = `${out.join("\n")}
+
+[Snout grouped this git status output: ${out.length} of ${n} lines kept. Full output: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text3);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-status", text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+function groupPathsByDir(paths) {
+  const dirs = /* @__PURE__ */ new Map();
+  for (const raw of paths) {
+    const cleanPath = raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "");
+    const parts2 = cleanPath.split("/");
+    const key = parts2.length > 2 ? parts2.slice(0, 2).join("/") + "/" : parts2.length === 2 ? parts2[0] + "/" : "(top level)";
+    dirs.set(key, (dirs.get(key) ?? 0) + 1);
+  }
+  const rows = [...dirs].sort((a, b) => b[1] - a[1]);
+  const res = rows.slice(0, 12).map(([d, c]) => `    ${d}  (${c})`);
+  if (rows.length > 12) res.push(`    \u2026 and ${rows.length - 12} more folders`);
+  return res;
+}
+function squeezeGitLog(output, savedTo) {
+  const lines = clean4(output);
+  const n = lines.length;
+  const starts2 = [];
+  for (let i = 0; i < n; i++) if (/^commit [0-9a-f]{7,40}\b/.test(lines[i])) starts2.push(i);
+  if (starts2.length < 8) return null;
+  const FULL_COMMITS = 6;
+  const out = [];
+  if (starts2[0] > 0) out.push(...lines.slice(0, starts2[0]));
+  for (let c = 0; c < starts2.length; c++) {
+    const from = starts2[c];
+    const to = c + 1 < starts2.length ? starts2[c + 1] : n;
+    const block = lines.slice(from, to);
+    if (c < FULL_COMMITS) {
+      out.push(...block);
+      continue;
+    }
+    const sha = /^commit ([0-9a-f]{7,40})/.exec(block[0])?.[1]?.slice(0, 8) ?? "";
+    const authorLine = block.find((l) => l.startsWith("Author:"));
+    const author = authorLine ? authorLine.replace(/^Author:\s*/, "").replace(/\s*<[^>]+>/, "").trim() : "";
+    const dateLine = block.find((l) => l.startsWith("Date:"));
+    const date2 = dateLine ? dateLine.replace(/^Date:\s*/, "").trim().slice(0, 24) : "";
+    const subject = block.find((l) => /^ {4}\S/.test(l))?.trim() ?? "";
+    out.push(`  ${sha}  ${date2}  ${author}: ${subject}`);
+  }
+  const text3 = `${out.join("\n")}
+
+[Snout compacted this git log: first ${FULL_COMMITS} commits full, ${starts2.length - FULL_COMMITS} older commits on one line each (${out.length} of ${n} lines). Full log: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text3);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-log", text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+function squeezeLint(output, savedTo) {
+  const lines = clean4(output);
+  const n = lines.length;
+  const ruleKey = (line) => {
+    const eslintWarn = /\bwarning\b.*\s+([@a-z0-9_-]+(?:\/[a-z0-9_-]+)+|[a-z0-9]+(?:-[a-z0-9]+)+)\s*$/i.exec(line);
+    if (eslintWarn) return `warning:${eslintWarn[1]}`;
+    const codeWarn = /\bwarning\[([^\]]+)\]|\b(W\d{3,4}|F\d{3,4}|I\d{3,4}|B\d{3,4}|UP\d{3,4})\b/.exec(line);
+    if (codeWarn && !HARD_ERROR.test(line)) return `rule:${codeWarn[1] ?? codeWarn[2]}`;
+    if (/\bwarning\b/i.test(line) && !HARD_ERROR.test(line)) return `tpl:${templateKey(line)}`;
+    return null;
+  };
+  const counts = /* @__PURE__ */ new Map();
+  for (const l of lines) {
+    const k = ruleKey(l);
+    if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  const seen = /* @__PURE__ */ new Map();
+  const folded = /* @__PURE__ */ new Map();
+  const out = [];
+  let dropped = 0;
+  for (let i = 0; i < n; i++) {
+    const l = lines[i];
+    if (HARD_ERROR.test(l) || SUMMARY.test(l)) {
+      if (dropped > 0) {
+        out.push(`  \u2026 ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+        dropped = 0;
+      }
+      out.push(l);
+      continue;
+    }
+    const k = ruleKey(l);
+    if (k && (counts.get(k) ?? 0) >= 4) {
+      const c = (seen.get(k) ?? 0) + 1;
+      seen.set(k, c);
+      if (c <= 2) {
+        if (dropped > 0) {
+          out.push(`  \u2026 ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+          dropped = 0;
+        }
+        out.push(l);
+      } else {
+        const prev = folded.get(k);
+        if (prev) prev.count += 1;
+        else folded.set(k, { count: 1, sample: l.trim().slice(0, 100) });
+        dropped++;
+      }
+      continue;
+    }
+    if (i < KEEP_HEAD || i >= n - KEEP_TAIL) {
+      if (dropped > 0) {
+        out.push(`  \u2026 ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+        dropped = 0;
+      }
+      out.push(l);
+      continue;
+    }
+    if (!l.trim() && (out.length === 0 || !out[out.length - 1].trim())) continue;
+    if (NOISE.test(l)) {
+      dropped++;
+      continue;
+    }
+    if (dropped > 0) {
+      out.push(`  \u2026 ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+      dropped = 0;
+    }
+    out.push(l);
+  }
+  if (dropped > 0) out.push(`  \u2026 ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+  if (folded.size > 0) {
+    out.push("Grouped lint warnings (all errors kept in full above):");
+    for (const [k, info] of [...folded.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 12)) {
+      out.push(`  - ${k}: +${info.count} more (${info.count + 2} total; e.g. ${info.sample})`);
+    }
+  }
+  const text3 = `${out.join("\n")}
+
+[Snout grouped this lint output: ${out.length} of ${n} lines kept, all errors preserved. Full output: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text3);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "lint", text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+function squeezeLogs(output, savedTo) {
+  const lines = clean4(output);
+  const n = lines.length;
+  const tplCounts = /* @__PURE__ */ new Map();
+  for (const l of lines) {
+    if (!l.trim() || TROUBLE.test(l) || LOCATION.test(l)) continue;
+    const key = templateKey(l);
+    tplCounts.set(key, (tplCounts.get(key) ?? 0) + 1);
+  }
+  const seen = /* @__PURE__ */ new Map();
+  const folded = /* @__PURE__ */ new Map();
+  const out = [];
+  let dropped = 0;
+  for (let i = 0; i < n; i++) {
+    const l = lines[i];
+    if (!l.trim()) continue;
+    const important = i < KEEP_HEAD || i >= n - KEEP_TAIL || TROUBLE.test(l) || LOCATION.test(l);
+    if (important) {
+      if (dropped > 0) {
+        out.push(`  \u2026 ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`);
+        dropped = 0;
+      }
+      out.push(l);
+      continue;
+    }
+    const key = templateKey(l);
+    if ((tplCounts.get(key) ?? 0) >= 3) {
+      const c = (seen.get(key) ?? 0) + 1;
+      seen.set(key, c);
+      if (c <= 2) {
+        if (dropped > 0) {
+          out.push(`  \u2026 ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`);
+          dropped = 0;
+        }
+        out.push(l);
+      } else {
+        const prev = folded.get(key);
+        if (prev) prev.count += 1;
+        else folded.set(key, { count: 1, sample: l.trim().slice(0, 100) });
+        dropped++;
+      }
+      continue;
+    }
+    if (dropped > 0) {
+      out.push(`  \u2026 ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`);
+      dropped = 0;
+    }
+    out.push(l);
+  }
+  if (dropped > 0) out.push(`  \u2026 ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`);
+  if (folded.size > 0) {
+    out.push("Collapsed log patterns (errors, warnings, and tail kept in full):");
+    for (const [key, info] of [...folded.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 10)) {
+      const total = tplCounts.get(key) ?? info.count + 2;
+      out.push(`  - \xD7${total} (${info.count} collapsed): ${info.sample}`);
+    }
+  }
+  const text3 = `${out.join("\n")}
+
+[Snout deduplicated this log output: ${out.length} of ${n} lines kept, errors and tail preserved. Full log: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text3);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "logs", text: text3, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
 }
 var GH_LOG_LINE = /^([^\t]*)\t([^\t]*)\t﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?(.*)$/;
 var CI_TROUBLE = /^\s*not ok\b|##\[error\]|::error\b|exit code [1-9]|\bERR!|✖|^\s*FAIL\b/;
@@ -10300,7 +10656,19 @@ var SQUEEZE_IFS = [
   "bun *",
   "npx *",
   "node *",
+  "turbo *",
+  "nx *",
+  "eslint *",
+  "biome *",
+  "ruff *",
+  "flake8 *",
+  "mypy *",
+  "pyright *",
+  "golangci-lint *",
   "pytest *",
+  "uv *",
+  "poetry *",
+  "pipenv *",
   "python -m pytest *",
   "python3 -m pytest *",
   "python -m unittest*",
@@ -10313,7 +10681,6 @@ var SQUEEZE_IFS = [
   "python3 manage.py test*",
   "pip install *",
   "pip3 install *",
-  "poetry install *",
   "go *",
   "cargo *",
   "make *",
@@ -10321,7 +10688,9 @@ var SQUEEZE_IFS = [
   "mvn *",
   "gradle *",
   "./gradlew *",
-  "docker build *",
+  "docker *",
+  "kubectl *",
+  "journalctl *",
   "bundle *",
   "rspec *",
   "jest *",
@@ -10333,6 +10702,10 @@ var SQUEEZE_IFS = [
   "ag *",
   "ack *",
   "git grep *",
+  "git diff*",
+  "git show*",
+  "git status*",
+  "git log*",
   "find *",
   "ls -R*",
   "gh run view *"
@@ -10871,16 +11244,355 @@ function mcpBlocks(response) {
   const content = response?.content;
   return Array.isArray(content) ? content : null;
 }
-var MIN_CHARS = 6e3;
+var MIN_CHARS = 3200;
 var TEXT_BUDGET = 24e3;
 var MAX_ITEMS2 = 25;
 var KEEP_ITEMS = 20;
+var SMART_HEAD = 8;
+var SMART_TAIL = 2;
+var MAX_PROMOTED = 12;
 var MAX_STRING = 400;
 var MAX_LINE = 600;
 var MIN_CUT2 = 0.3;
 var ID_KEYS = ["number", "id", "key", "name", "title", "state", "status"];
 var MAX_INDEX = 200;
 var MAX_INDEX_LINE = 160;
+var PROMPT_STOPWORDS = /* @__PURE__ */ new Set([
+  "about",
+  "after",
+  "again",
+  "against",
+  "agent",
+  "allow",
+  "also",
+  "always",
+  "and",
+  "another",
+  "apply",
+  "array",
+  "audit",
+  "based",
+  "before",
+  "being",
+  "below",
+  "between",
+  "build",
+  "built",
+  "call",
+  "calls",
+  "case",
+  "change",
+  "changed",
+  "changes",
+  "check",
+  "checks",
+  "claude",
+  "clean",
+  "code",
+  "codex",
+  "command",
+  "compare",
+  "contain",
+  "contains",
+  "context",
+  "could",
+  "create",
+  "created",
+  "current",
+  "data",
+  "date",
+  "default",
+  "delete",
+  "details",
+  "diff",
+  "does",
+  "done",
+  "each",
+  "edit",
+  "else",
+  "empty",
+  "ensure",
+  "entry",
+  "entries",
+  "error",
+  "errors",
+  "every",
+  "exact",
+  "exactly",
+  "example",
+  "exist",
+  "exists",
+  "expected",
+  "explain",
+  "fail",
+  "failed",
+  "failure",
+  "fetch",
+  "field",
+  "fields",
+  "file",
+  "files",
+  "filter",
+  "find",
+  "first",
+  "fixed",
+  "focus",
+  "follow",
+  "format",
+  "found",
+  "from",
+  "full",
+  "function",
+  "give",
+  "good",
+  "grep",
+  "have",
+  "here",
+  "high",
+  "hook",
+  "hooks",
+  "include",
+  "index",
+  "info",
+  "input",
+  "inspect",
+  "instead",
+  "into",
+  "issue",
+  "issues",
+  "item",
+  "items",
+  "json",
+  "just",
+  "keep",
+  "kept",
+  "keys",
+  "kind",
+  "know",
+  "large",
+  "last",
+  "latest",
+  "leave",
+  "less",
+  "line",
+  "lines",
+  "list",
+  "load",
+  "local",
+  "logs",
+  "long",
+  "look",
+  "looking",
+  "make",
+  "match",
+  "matches",
+  "matching",
+  "message",
+  "mode",
+  "model",
+  "more",
+  "most",
+  "much",
+  "must",
+  "name",
+  "named",
+  "need",
+  "needs",
+  "never",
+  "next",
+  "node",
+  "none",
+  "note",
+  "notes",
+  "number",
+  "object",
+  "once",
+  "only",
+  "open",
+  "order",
+  "other",
+  "output",
+  "over",
+  "page",
+  "part",
+  "pass",
+  "passed",
+  "path",
+  "paths",
+  "payload",
+  "plain",
+  "please",
+  "print",
+  "problem",
+  "project",
+  "prompt",
+  "pull",
+  "query",
+  "read",
+  "reads",
+  "real",
+  "record",
+  "records",
+  "release",
+  "remove",
+  "repo",
+  "report",
+  "request",
+  "result",
+  "results",
+  "return",
+  "returns",
+  "review",
+  "right",
+  "rows",
+  "rule",
+  "rules",
+  "running",
+  "runs",
+  "same",
+  "save",
+  "saved",
+  "script",
+  "search",
+  "section",
+  "seen",
+  "select",
+  "send",
+  "server",
+  "session",
+  "settings",
+  "shell",
+  "should",
+  "show",
+  "since",
+  "single",
+  "size",
+  "skip",
+  "small",
+  "snout",
+  "some",
+  "sort",
+  "source",
+  "spec",
+  "start",
+  "state",
+  "status",
+  "step",
+  "steps",
+  "still",
+  "stop",
+  "store",
+  "string",
+  "such",
+  "suite",
+  "summary",
+  "sure",
+  "sync",
+  "system",
+  "table",
+  "take",
+  "target",
+  "task",
+  "tell",
+  "term",
+  "test",
+  "tests",
+  "text",
+  "than",
+  "that",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "thing",
+  "think",
+  "this",
+  "those",
+  "through",
+  "time",
+  "title",
+  "today",
+  "token",
+  "tokens",
+  "tool",
+  "tools",
+  "total",
+  "trace",
+  "track",
+  "trim",
+  "true",
+  "type",
+  "under",
+  "unit",
+  "until",
+  "update",
+  "updated",
+  "used",
+  "user",
+  "using",
+  "value",
+  "values",
+  "verify",
+  "version",
+  "very",
+  "view",
+  "want",
+  "warn",
+  "warning",
+  "warnings",
+  "well",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "while",
+  "whole",
+  "will",
+  "with",
+  "within",
+  "without",
+  "work",
+  "working",
+  "would",
+  "write",
+  "written",
+  "your"
+]);
+var SECRET_LIKE = /^(?:sk-|pk_|gh[pousr]_|xox[baprs]-|AIza|AKIA|eyJ[A-Za-z0-9_-]{12,})/;
+var HIGH_SIGNAL_TOKEN = /(?:\d|[_./:-])/;
+function extractPromptTerms(prompt) {
+  if (!prompt || typeof prompt !== "string") return [];
+  const raw = prompt.match(/[A-Za-z0-9][A-Za-z0-9_./:-]{1,40}/g) ?? [];
+  const primary = [];
+  const secondary = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (bucket, term) => {
+    const clean5 = term.replace(/^[:./-]+|[:./-]+$/g, "");
+    if (clean5.length < 2 || clean5.length > 36) return;
+    if (SECRET_LIKE.test(clean5)) return;
+    if (clean5.length >= 28 && /^[A-Za-z0-9_-]+$/.test(clean5) && !clean5.includes("-")) return;
+    const low2 = clean5.toLowerCase();
+    if (seen.has(low2) || PROMPT_STOPWORDS.has(low2)) return;
+    if (/^20\d{2}(?:-\d{2}-\d{2})?$/.test(low2)) return;
+    seen.add(low2);
+    bucket.push(low2);
+  };
+  for (const tok2 of raw) {
+    if (HIGH_SIGNAL_TOKEN.test(tok2)) {
+      if (/^\d+$/.test(tok2)) {
+        if (tok2.length >= 2 && tok2.length <= 12) add(primary, tok2);
+      } else {
+        add(primary, tok2);
+      }
+    } else if (tok2.length >= 4) {
+      add(secondary, tok2);
+    }
+  }
+  return [...primary, ...secondary].slice(0, 16);
+}
 function indexLine(x) {
   if (typeof x === "number" || typeof x === "boolean") return String(x);
   if (typeof x === "string") return x.length > MAX_INDEX_LINE ? `${x.slice(0, MAX_INDEX_LINE)}\u2026` : x;
@@ -10891,27 +11603,210 @@ function indexLine(x) {
   return line.length > MAX_INDEX_LINE ? `${line.slice(0, MAX_INDEX_LINE)}\u2026` : line;
 }
 var mcpLimitChars = () => (Number(process.env.MAX_MCP_OUTPUT_TOKENS) || 25e3) * 4;
-function trimJson(v, depth = 0) {
+var ERROR_KEYS = /^(?:error|err|exception|failure|failed|fatal|stack|stack_?trace|error_?message|error_?code)$/i;
+var STATUS_KEYS = /^(?:status|state|level|severity|result|outcome|health)$/i;
+var HTTP_STATUS_KEYS = /^(?:status|status_?code|http_?status|code)$/i;
+var ERROR_VALUES = /^(?:error|err|failed|failure|fatal|critical|panic|timeout|timed_?out|exception|crash|crashed|denied|rejected|alert|unhealthy|corrupt)$/i;
+var SKIP_STAT_KEYS = /^(?:id|number|num|seq|index|idx|line|offset|page|port|pid|year|month|day|timestamp|ts|created_?at|updated_?at)$/i;
+function isErrorItem(item) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  for (const [k, val] of Object.entries(item)) {
+    if (ERROR_KEYS.test(k)) {
+      if (val === true) return true;
+      if (typeof val === "string" && val.trim() && !/^(?:none|null|ok|false|0)$/i.test(val.trim())) return true;
+      if (typeof val === "number" && val !== 0) return true;
+      if (val && typeof val === "object" && Object.keys(val).length > 0) return true;
+    }
+    if (STATUS_KEYS.test(k) && typeof val === "string" && ERROR_VALUES.test(val.trim())) return true;
+    if (HTTP_STATUS_KEYS.test(k) && typeof val === "number" && val >= 400 && val < 600) return true;
+  }
+  return false;
+}
+var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function compileQueryPatterns(queryTerms) {
+  if (!queryTerms?.length) return [];
+  const patterns = [];
+  for (const raw of queryTerms) {
+    const term = raw.trim().toLowerCase();
+    if (term.length < 2) continue;
+    if (/^\d+$/.test(term)) {
+      patterns.push(new RegExp(`(?:^|[^a-z0-9])0*${escapeRe(term)}(?:[^a-z0-9]|$)`, "i"));
+    } else {
+      patterns.push(new RegExp(`(?:^|[^a-z0-9])${escapeRe(term)}(?:[^a-z0-9]|$)`, "i"));
+    }
+  }
+  return patterns;
+}
+function itemSearchText(item, depth = 0) {
+  if (depth > 2 || item === null || item === void 0) return "";
+  if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") return String(item);
+  if (Array.isArray(item)) return item.slice(0, 8).map((x) => itemSearchText(x, depth + 1)).join(" ");
+  if (typeof item === "object") {
+    const parts2 = [];
+    for (const [k, v] of Object.entries(item)) {
+      const s = itemSearchText(v, depth + 1);
+      if (s) parts2.push(`${k} ${s}`);
+    }
+    return parts2.join(" ");
+  }
+  return "";
+}
+function findPromotedHits(v, queryPatterns) {
+  const n = v.length;
+  const objects = [];
+  const keyFreq = /* @__PURE__ */ new Map();
+  const numStats = /* @__PURE__ */ new Map();
+  for (let i = 0; i < n; i++) {
+    const item = v[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item;
+    objects.push({ idx: i, obj });
+    for (const [k, val] of Object.entries(obj)) {
+      if (val !== null && val !== void 0 && val !== "") keyFreq.set(k, (keyFreq.get(k) ?? 0) + 1);
+      if (typeof val === "number" && Number.isFinite(val) && !SKIP_STAT_KEYS.test(k)) {
+        const s = numStats.get(k) ?? { n: 0, sum: 0, sumSq: 0 };
+        s.n += 1;
+        s.sum += val;
+        s.sumSq += val * val;
+        numStats.set(k, s);
+      }
+    }
+  }
+  const outlierBounds = /* @__PURE__ */ new Map();
+  if (objects.length >= 20) {
+    for (const [k, s] of numStats.entries()) {
+      if (s.n < objects.length * 0.8) continue;
+      const mean = s.sum / s.n;
+      const variance = Math.max(0, s.sumSq / s.n - mean * mean);
+      const sigma = Math.sqrt(variance);
+      if (sigma > 0) outlierBounds.set(k, { mean, threshold: 3 * sigma });
+    }
+  }
+  const rareKeys = /* @__PURE__ */ new Set();
+  if (objects.length >= 25) {
+    const maxRare = Math.min(3, Math.floor(objects.length * 0.04));
+    if (maxRare >= 1) {
+      for (const [k, count2] of keyFreq.entries()) {
+        if (count2 >= 1 && count2 <= maxRare) rareKeys.add(k);
+      }
+    }
+  }
+  const maxAllowed = Math.max(1, Math.floor(n * 0.25));
+  const activeQueryPatterns = queryPatterns.filter((re) => {
+    let matches = 0;
+    for (let i = 0; i < n; i++) {
+      if (re.test(itemSearchText(v[i]))) {
+        matches++;
+        if (matches > maxAllowed) return false;
+      }
+    }
+    return matches > 0;
+  });
+  const hits = [];
+  for (let i = 0; i < n; i++) {
+    const item = v[i];
+    let best = null;
+    if (activeQueryPatterns.length > 0) {
+      const txt = itemSearchText(item);
+      if (activeQueryPatterns.some((re) => re.test(txt))) best = { index: i, priority: 4, kind: "query" };
+    }
+    if (!best && isErrorItem(item)) best = { index: i, priority: 3, kind: "error" };
+    if (!best && item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item;
+      for (const [k, b] of outlierBounds.entries()) {
+        const val = obj[k];
+        if (typeof val === "number" && Number.isFinite(val) && Math.abs(val - b.mean) >= b.threshold) {
+          best = { index: i, priority: 2, kind: "outlier" };
+          break;
+        }
+      }
+      if (!best && rareKeys.size > 0) {
+        for (const k of Object.keys(obj)) {
+          const val = obj[k];
+          if (rareKeys.has(k) && val !== null && val !== void 0 && val !== "") {
+            best = { index: i, priority: 1, kind: "anomaly" };
+            break;
+          }
+        }
+      }
+    }
+    if (best) hits.push(best);
+  }
+  return hits;
+}
+function trimJson(v, depth = 0, queryPatterns = []) {
   if (depth > 12) return v;
   if (typeof v === "string") return v.length > MAX_STRING ? `${v.slice(0, MAX_STRING)}\u2026 (${v.length} chars)` : v;
   if (Array.isArray(v)) {
-    const kept = v.slice(0, v.length > MAX_ITEMS2 ? KEEP_ITEMS : v.length).map((x) => trimJson(x, depth + 1));
-    if (v.length <= MAX_ITEMS2) return kept;
-    const rest = v.slice(KEEP_ITEMS);
-    const index = rest.length <= MAX_INDEX ? rest.map(indexLine) : [];
-    if (index.length && index.every((l) => l !== null)) {
-      kept.push(`\u2026 ${rest.length} more items (${v.length} total), all indexed below by naming fields (one line each; full raw items in saved file):`, ...index);
-    } else kept.push(`\u2026 ${rest.length} more items (${v.length} total)`);
-    return kept;
+    if (v.length <= MAX_ITEMS2) return v.map((x) => trimJson(x, depth + 1, queryPatterns));
+    const hits = findPromotedHits(v, queryPatterns);
+    const deepHits = hits.filter((h) => h.index >= KEEP_ITEMS);
+    if (deepHits.length === 0) {
+      const kept = v.slice(0, KEEP_ITEMS).map((x) => trimJson(x, depth + 1, queryPatterns));
+      const rest = v.slice(KEEP_ITEMS);
+      const index = rest.length <= MAX_INDEX ? rest.map(indexLine) : [];
+      if (index.length && index.every((l) => l !== null)) {
+        kept.push(`\u2026 ${rest.length} more items (${v.length} total), all indexed below by naming fields (one line each; full raw items in saved file):`, ...index);
+      } else kept.push(`\u2026 ${rest.length} more items (${v.length} total)`);
+      return kept;
+    }
+    const headCount = Math.min(SMART_HEAD, v.length);
+    const tailStart = Math.max(headCount, v.length - SMART_TAIL);
+    const chosen = /* @__PURE__ */ new Set();
+    for (let i = 0; i < headCount; i++) chosen.add(i);
+    for (let i = tailStart; i < v.length; i++) chosen.add(i);
+    const middleHits = hits.filter((h) => !chosen.has(h.index)).sort((a, b) => b.priority - a.priority || a.index - b.index).slice(0, MAX_PROMOTED).sort((a, b) => a.index - b.index);
+    for (const h of middleHits) chosen.add(h.index);
+    const out = [];
+    for (let i = 0; i < headCount; i++) out.push(trimJson(v[i], depth + 1, queryPatterns));
+    if (middleHits.length > 0) {
+      const kinds = [...new Set(middleHits.map((h) => h.kind))].join("/");
+      out.push(`\u2026 promoted ${middleHits.length} high-signal item${middleHits.length === 1 ? "" : "s"} (${kinds}) from middle of ${v.length} total:`);
+      for (const h of middleHits) out.push(trimJson(v[h.index], depth + 1, queryPatterns));
+    }
+    if (tailStart < v.length) {
+      out.push(`\u2026 last ${v.length - tailStart} item${v.length - tailStart === 1 ? "" : "s"} (newest tail):`);
+      for (let i = tailStart; i < v.length; i++) out.push(trimJson(v[i], depth + 1, queryPatterns));
+    }
+    const omitted = [];
+    for (let i = 0; i < v.length; i++) if (!chosen.has(i)) omitted.push(v[i]);
+    if (omitted.length > 0) {
+      const index = omitted.length <= MAX_INDEX ? omitted.map(indexLine) : [];
+      if (index.length && index.every((l) => l !== null)) {
+        const indexChars = index.reduce((sum, l) => sum + l.length + 3, 0);
+        if (indexChars <= 3500) {
+          out.push(`\u2026 ${omitted.length} remaining items (${v.length} total), indexed below by naming fields (full raw items in saved file):`, ...index);
+        } else {
+          const primaryIds = omitted.map((x) => {
+            if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+            const rec = x;
+            for (const k of ID_KEYS) {
+              if (["string", "number", "boolean"].includes(typeof rec[k])) return `${k}=${String(rec[k]).slice(0, 32)}`;
+            }
+            return null;
+          });
+          if (primaryIds.every((id) => id !== null)) {
+            const chunks = [];
+            for (let i = 0; i < primaryIds.length; i += 15) chunks.push(primaryIds.slice(i, i + 15).join(", "));
+            out.push(`\u2026 ${omitted.length} remaining items (${v.length} total; primary IDs below, full raw items in saved file):`, ...chunks);
+          } else {
+            out.push(`\u2026 ${omitted.length} remaining items omitted (${v.length} total; full raw items in saved file)`);
+          }
+        }
+      } else {
+        out.push(`\u2026 ${omitted.length} remaining items omitted (${v.length} total; full raw items in saved file)`);
+      }
+    }
+    return out;
   }
   if (v && typeof v === "object") {
     const out = {};
-    for (const [k, x] of Object.entries(v)) out[k] = trimJson(x, depth + 1);
+    for (const [k, x] of Object.entries(v)) out[k] = trimJson(x, depth + 1, queryPatterns);
     return out;
   }
   return v;
 }
-function trimText(text3) {
+function trimText(text3, queryPatterns = []) {
   const out = [];
   let last = "";
   let repeats = 0;
@@ -10939,23 +11834,38 @@ function trimText(text3) {
   flush();
   let s = out.join("\n");
   if (s.length > TEXT_BUDGET) {
-    const head = s.slice(0, Math.floor(TEXT_BUDGET * 0.7));
-    const tail2 = s.slice(s.length - Math.floor(TEXT_BUDGET * 0.3));
-    s = `${head}
-\u2026 ${s.length - head.length - tail2.length} characters omitted \u2026
-${tail2}`;
+    const headLen = Math.floor(TEXT_BUDGET * 0.65);
+    const tailLen = Math.floor(TEXT_BUDGET * 0.25);
+    const head = s.slice(0, headLen);
+    const middle = s.slice(headLen, s.length - tailLen);
+    const tail2 = s.slice(s.length - tailLen);
+    const matched = [];
+    if (queryPatterns.length > 0) {
+      for (const line of middle.split("\n")) {
+        if (matched.length >= 12) break;
+        if (line.trim() && queryPatterns.some((re) => re.test(line))) matched.push(line);
+      }
+    }
+    const midNote = matched.length > 0 ? `
+\u2026 ${middle.length} characters omitted (${matched.length} matching lines preserved below) \u2026
+${matched.join("\n")}
+\u2026 end of preserved matches \u2026
+` : `
+\u2026 ${middle.length} characters omitted \u2026
+`;
+    s = `${head}${midNote}${tail2}`;
   }
   return s;
 }
-function trimBlockText(text3) {
+function trimBlockText(text3, queryPatterns) {
   const t = text3.trim();
   if (t.startsWith("{") || t.startsWith("[")) {
     try {
-      return JSON.stringify(trimJson(JSON.parse(t)));
+      return JSON.stringify(trimJson(JSON.parse(t), 0, queryPatterns));
     } catch {
     }
   }
-  return trimText(text3);
+  return trimText(text3, queryPatterns);
 }
 function mcpPlainText(tool, input, response) {
   const parts2 = (mcpBlocks(response) ?? []).map((b) => {
@@ -10971,15 +11881,16 @@ function mcpPlainText(tool, input, response) {
   });
   return [`# ${tool}`, `# input: ${JSON.stringify(input ?? null)}`, "", ...parts2].join("\n") + "\n";
 }
-function trimMcp(response, savedTo) {
+function trimMcp(response, savedTo, opts) {
   const blocks = mcpBlocks(response);
   if (!blocks || !blocks.every((b) => b && typeof b === "object" && typeof b.type === "string")) return null;
   const beforeChars = blocks.reduce((a, b) => a + (b.type === "text" && typeof b.text === "string" ? b.text.length : 0), 0);
   if (beforeChars < MIN_CHARS || beforeChars > mcpLimitChars()) return null;
-  const trimmed = blocks.map((b) => b.type === "text" && typeof b.text === "string" ? { ...b, text: trimBlockText(b.text) } : b);
+  const queryPatterns = compileQueryPatterns(opts?.queryTerms);
+  const trimmed = blocks.map((b) => b.type === "text" && typeof b.text === "string" ? { ...b, text: trimBlockText(b.text, queryPatterns) } : b);
   const kept = trimmed.reduce((a, b) => a + (b.type === "text" && typeof b.text === "string" ? b.text.length : 0), 0);
   if (kept > beforeChars * (1 - MIN_CUT2)) return null;
-  trimmed.push({ type: "text", text: `[Snout trimmed this result from ${beforeChars.toLocaleString()} to ${kept.toLocaleString()} characters: long lists shortened, repeats collapsed, structure kept. Full result, as searchable text: ${savedTo} (grep it for the part you need instead of calling the tool again)]` });
+  trimmed.push({ type: "text", text: `[Snout trimmed this result from ${beforeChars.toLocaleString()} to ${kept.toLocaleString()} characters: long lists shortened, high-signal items kept, repeats collapsed, structure kept. Full result, as searchable text: ${savedTo} (grep it or Read with offset/limit instead of calling the tool again)]` });
   const afterChars = kept + trimmed[trimmed.length - 1].text.length;
   const output = typeof response === "string" ? trimmed.map((b) => b.text).join("\n\n") : Array.isArray(response) ? trimmed : { ...response, content: trimmed };
   return { output, beforeChars, afterChars };
@@ -14281,13 +15192,13 @@ function recordRepeatOutput(input, paths, state, tool, path, beforeChars, afterC
 function onMcpTrim(input, paths, cfg, started) {
   const tool = safeText(input.tool_name ?? "mcp", 80);
   if (cfg.mode !== "enforce") return emit({});
+  const state = loadState(paths.state, input.session_id ?? "unknown");
   if (cfg.repeatReads !== false) {
     const text3 = JSON.stringify(input.tool_response ?? null);
-    const state2 = loadState(paths.state, input.session_id ?? "unknown");
-    const prior = repeatOutput(paths.snoutDir, state2.session, input.agent_id, tool, text3, state2.turn, input.tool_use_id);
+    const prior = repeatOutput(paths.snoutDir, state.session, input.agent_id, tool, text3, state.turn, input.tool_use_id);
     if (prior) {
       const note = `snout: identical to this tool's result at turn ${prior.turn}, which is earlier in this conversation and still accurate. Use that copy.`;
-      recordRepeatOutput(input, paths, state2, tool, mcpPath(tool), text3.length, note.length, started, cfg);
+      recordRepeatOutput(input, paths, state, tool, mcpPath(tool), text3.length, note.length, started, cfg);
       const resp = input.tool_response;
       const updatedToolOutput = typeof resp === "string" ? note : resp && typeof resp === "object" && !Array.isArray(resp) && Array.isArray(resp.content) ? { ...resp, content: [{ type: "text", text: note }] } : [{ type: "text", text: note }];
       return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
@@ -14295,9 +15206,9 @@ function onMcpTrim(input, paths, cfg, started) {
   }
   const dir = join40(paths.snoutDir, "squeeze");
   const logName = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash14("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
-  const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName));
+  const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName), { queryTerms: state.promptTerms });
   if (!t) {
-    recordToolOutput(input, paths, loadState(paths.state, input.session_id ?? "unknown"), responseBytes(input.tool_response));
+    recordToolOutput(input, paths, state, responseBytes(input.tool_response));
     return emit({});
   }
   try {
@@ -14309,7 +15220,6 @@ function onMcpTrim(input, paths, cfg, started) {
     recordError("mcp trim log", err);
     return emit({});
   }
-  const state = loadState(paths.state, input.session_id ?? "unknown");
   const before = estimateTokens(t.beforeChars, "output.json");
   const after = estimateTokens(t.afterChars, "output.json");
   recordRow(paths.ledger, {
@@ -14352,6 +15262,7 @@ function onPromptSubmit(input, paths, cfg) {
   reviveServer(paths, cfg);
   state.turn += 1;
   state.goalHash = hash4;
+  state.promptTerms = extractPromptTerms(input.prompt ?? "");
   const restored = client === "gemini" ? restoreGeminiCompaction(paths, cfg, session2) : "";
   const context = restored || promptNotes(input.prompt ?? "", paths, cfg, state);
   saveState(paths.state, state);

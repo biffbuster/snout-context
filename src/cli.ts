@@ -50,7 +50,7 @@ import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
 import { dailyAggregates, summarizeLedger } from "./ledger/summary.js";
 import { kindOf, squeeze } from "./squeeze/squeeze.js";
-import { mcpPlainText, trimMcp } from "./squeeze/mcp.js";
+import { extractPromptTerms, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
 import { docWindow, type DocWindow } from "./gate/longdoc.js";
@@ -1207,9 +1207,9 @@ function recordRepeatOutput(input: HookInput, paths: Paths, state: SessionState,
 function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number): void {
   const tool = safeText(input.tool_name ?? "mcp", 80);
   if (cfg.mode !== "enforce") return emit({});
+  const state = loadState(paths.state, input.session_id ?? "unknown");
   if (cfg.repeatReads !== false) {
     const text = JSON.stringify(input.tool_response ?? null);
-    const state = loadState(paths.state, input.session_id ?? "unknown");
     const prior = repeatOutput(paths.snoutDir, state.session, input.agent_id, tool, text, state.turn, input.tool_use_id);
     if (prior) {
       const note = `snout: identical to this tool's result at turn ${prior.turn}, which is earlier in this conversation and still accurate. Use that copy.`;
@@ -1226,9 +1226,9 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
   const dir = join(paths.snoutDir, "squeeze");
   const logName = `${new Date().toISOString().replace(/[:.]/g, "-")}-${createHash("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
   // An issue's own text is the task: it is never shortened.
-  const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName));
+  const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName), { queryTerms: state.promptTerms });
   if (!t) {
-    recordToolOutput(input, paths, loadState(paths.state, input.session_id ?? "unknown"), responseBytes(input.tool_response));
+    recordToolOutput(input, paths, state, responseBytes(input.tool_response));
     return emit({});
   }
   try {
@@ -1240,7 +1240,6 @@ function onMcpTrim(input: HookInput, paths: Paths, cfg: Config, started: number)
     recordError("mcp trim log", err);
     return emit({});
   }
-  const state = loadState(paths.state, input.session_id ?? "unknown");
   const before = estimateTokens(t.beforeChars, "output.json");
   const after = estimateTokens(t.afterChars, "output.json");
   recordRow(paths.ledger, {
@@ -1272,6 +1271,7 @@ function onPromptSubmit(input: HookInput, paths: Paths, cfg: Config): void {
   reviveServer(paths, cfg);
   state.turn += 1;
   state.goalHash = hash;
+  state.promptTerms = extractPromptTerms(input.prompt ?? "");
   // Only verified notes that fit (promptNotes). Earlier sessions' summaries are not added on their
   // own: they are records, not verified facts; `snout recall` and snout_memory_search find them on request.
   const restored = client === "gemini" ? restoreGeminiCompaction(paths, cfg, session) : "";

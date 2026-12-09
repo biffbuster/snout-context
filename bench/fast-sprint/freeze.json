@@ -1,6 +1,6 @@
 {
   "v": 1,
-  "frozenAt": "2026-12-09T20:52:29.495Z",
+  "frozenAt": "2026-12-09T22:50:10.156Z",
   "models": {
     "claude": {
       "model": "claude-sonnet-5-5",
@@ -72,7 +72,7 @@
     "bench/fast-sprint/cases.mjs": "59732b03cd5d3e829b5668d7d9190d7b176c57de527bd77a7318ca2676b39315",
     "bench/fast-sprint/inventory-mcp.mjs": "15138aece352c2db49206cb01baadf1714d2cbf9f61a8dc34dc9f87cfcb31c67",
     "bench/fast-sprint/run.mjs": "cb787428555f44a111683b59368b561ba86b1d8139568f6c6343eb4dd0dc46ab",
-    "dist/snout.mjs": "0239ba256853cc9095396f9cf87a2d02005402f0833fb92a5baa1af9bf9140f2",
-    "dist/lib.mjs": "699a4f04068766bc52279a5ad42644e643b66a85d41a07bffcb7c71321f5d51d"
+    "dist/snout.mjs": "ae0dab108c0f660b9ff85891116c9d02d6dd95fcf4e24bc858e736388b0f8609",
+    "dist/lib.mjs": "c7b5a4535129293ae889317e7b4cb842af2f0275f7041c65d5ec22ec12062680"
   }
 }

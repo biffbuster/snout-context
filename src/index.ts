@@ -28,7 +28,7 @@ export { costOf, priceOf, modelKey, PRICES, PRICES_AS_OF } from "./spend/prices.
 export { summarizeSpend } from "./spend/summary.js";
 export { squeeze, kindOf, SQUEEZE_IFS } from "./squeeze/squeeze.js";
 export { gateEntries, squeezeEntries, starterEntries, installGate, refreshGate } from "./gate/install.js";
-export { mcpPlainText, trimMcp } from "./squeeze/mcp.js";
+export { extractPromptTerms, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 export { auditContext, classifyContextPath, claudeImports, staleRefs, normalize, shingles, overlap, authorOf, readClaudeTranscript, renderAudit, renderMap, toJson, totals, archiveFiles, restoreArchive, listArchives, OVERSIZED_TOKENS } from "./audit/context.js";
 export { routeTask, routeInProject, renderRoute, type RouteProvider, type RouteInput, type TaskRoute, type ModelProfiles, type ModelTier, type TaskShape } from "./context/route.js";
 export { recordRouteOutcome, readRouteOutcomes, summarizeRouteOutcomes, calibrateTier, type RouteOutcome, type RouteOutcomeSummary, type ShapeOutcomeSummary } from "./context/route-ledger.js";
