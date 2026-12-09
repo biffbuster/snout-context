@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { trimMcp } from "../dist/lib.mjs";
+import { extractPromptTerms, trimMcp } from "../dist/lib.mjs";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
@@ -94,4 +94,113 @@ test("enforce installs the MCP trim hook for every MCP tool", () => {
   spawnSync(process.execPath, [CLI, "mode", "enforce"], { cwd: root, encoding: "utf8" });
   const s = JSON.parse(readFileSync(join(root, ".claude/settings.local.json"), "utf8"));
   assert.ok(s.hooks.PostToolUse.some((e) => e.matcher.split("|").includes("mcp__.*") && (/snout\.mjs" squeeze/.test(e.hooks[0].command ?? "") || /\/snout\/v1\/squeeze$/.test(e.hooks[0].url ?? ""))));
+});
+
+test("Smart JSON Crushing promotes deep error records, 3-sigma numeric outliers, schema anomalies, and newest tail whole", () => {
+  const rows = Array.from({ length: 180 }, (_, i) => {
+    const id = i + 1;
+    const base = {
+      id,
+      name: `service-call-${String(id).padStart(3, "0")}`,
+      status: "ok",
+      latency_ms: 20 + (i % 15),
+      payload: "metadata ".repeat(15),
+    };
+    if (id === 110) return { ...base, latency_ms: 9850 }; // >3-sigma spike
+    if (id === 142) return { ...base, status: "error", error: "gateway timeout on chargeCard" };
+    if (id === 160) return { ...base, deprecatedReason: "legacy v1 billing endpoint" };
+    return base;
+  });
+  const t = trimMcp(JSON.stringify(rows), ".snout/squeeze/telemetry.txt");
+  assert.ok(t);
+  const parsed = JSON.parse(t.output.split("\n\n[Snout trimmed")[0]);
+  const fullObjs = parsed.filter((x) => x && typeof x === "object");
+  const ids = new Set(fullObjs.map((x) => x.id));
+  assert.ok(ids.has(1), "keeps head schema items");
+  assert.ok(ids.has(110), "promotes 3-sigma latency outlier whole");
+  assert.ok(ids.has(142), "promotes deep error record whole");
+  assert.ok(ids.has(160), "promotes rare-key schema anomaly whole");
+  assert.ok(ids.has(180), "keeps newest tail item whole");
+  assert.ok(!ids.has(50), "non-anomalous middle rows stay indexed, not duplicated whole");
+  assert.ok(parsed.some((x) => typeof x === "string" && x.includes("id=50")), "omitted middle rows stay in 1-line index");
+  assert.ok(t.afterChars < t.beforeChars * 0.35, `cut to ${Math.round((t.afterChars / t.beforeChars) * 100)}%`);
+});
+
+test("prompt-aware MCP trim captures non-secret prompt terms on UserPromptSubmit and promotes matching record whole on Turn 1", () => {
+  const terms = extractPromptTerms("Update inventory_report.json for item 173 (ignore key sk-live-secret1234567890abcd and date 2026-04-01)");
+  assert.ok(terms.includes("173"));
+  assert.ok(terms.includes("inventory_report.json"));
+  assert.ok(!terms.some((t) => t.includes("sk-live")), "secret-like tokens must never be stored in promptTerms");
+  assert.ok(!terms.includes("2026-04-01"), "calendar dates must not pollute query promotion");
+
+  const root = mkdtempSync(join(tmpdir(), "snout-mcp-prompt-"));
+  mkdirSync(join(root, ".snout"), { recursive: true });
+  writeFileSync(join(root, ".snout/config.json"), JSON.stringify({ mode: "enforce" }));
+
+  // Turn 1 UserPromptSubmit captures promptTerms for session s-prompt.
+  const ps = spawnSync(process.execPath, [CLI, "prompt-submit"], {
+    input: JSON.stringify({
+      session_id: "s-prompt",
+      cwd: root,
+      hook_event_name: "UserPromptSubmit",
+      prompt: "Find id, name, and status for item 173 from search_items and write inventory_report.json.",
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(ps.status, 0);
+
+  const inventory = Array.from({ length: 180 }, (_, i) => ({
+    id: i + 1,
+    name: `Warehouse module ${String(i + 1).padStart(3, "0")} - revision ${String.fromCharCode(65 + (i % 8))}`,
+    created_on: "2026-04-02",
+    status: i % 3 === 1 ? "active" : "archived",
+  }));
+
+  const sq = spawnSync(process.execPath, [CLI, "squeeze"], {
+    input: JSON.stringify({
+      session_id: "s-prompt",
+      cwd: root,
+      hook_event_name: "PostToolUse",
+      tool_name: "mcp__inventory__search_items",
+      tool_input: { created_from: "2026-04-01", created_before: "2026-05-01" },
+      tool_response: [{ type: "text", text: JSON.stringify(inventory) }],
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(sq.status, 0);
+  const out = JSON.parse(sq.stdout);
+  const u = out.hookSpecificOutput.updatedToolOutput;
+  const parsed = JSON.parse(u[0].text);
+  const item173 = parsed.find((x) => x && typeof x === "object" && x.id === 173);
+  assert.ok(item173, "item 173 must be promoted whole on Turn 1 without a follow-up grep");
+  assert.equal(item173.name, "Warehouse module 173 - revision E");
+  assert.equal(item173.status, "active");
+
+  // Bounded Read of the saved .snout/squeeze/ file passes PreToolUse cleanly for zero-friction retrieval.
+  const savedFile = u.at(-1).text.match(/searchable text: (\S+)/)[1];
+  const bounded = spawnSync(process.execPath, [CLI, "pre-tool"], {
+    input: JSON.stringify({
+      session_id: "s-prompt",
+      cwd: root,
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: savedFile, offset: 1, limit: 40 },
+    }),
+    encoding: "utf8",
+  });
+  assert.equal(bounded.status, 0);
+  const gateRes = bounded.stdout.trim() ? JSON.parse(bounded.stdout) : {};
+  assert.notEqual(gateRes?.hookSpecificOutput?.permissionDecision, "deny", "bounded read of saved squeeze file must never be denied");
+});
+
+test("long text MCP output preserves prompt-matching lines from the omitted middle", () => {
+  const lines = [
+    ...Array.from({ length: 400 }, (_, i) => `row ${i}: routine telemetry sync event ok batch=${i % 10} payload=${"x".repeat(60)}`),
+    "row 401: ERR_CHECKSUM mismatch on partition=7 order_id=9921",
+    ...Array.from({ length: 400 }, (_, i) => `row ${i + 402}: routine telemetry sync event ok batch=${i % 10} payload=${"y".repeat(60)}`),
+  ].join("\n");
+  const t = trimMcp(lines, ".snout/squeeze/text.txt", { queryTerms: ["ERR_CHECKSUM", "9921"] });
+  assert.ok(t);
+  assert.match(t.output, /ERR_CHECKSUM mismatch on partition=7 order_id=9921/);
+  assert.match(t.output, /matching lines preserved below/);
 });

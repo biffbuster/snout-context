@@ -2,26 +2,37 @@
  * Squeeze: slims the output of noisy commands that succeeded before the agent reads it.
  *
  * A passing test run prints a line per test, an install prints progress and deprecation
- * notices, a build prints the same warning forty times. The agent needs the summary and
- * anything that looks like a problem. Squeeze keeps those, drops the rest, and says so in a
- * footer that names where the full output was saved.
+ * notices, a build or linter prints the same warning forty times, a git diff drags in a
+ * 4,000-line lockfile alongside a 10-line source fix, and container logs repeat healthchecks.
+ * Squeeze keeps summaries, exact source hunks, file:line locations, and errors — drops the
+ * noise, and names where the full output was saved so the agent never needs to rerun.
  *
  * Only successful commands reach here: Claude Code can replace a tool's output after it ran
- * (PostToolUse `updatedToolOutput`) but not a failed command's, and a failure's details are
- * what the agent most needs anyway. The command itself is never changed, so permission rules
- * apply exactly as the user wrote them.
+ * (PostToolUse `updatedToolOutput`) without mutating the command itself, so permission rules,
+ * pipes, and Windows/PowerShell built-ins keep working exactly as the user wrote them.
  */
-export type SqueezeKind = "ci" | "test" | "install" | "build" | "search";
+export type SqueezeKind = "ci" | "test" | "lint" | "install" | "build" | "search" | "git-diff" | "git-status" | "git-log" | "logs";
 
 /** Rules for deciding what a command is. The `if` filters on the hook mirror these. */
 const KINDS: [SqueezeKind, RegExp][] = [
   // A GitHub Actions run's log, as gh prints it. First: a log of a failed `npm test` is still a CI log.
   ["ci", /(^|[\s;&|(])gh\s+run\s+view\b[^;&|\n]*\s--log(-failed)?\b/],
-  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|deno\s+test\b|(?:node|python3?)\s+(?:\S*[/\\])?(?:run[-_])?(?:tests?|checks?|verify)(?:[-_]\w+)?\.(?:m?[jt]s|py)\b)/],
-  ["install", /(^|[\s;&|(])((npm|pnpm)\s+(i|install|ci|add)\b|yarn(\s+(install|add))?\s*($|[;&|])|bun\s+(i|install|add)\b|pip3?\s+install\b|poetry\s+install\b|bundle(\s+install)?\s*($|[;&|])|go\s+mod\s+(download|tidy)\b|cargo\s+fetch\b|brew\s+install\b)/],
-  ["build", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?build\b|npx\s+(tsc|vite|next|webpack)\b|\btsc\b|vite\s+build\b|next\s+build\b|webpack\b|cargo\s+build\b|go\s+build\b|make\b|mvn\b|\.?\/?gradlew?\b|docker\s+build\b)/],
-  // Searches that walk a tree: recursive grep, ripgrep and friends, git grep, find, ls -R.
-  ["search", /(^|[\s;&|(])(grep\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR]|rg\s|ag\s|ack\s|git\s+grep\b|find\s+(\.|\/|~|\S+\s+-)|ls\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*R)/],
+  // Git output walls: handled before search so `git grep` still matches search below.
+  ["git-diff", /(^|[\s;&|(])git\s+(diff|show)\b(?![^;&|\n]*\s--(?:stat|shortstat|numstat|name-only|name-status)\b)/],
+  ["git-status", /(^|[\s;&|(])git\s+status\b/],
+  ["git-log", /(^|[\s;&|(])git\s+log\b(?![^;&|\n]*\s--(?:oneline|format|pretty)\b)/],
+  // Container / cluster / service logs.
+  ["logs", /(^|[\s;&|(])(docker\s+(compose\s+)?logs\b|kubectl\s+logs\b|journalctl\b)/],
+  // Tests: JS/TS, Python (pytest/unittest/uv/poetry/Django), Go, Rust (test/nextest), Ruby, PHP, project check scripts.
+  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|pnpm\s+exec\s+(jest|vitest|mocha|playwright\s+test)\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|(uv|poetry|pipenv)\s+run\s+(pytest|python3?\s+-m\s+(pytest|unittest))\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+(test|nextest)\b|node\s+--test\b|deno\s+test\b|(?:node|python3?)\s+(?:\S*[/\\])?(?:run[-_])?(?:tests?|checks?|verify)(?:[-_]\w+)?\.(?:m?[jt]s|py)\b)/],
+  // Linters and static analyzers (errors + locations preserved; repeated warnings grouped).
+  ["lint", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?(lint|check)\b|(npx|pnpm\s+exec|uv\s+run|poetry\s+run)\s+(eslint|biome|ruff|flake8|mypy|pyright|prettier)\b|\b(eslint|biome|ruff|flake8|mypy|pyright|golangci-lint)\b|cargo\s+clippy\b)/],
+  // Package installs and syncs.
+  ["install", /(^|[\s;&|(])((npm|pnpm)\s+(i|install|ci|add|update|up)\b|yarn(\s+(install|add))?\s*($|[;&|])|bun\s+(i|install|add)\b|uv\s+(sync|pip\s+install|add)\b|pip3?\s+install\b|poetry\s+(install|add)\b|bundle(\s+install)?\s*($|[;&|])|go\s+mod\s+(download|tidy)\b|cargo\s+fetch\b|brew\s+install\b)/],
+  // Builds and typechecks.
+  ["build", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?(build|typecheck)\b|(npx|pnpm\s+exec)\s+(tsc|vite|next|webpack|tsup|esbuild|rollup|turbo|nx)\b|\btsc\b|vite\s+build\b|next\s+build\b|webpack\b|turbo\s+(run\s+)?build\b|nx\s+build\b|cargo\s+build\b|go\s+build\b|make\b|mvn\b|\.?\/?gradlew?\b|docker\s+(compose\s+)?build\b)/],
+  // Searches that walk a tree: recursive grep, ripgrep and friends, git grep, find, ls -R, PowerShell recursive search/list.
+  ["search", /(^|[\s;&|(])(grep\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR]|rg\s|ag\s|ack\s|git\s+grep\b|find\s+(\.|\/|~|\S+\s+-)|ls\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*R|(?:Select-String|sls)\b|(?:Get-ChildItem|gci)\b[^;&|\n]*\s-(?:Recurse|r)\b)/i],
 ];
 
 /** Quoted strings and heredoc bodies are a script's text, not the command: `python -c "import pytest"` runs no tests. */
@@ -34,8 +45,8 @@ export function kindOf(command: string): SqueezeKind | null {
   return null;
 }
 
-/** Below this many bytes (~1.5k tokens) output is left alone: the saving isn't worth a footer. */
-const MIN_BYTES = 4000;
+/** Below this many bytes (~600-800 tokens) output is left alone: the saving isn't worth a footer. */
+const MIN_BYTES = 2400;
 /**
  * Above Claude Code's own limit it saves the output to a file and shows a preview, judged on
  * the ORIGINAL size, so a replacement only lands in that preview and the agent opens the full
@@ -51,10 +62,12 @@ const KEEP_TAIL = 15;
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
 /** Anything that reads as trouble is always kept, whatever the kind. */
 const TROUBLE = /(^|\s)not ok \d|\b(error|errors|err!|fail(ed|ure|ing)?|fatal|panic|exception|traceback|warn(ing)?s?|deprecated|vulnerab|critical|denied|cannot|can't|unable|not found|missing|undefined|timeout|timed out|segmentation)\b|✗|✕|×|❌|⚠|^\s*\(!\)/i;
+/** Hard errors (never folded even when repeated across files). */
+const HARD_ERROR = /(^|\s)not ok \d|\b(error|errors|err!|fail(ed|ure|ing)?|fatal|panic|exception|traceback|critical|segmentation)\b|✗|✕|❌|error\[E\d+\]|error TS\d+/i;
 /** Passing-test lines: the bulk of a green run. */
 const PASSING = /^\s*(✓|✔|√|ok\s+\d+\b|PASS\b|\S+::\S+.*\sPASSED(\s+\[\s*\d+%\])?$|\.{3,}$|test\s+\S+.*\.\.\.\s+ok$|\w+ \([\w.]+\)( \S+)? \.\.\. (ok|skipped\b.*|expected failure)$|--- PASS:|=== RUN\b|RUN\s|\[\s*PASSED\s*\]|\s*passed\s*$)/;
 /** Summary lines worth keeping from any run. */
-const SUMMARY = /\b(tests?:|suites?:|passed|passing|failed|failing|skipped|pending|todo|duration|time:|elapsed|total|ran \d+|\d+ (tests?|specs?|examples?)|added \d+ packages?|removed \d+|changed \d+|audited \d+|up to date|found \d+ vulnerabilit|built in|compiled|done in|successfully|finished)\b|^#\s*(tests|pass|fail|suites|duration)/i;
+const SUMMARY = /\b(tests?:|suites?:|passed|passing|failed|failing|skipped|pending|todo|duration|time:|elapsed|total|ran \d+|\d+ (tests?|specs?|examples?|problems?|errors?|warnings?)|added \d+ packages?|removed \d+|changed \d+|audited \d+|up to date|found \d+ (vulnerabilit|errors?|warnings?)|built in|compiled|done in|successfully|finished|all checks passed|no issues found)\b|^#\s*(tests|pass|fail|suites|duration)/i;
 /**
  * Where something happened: a traceback frame, a stack frame or a compiler pointer. Kept
  * wherever it appears, since a summary that loses the exact file and line sends the agent
@@ -62,7 +75,7 @@ const SUMMARY = /\b(tests?:|suites?:|passed|passing|failed|failing|skipped|pendi
  */
 const LOCATION = /^\s*File "[^"]+", line \d+|^\s*at .+[(\s]\S+:\d+(:\d+)?\)?$|^\s*-->\s+\S+:\d+|^\s*\S+\.\w{1,6}:\d+(:\d+)?:\s/;
 /** Progress and chatter: spinners, fetch lines, percentages. */
-const NOISE = /^\s*([|/\\\-]\s*$|\d{1,3}%|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|Downloading\b|Fetching\b|Resolving\b|Collecting\b|Using cached\b|Requirement already satisfied\b|Compiling \S+ v?\d|Checking \S+ v?\d|npm (http|timing|sill|verb)\b|#\d+ \[)/i;
+const NOISE = /^\s*([|/\\\-]\s*$|\d{1,3}%|⠋|⠙|⠹|⠸|⠼|⠴|⠦|⠧|⠇|⠏|Downloading\b|Fetching\b|Resolving\b|Collecting\b|Using cached\b|Requirement already satisfied\b|Compiling \S+ v?\d|Checking \S+ v?\d|npm (http|timing|sill|verb)\b|#\d+ \[|Resolved \d+ packages|Prepared \d+ packages|Installed \d+ packages)/i;
 
 export interface Squeezed {
   kind: SqueezeKind;
@@ -82,12 +95,33 @@ function clean(text: string): string[] {
 }
 
 /**
+ * Normalizes volatile tokens (ISO timestamps, UUIDs, hex hashes, IPs, durations, numbers) so
+ * non-adjacent repetitive lines (interleaved healthchecks, trace lines, repeated lint warnings)
+ * map to one canonical template.
+ */
+function templateKey(line: string): string {
+  return line
+    .trim()
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<TS>")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<UUID>")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "<IP>")
+    .replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{12,}\b/gi, "<HEX>")
+    .replace(/\b\d+(?:\.\d+)?(?:ms|us|ns|s|kb|mb|gb|b|%)\b/gi, "<QTY>")
+    .replace(/\b\d+\b/g, "<N>");
+}
+
+/**
  * The squeezed text, or null when the output is small or squeezing wouldn't cut enough.
  * `savedTo` is the path the full output was written to, named in the footer.
  */
 export function squeeze(kind: SqueezeKind, output: string, savedTo: string): Squeezed | null {
   if (Buffer.byteLength(output) < MIN_BYTES || output.length > agentOutputLimit()) return null;
   if (kind === "search") return squeezeSearch(output, savedTo);
+  if (kind === "git-diff") return squeezeGitDiff(output, savedTo);
+  if (kind === "git-status") return squeezeGitStatus(output, savedTo);
+  if (kind === "git-log") return squeezeGitLog(output, savedTo);
+  if (kind === "lint") return squeezeLint(output, savedTo);
+  if (kind === "logs") return squeezeLogs(output, savedTo);
   if (kind === "ci") {
     const c = squeezeCiLog(output, savedTo);
     if (c !== undefined) return c;
@@ -114,6 +148,18 @@ export function squeeze(kind: SqueezeKind, output: string, savedTo: string): Squ
     else if (NOISE.test(l)) keep[i] = false;
   }
 
+  // Collapse non-adjacent repetitive warning/chatter templates (never folding hard errors or locations).
+  const tplCounts = new Map<string, number>();
+  for (let i = 0; i < n; i++) {
+    if (!keep[i]) continue;
+    const l = lines[i]!;
+    if (!l.trim() || HARD_ERROR.test(l) || LOCATION.test(l) || SUMMARY.test(l)) continue;
+    const key = templateKey(l);
+    tplCounts.set(key, (tplCounts.get(key) ?? 0) + 1);
+  }
+  const tplSeen = new Map<string, number>();
+  const tplCollapsed = new Map<string, { count: number; sample: string }>();
+
   // Kept lines, with runs of drops shown as a count and repeats collapsed.
   const out: string[] = [];
   let dropped = 0;
@@ -129,15 +175,30 @@ export function squeeze(kind: SqueezeKind, output: string, savedTo: string): Squ
       if (l.trim()) dropped += 1;
       continue;
     }
+    if (l === last && l.trim()) {
+      repeats += 1;
+      continue;
+    }
+    // Fold non-adjacent repetitive templates (>= 5 kept occurrences) after showing the first 2.
+    if (l.trim() && !HARD_ERROR.test(l) && !LOCATION.test(l) && !SUMMARY.test(l) && i < n - KEEP_TAIL) {
+      const key = templateKey(l);
+      if ((tplCounts.get(key) ?? 0) >= 5) {
+        const seen = (tplSeen.get(key) ?? 0) + 1;
+        tplSeen.set(key, seen);
+        if (seen > 2) {
+          const prev = tplCollapsed.get(key);
+          if (prev) prev.count += 1;
+          else tplCollapsed.set(key, { count: 1, sample: l.trim().slice(0, 100) });
+          dropped += 1;
+          continue;
+        }
+      }
+    }
     if (dropped > 0) {
       flushRepeats();
       out.push(`  … ${dropped} line${dropped === 1 ? "" : "s"} omitted`);
       dropped = 0;
       last = "";
-    }
-    if (l === last && l.trim()) {
-      repeats += 1;
-      continue;
     }
     flushRepeats();
     out.push(l);
@@ -145,6 +206,10 @@ export function squeeze(kind: SqueezeKind, output: string, savedTo: string): Squ
   }
   flushRepeats();
   if (dropped > 0) out.push(`  … ${dropped} line${dropped === 1 ? "" : "s"} omitted`);
+  if (tplCollapsed.size > 0) {
+    const top = [...tplCollapsed.values()].sort((a, b) => b.count - a.count).slice(0, 3);
+    out.push(`  (collapsed repeated patterns: ${top.map((t) => `"${t.sample}" ×${t.count + 2}`).join("; ")})`);
+  }
 
   const body = out.join("\n");
   const text = `${body}\n\n[Snout squeezed this ${kind === "ci" ? "CI log" : kind} output: ${out.length} of ${n} lines kept, problems and summary included. Full output: ${savedTo}]`;
@@ -152,6 +217,331 @@ export function squeeze(kind: SqueezeKind, output: string, savedTo: string): Squ
   const afterBytes = Buffer.byteLength(text);
   if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
   return { kind, text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+
+/**
+ * Low-value diff paths whose hunks crowd context without helping source code review:
+ * lockfiles, minified bundles, generated files, snapshots, and vendored/build artifacts.
+ * Ordinary source-code hunks are NEVER collapsed so the model never needs to rerun `git diff`.
+ */
+const LOW_VALUE_DIFF_PATH = /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|uv\.lock|composer\.lock|Gemfile\.lock|go\.sum|Pipfile\.lock|bun\.lockb?)$|\.min\.(?:m?js|css)$|\.gen\.[a-z0-9]+$|\.pb\.go$|_pb2\.py$|\.snap$|(?:^|\/)(?:dist|build|vendor|node_modules|__snapshots__)\//i;
+
+function diffSectionLabel(path: string): string {
+  if (/(?:lock|go\.sum)/i.test(path)) return "lockfile";
+  if (/\.min\./i.test(path)) return "minified";
+  if (/\.snap$|__snapshots__/i.test(path)) return "snapshot";
+  if (/\.gen\.|\.pb\.go$|_pb2\.py$/i.test(path)) return "generated";
+  return "build/vendor artifact";
+}
+
+/**
+ * Smart `git diff` squeezer: keeps 100% of real source-code hunks intact and collapses ONLY
+ * low-value lockfile / generated / minified / snapshot / build-output sections into 1 stat line.
+ * Pure source diffs pass through untouched (returns null) to avoid ever triggering reruns.
+ */
+function squeezeGitDiff(output: string, savedTo: string): Squeezed | null {
+  const lines = clean(output);
+  const n = lines.length;
+  const starts: number[] = [];
+  for (let i = 0; i < n; i++) if (lines[i]!.startsWith("diff --git ")) starts.push(i);
+  if (!starts.length) return null;
+
+  const out: string[] = [];
+  if (starts[0]! > 0) out.push(...lines.slice(0, starts[0]!));
+  let collapsedSections = 0;
+  let collapsedLines = 0;
+
+  for (let s = 0; s < starts.length; s++) {
+    const from = starts[s]!;
+    const to = s + 1 < starts.length ? starts[s + 1]! : n;
+    const header = lines[from]!;
+    const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(header);
+    const path = m?.[2] ?? m?.[1] ?? "";
+    const section = lines.slice(from, to);
+
+    if (path && LOW_VALUE_DIFF_PATH.test(path) && section.length > 12) {
+      let added = 0;
+      let removed = 0;
+      for (const l of section) {
+        if (l.startsWith("+") && !l.startsWith("+++")) added++;
+        else if (l.startsWith("-") && !l.startsWith("---")) removed++;
+      }
+      collapsedSections++;
+      collapsedLines += section.length;
+      out.push(`${header}  [collapsed by Snout: +${added} / -${removed} lines (${diffSectionLabel(path)})]`);
+    } else {
+      out.push(...section);
+    }
+  }
+
+  if (collapsedSections === 0) return null;
+  const text = `${out.join("\n")}\n\n[Snout kept all source hunks intact and collapsed ${collapsedSections} low-value diff section${collapsedSections === 1 ? "" : "s"} (${collapsedLines} lines). Full diff: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-diff", text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+
+/**
+ * `git status` squeezer: preserves branch headers and tracked/staged changes, and groups huge
+ * untracked or repetitive status lists by top-level directory.
+ */
+function squeezeGitStatus(output: string, savedTo: string): Squeezed | null {
+  const lines = clean(output);
+  const n = lines.length;
+  const isPorcelain = lines.filter((l) => /^(?:[ MARCUD?!]{2} |## )/.test(l)).length > n * 0.6;
+  const isLong = lines.some((l) => /^On branch |^HEAD detached |^Untracked files:|^Changes not staged|^Changes to be committed/.test(l));
+  if (!isPorcelain && !isLong) return null;
+
+  const out: string[] = [];
+  if (isPorcelain) {
+    const tracked: string[] = [];
+    const untracked: string[] = [];
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      if (l.startsWith("## ")) out.push(l);
+      else if (l.startsWith("?? ")) untracked.push(l.slice(3).trim());
+      else tracked.push(l);
+    }
+    const maxTracked = 40;
+    out.push(...tracked.slice(0, maxTracked));
+    if (tracked.length > maxTracked) {
+      out.push(`  … ${tracked.length - maxTracked} more modified/staged paths grouped by folder:`);
+      for (const line of groupPathsByDir(tracked.slice(maxTracked).map((l) => l.slice(3).trim()))) out.push(line);
+    }
+    if (untracked.length > 20) {
+      out.push(`?? (${untracked.length} untracked paths; first 10 shown, rest grouped by folder):`);
+      for (const p of untracked.slice(0, 10)) out.push(`?? ${p}`);
+      for (const line of groupPathsByDir(untracked.slice(10))) out.push(line);
+    } else {
+      for (const p of untracked) out.push(`?? ${p}`);
+    }
+  } else {
+    let inUntracked = false;
+    const untracked: string[] = [];
+    for (const l of lines) {
+      if (/^Untracked files:/i.test(l)) {
+        inUntracked = true;
+        out.push(l);
+        continue;
+      }
+      if (inUntracked) {
+        if (/^\s+\(use "git /.test(l) || !l.trim()) {
+          if (untracked.length && !l.trim()) inUntracked = false;
+          continue;
+        }
+        if (/^\t/.test(l)) { untracked.push(l.trim()); continue; }
+        inUntracked = false;
+      }
+      out.push(l);
+    }
+    if (untracked.length > 20) {
+      for (const p of untracked.slice(0, 10)) out.push(`\t${p}`);
+      out.push(`\t… ${untracked.length - 10} more untracked paths grouped by folder:`);
+      for (const line of groupPathsByDir(untracked.slice(10))) out.push(line);
+    } else {
+      for (const p of untracked) out.push(`\t${p}`);
+    }
+  }
+
+  const text = `${out.join("\n")}\n\n[Snout grouped this git status output: ${out.length} of ${n} lines kept. Full output: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-status", text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+
+function groupPathsByDir(paths: string[]): string[] {
+  const dirs = new Map<string, number>();
+  for (const raw of paths) {
+    const cleanPath = raw.replace(/^["']|["']$/g, "").replace(/^\.\//, "");
+    const parts = cleanPath.split("/");
+    const key = parts.length > 2 ? parts.slice(0, 2).join("/") + "/" : parts.length === 2 ? parts[0] + "/" : "(top level)";
+    dirs.set(key, (dirs.get(key) ?? 0) + 1);
+  }
+  const rows = [...dirs].sort((a, b) => b[1] - a[1]);
+  const res = rows.slice(0, 12).map(([d, c]) => `    ${d}  (${c})`);
+  if (rows.length > 12) res.push(`    … and ${rows.length - 12} more folders`);
+  return res;
+}
+
+/**
+ * Verbose `git log` squeezer: keeps the newest 6 commits intact and compacts older multi-line
+ * commit blocks into single-line `<short-sha> <date> <author>: <subject>` entries.
+ */
+function squeezeGitLog(output: string, savedTo: string): Squeezed | null {
+  const lines = clean(output);
+  const n = lines.length;
+  const starts: number[] = [];
+  for (let i = 0; i < n; i++) if (/^commit [0-9a-f]{7,40}\b/.test(lines[i]!)) starts.push(i);
+  if (starts.length < 8) return null;
+
+  const FULL_COMMITS = 6;
+  const out: string[] = [];
+  if (starts[0]! > 0) out.push(...lines.slice(0, starts[0]!));
+
+  for (let c = 0; c < starts.length; c++) {
+    const from = starts[c]!;
+    const to = c + 1 < starts.length ? starts[c + 1]! : n;
+    const block = lines.slice(from, to);
+    if (c < FULL_COMMITS) {
+      out.push(...block);
+      continue;
+    }
+    const sha = /^commit ([0-9a-f]{7,40})/.exec(block[0]!)?.[1]?.slice(0, 8) ?? "";
+    const authorLine = block.find((l) => l.startsWith("Author:"));
+    const author = authorLine ? authorLine.replace(/^Author:\s*/, "").replace(/\s*<[^>]+>/, "").trim() : "";
+    const dateLine = block.find((l) => l.startsWith("Date:"));
+    const date = dateLine ? dateLine.replace(/^Date:\s*/, "").trim().slice(0, 24) : "";
+    const subject = block.find((l) => /^ {4}\S/.test(l))?.trim() ?? "";
+    out.push(`  ${sha}  ${date}  ${author}: ${subject}`);
+  }
+
+  const text = `${out.join("\n")}\n\n[Snout compacted this git log: first ${FULL_COMMITS} commits full, ${starts.length - FULL_COMMITS} older commits on one line each (${out.length} of ${n} lines). Full log: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "git-log", text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+
+/**
+ * Linter / static-analysis squeezer (`eslint`, `biome`, `ruff`, `mypy`, `pyright`, `clippy`):
+ * keeps 100% of hard errors + their file/line pointers, and groups repeated non-error warnings
+ * by rule/template (showing first 2 examples + exact count across files) + final summary.
+ */
+function squeezeLint(output: string, savedTo: string): Squeezed | null {
+  const lines = clean(output);
+  const n = lines.length;
+  const ruleKey = (line: string): string | null => {
+    // eslint: `  12:5  warning  'foo' is defined but never used  @typescript-eslint/no-unused-vars`
+    const eslintWarn = /\bwarning\b.*\s+([@a-z0-9_-]+(?:\/[a-z0-9_-]+)+|[a-z0-9]+(?:-[a-z0-9]+)+)\s*$/i.exec(line);
+    if (eslintWarn) return `warning:${eslintWarn[1]}`;
+    // ruff/flake8/clippy: `src/a.py:10:1: F401 ...` or `warning[dead_code]: ...`
+    const codeWarn = /\bwarning\[([^\]]+)\]|\b(W\d{3,4}|F\d{3,4}|I\d{3,4}|B\d{3,4}|UP\d{3,4})\b/.exec(line);
+    if (codeWarn && !HARD_ERROR.test(line)) return `rule:${codeWarn[1] ?? codeWarn[2]}`;
+    if (/\bwarning\b/i.test(line) && !HARD_ERROR.test(line)) return `tpl:${templateKey(line)}`;
+    return null;
+  };
+
+  const counts = new Map<string, number>();
+  for (const l of lines) {
+    const k = ruleKey(l);
+    if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+
+  const seen = new Map<string, number>();
+  const folded = new Map<string, { count: number; sample: string }>();
+  const out: string[] = [];
+  let dropped = 0;
+
+  for (let i = 0; i < n; i++) {
+    const l = lines[i]!;
+    if (HARD_ERROR.test(l) || SUMMARY.test(l)) {
+      if (dropped > 0) { out.push(`  … ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`); dropped = 0; }
+      out.push(l);
+      continue;
+    }
+    const k = ruleKey(l);
+    if (k && (counts.get(k) ?? 0) >= 4) {
+      const c = (seen.get(k) ?? 0) + 1;
+      seen.set(k, c);
+      if (c <= 2) {
+        if (dropped > 0) { out.push(`  … ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`); dropped = 0; }
+        out.push(l);
+      } else {
+        const prev = folded.get(k);
+        if (prev) prev.count += 1;
+        else folded.set(k, { count: 1, sample: l.trim().slice(0, 100) });
+        dropped++;
+      }
+      continue;
+    }
+    if (i < KEEP_HEAD || i >= n - KEEP_TAIL) {
+      if (dropped > 0) { out.push(`  … ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`); dropped = 0; }
+      out.push(l);
+      continue;
+    }
+    if (!l.trim() && (out.length === 0 || !out[out.length - 1]!.trim())) continue;
+    if (NOISE.test(l)) { dropped++; continue; }
+    if (dropped > 0) { out.push(`  … ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`); dropped = 0; }
+    out.push(l);
+  }
+  if (dropped > 0) out.push(`  … ${dropped} repetitive warning/info line${dropped === 1 ? "" : "s"} grouped below`);
+  if (folded.size > 0) {
+    out.push("Grouped lint warnings (all errors kept in full above):");
+    for (const [k, info] of [...folded.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 12)) {
+      out.push(`  - ${k}: +${info.count} more (${info.count + 2} total; e.g. ${info.sample})`);
+    }
+  }
+
+  const text = `${out.join("\n")}\n\n[Snout grouped this lint output: ${out.length} of ${n} lines kept, all errors preserved. Full output: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "lint", text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
+}
+
+/**
+ * Container & service log squeezer (`docker logs`, `kubectl logs`, `journalctl`):
+ * keeps all errors, warnings, stack traces, head, and tail; collapses repetitive info/healthcheck
+ * templates (ignoring timestamps, UUIDs, IPs, and durations) into exemplar + count.
+ */
+function squeezeLogs(output: string, savedTo: string): Squeezed | null {
+  const lines = clean(output);
+  const n = lines.length;
+  const tplCounts = new Map<string, number>();
+  for (const l of lines) {
+    if (!l.trim() || TROUBLE.test(l) || LOCATION.test(l)) continue;
+    const key = templateKey(l);
+    tplCounts.set(key, (tplCounts.get(key) ?? 0) + 1);
+  }
+
+  const seen = new Map<string, number>();
+  const folded = new Map<string, { count: number; sample: string }>();
+  const out: string[] = [];
+  let dropped = 0;
+
+  for (let i = 0; i < n; i++) {
+    const l = lines[i]!;
+    if (!l.trim()) continue;
+    const important = i < KEEP_HEAD || i >= n - KEEP_TAIL || TROUBLE.test(l) || LOCATION.test(l);
+    if (important) {
+      if (dropped > 0) { out.push(`  … ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`); dropped = 0; }
+      out.push(l);
+      continue;
+    }
+    const key = templateKey(l);
+    if ((tplCounts.get(key) ?? 0) >= 3) {
+      const c = (seen.get(key) ?? 0) + 1;
+      seen.set(key, c);
+      if (c <= 2) {
+        if (dropped > 0) { out.push(`  … ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`); dropped = 0; }
+        out.push(l);
+      } else {
+        const prev = folded.get(key);
+        if (prev) prev.count += 1;
+        else folded.set(key, { count: 1, sample: l.trim().slice(0, 100) });
+        dropped++;
+      }
+      continue;
+    }
+    if (dropped > 0) { out.push(`  … ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`); dropped = 0; }
+    out.push(l);
+  }
+  if (dropped > 0) out.push(`  … ${dropped} repeated log line${dropped === 1 ? "" : "s"} collapsed`);
+  if (folded.size > 0) {
+    out.push("Collapsed log patterns (errors, warnings, and tail kept in full):");
+    for (const [key, info] of [...folded.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 10)) {
+      const total = tplCounts.get(key) ?? info.count + 2;
+      out.push(`  - ×${total} (${info.count} collapsed): ${info.sample}`);
+    }
+  }
+
+  const text = `${out.join("\n")}\n\n[Snout deduplicated this log output: ${out.length} of ${n} lines kept, errors and tail preserved. Full log: ${savedTo}]`;
+  const beforeBytes = Buffer.byteLength(output);
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "logs", text, beforeLines: n, afterLines: out.length, beforeBytes, afterBytes };
 }
 
 /** A line of `gh run view --log`: job, step, then an ISO timestamp before the message. */
@@ -334,11 +724,12 @@ function commonDirPrefix(paths: string[]): string {
  * never starts Snout. Kept deliberately broad; `kindOf` decides precisely.
  */
 export const SQUEEZE_IFS = [
-  "npm *", "pnpm *", "yarn *", "bun *", "npx *", "node *",
-  "pytest *", "python -m pytest *", "python3 -m pytest *", "python -m unittest*", "python3 -m unittest*",
-  "python tests/runtests.py*", "python3 tests/runtests.py*", "python runtests.py*", "python3 runtests.py*", "python manage.py test*", "python3 manage.py test*", "pip install *", "pip3 install *", "poetry install *",
-  "go *", "cargo *", "make *", "tsc *", "mvn *", "gradle *", "./gradlew *", "docker build *",
+  "npm *", "pnpm *", "yarn *", "bun *", "npx *", "node *", "turbo *", "nx *",
+  "eslint *", "biome *", "ruff *", "flake8 *", "mypy *", "pyright *", "golangci-lint *",
+  "pytest *", "uv *", "poetry *", "pipenv *", "python -m pytest *", "python3 -m pytest *", "python -m unittest*", "python3 -m unittest*",
+  "python tests/runtests.py*", "python3 tests/runtests.py*", "python runtests.py*", "python3 runtests.py*", "python manage.py test*", "python3 manage.py test*", "pip install *", "pip3 install *",
+  "go *", "cargo *", "make *", "tsc *", "mvn *", "gradle *", "./gradlew *", "docker *", "kubectl *", "journalctl *",
   "bundle *", "rspec *", "jest *", "vitest *", "deno test *", "brew install *",
-  "grep *", "rg *", "ag *", "ack *", "git grep *", "find *", "ls -R*",
+  "grep *", "rg *", "ag *", "ack *", "git grep *", "git diff*", "git show*", "git status*", "git log*", "find *", "ls -R*",
   "gh run view *",
 ];

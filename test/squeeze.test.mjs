@@ -34,11 +34,24 @@ test("commands are recognised by family; everything else is left alone", () => {
   assert.equal(kindOf("npm test"), "test");
   assert.equal(kindOf("cd web && pnpm run test -- --ci"), "test");
   assert.equal(kindOf("python -m pytest -q tests/"), "test");
+  assert.equal(kindOf("uv run pytest tests/"), "test");
+  assert.equal(kindOf("cargo nextest run"), "test");
   assert.equal(kindOf("npm ci"), "install");
+  assert.equal(kindOf("uv sync"), "install");
   assert.equal(kindOf("pnpm build"), "build");
   assert.equal(kindOf("npx tsc --noEmit"), "build");
-  for (const c of ["git diff", "git log", "cat package.json", "ls -la", "npm run dev", "npm run lint"]) assert.equal(kindOf(c), null, c);
+  assert.equal(kindOf("npm run lint"), "lint");
+  assert.equal(kindOf("ruff check src/"), "lint");
+  assert.equal(kindOf("cargo clippy --all-targets"), "lint");
+  assert.equal(kindOf("git diff"), "git-diff");
+  assert.equal(kindOf("git status"), "git-status");
+  assert.equal(kindOf("git log"), "git-log");
+  assert.equal(kindOf("docker logs api-1"), "logs");
+  assert.equal(kindOf("kubectl logs deploy/web"), "logs");
   assert.equal(kindOf("rg foo"), "search");
+  assert.equal(kindOf("Select-String -Path src\\*.ts foo"), "search");
+  assert.equal(kindOf("Get-ChildItem -Recurse src"), "search");
+  for (const c of ["git diff --stat", "git log --oneline", "cat package.json", "ls -la", "npm run dev", "git branch"]) assert.equal(kindOf(c), null, c);
 });
 
 test("a green test run keeps the summary and drops the 200 passing lines", () => {
@@ -159,4 +172,134 @@ test("noisy Node project check/verify scripts are recognised and squeezed while 
   assert.ok(s, "noisy node check runner output should be squeezed");
   assert.match(s.text, /ALL CHECKS PASSED/);
   assert.ok(s.afterBytes < s.beforeBytes * 0.25);
+});
+
+test("smart git diff keeps 100% of source hunks intact, collapses only lockfile/generated sections, and passes pure source diffs through untouched", () => {
+  const srcHunk = [
+    "diff --git a/src/billing.ts b/src/billing.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/billing.ts",
+    "+++ b/src/billing.ts",
+    "@@ -10,4 +10,5 @@ export function calcTotal(cents: number) {",
+    "-  return cents;",
+    "+  return Math.max(25, cents);",
+    " }",
+  ].join("\n");
+  const lockHunk = [
+    "diff --git a/package-lock.json b/package-lock.json",
+    "index 3333333..4444444 100644",
+    "--- a/package-lock.json",
+    "+++ b/package-lock.json",
+    "@@ -1,4 +1,220 @@",
+    ...Array.from({ length: 180 }, (_, i) => `+    "node_modules/pkg-${i}": { "version": "1.0.${i}", "integrity": "sha512-abcdef${i}" },`),
+  ].join("\n");
+  const mixed = `${srcHunk}\n${lockHunk}\n`;
+  const s = squeeze("git-diff", mixed, ".snout/squeeze/diff.log");
+  assert.ok(s, "mixed source + lockfile diff must be squeezed");
+  assert.match(s.text, /\+  return Math\.max\(25, cents\);/, "source hunk must remain 100% verbatim");
+  assert.match(s.text, /diff --git a\/package-lock\.json b\/package-lock\.json  \[collapsed by Snout: \+180 \/ -0 lines \(lockfile\)\]/);
+  assert.doesNotMatch(s.text, /node_modules\/pkg-99/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.2);
+
+  // Pure source diff (even >4 KB) passes through completely untouched so review never triggers reruns.
+  const pureSource = Array.from({ length: 20 }, (_, i) => srcHunk.replaceAll("billing.ts", `mod${i}.ts`)).join("\n");
+  assert.equal(squeeze("git-diff", pureSource, ".snout/squeeze/src.log"), null);
+});
+
+test("git status groups massive untracked lists by folder while preserving tracked changes", () => {
+  const status = [
+    "## main...origin/main",
+    " M src/billing.ts",
+    "A  src/export.ts",
+    ...Array.from({ length: 90 }, (_, i) => `?? generated/reports/day-${String(i).padStart(3, "0")}.json`),
+    ...Array.from({ length: 40 }, (_, i) => `?? tmp/cache/item-${i}.tmp`),
+  ].join("\n");
+  const s = squeeze("git-status", status, ".snout/squeeze/status.log");
+  assert.ok(s);
+  assert.match(s.text, / M src\/billing\.ts/);
+  assert.match(s.text, /A  src\/export\.ts/);
+  assert.match(s.text, /generated\/reports\/\s+\(/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.35);
+});
+
+test("git log keeps newest 6 commits full and compacts older verbose commit blocks to one line each", () => {
+  const commits = Array.from({ length: 24 }, (_, i) => [
+    `commit ${String(i + 1).padStart(8, "a")}1234567890abcdef1234567890abcdef`,
+    "Author: Dev User <dev@example.com>",
+    `Date:   Mon Dec ${String((i % 20) + 1).padStart(2, "0")} 10:00:00 2026 -0600`,
+    "",
+    `    feat: update module ${i + 1}`,
+    "",
+    `    Long body line 1 explaining background details for commit ${i + 1}.`,
+    `    Long body line 2 explaining migration notes for commit ${i + 1}.`,
+    `    Long body line 3 explaining verification steps for commit ${i + 1}.`,
+    "",
+  ].join("\n")).join("\n");
+  const s = squeeze("git-log", commits, ".snout/squeeze/log.log");
+  assert.ok(s);
+  assert.match(s.text, /Long body line 1 explaining background details for commit 1\./, "newest commits stay full");
+  assert.match(s.text, /feat: update module 20/, "older commit subject survives");
+  assert.doesNotMatch(s.text, /Long body line 3 explaining verification steps for commit 20\./, "older commit body compacted");
+  assert.ok(s.afterBytes < s.beforeBytes * 0.55);
+});
+
+test("lint squeezer preserves 100% of hard errors and groups repeated non-adjacent warnings by rule", () => {
+  const lintOut = [
+    "/repo/src/app.ts",
+    "  14:7  error  Type 'string' is not assignable to type 'number'  @typescript-eslint/no-unsafe-assignment",
+    ...Array.from({ length: 45 }, (_, i) => [
+      `  ${20 + i}:3  warning  'tmp${i}' is assigned a value but never used  @typescript-eslint/no-unused-vars`,
+      `  ${20 + i}:9  warning  Unexpected console statement  no-console`,
+    ]).flat(),
+    "  99:2  error  Missing return statement in billing.ts  consistent-return",
+    "",
+    "✖ 92 problems (2 errors, 90 warnings)",
+  ].join("\n");
+  const s = squeeze("lint", lintOut, ".snout/squeeze/lint.log");
+  assert.ok(s);
+  assert.match(s.text, /14:7  error  Type 'string' is not assignable/);
+  assert.match(s.text, /99:2  error  Missing return statement in billing\.ts/);
+  assert.match(s.text, /warning:@typescript-eslint\/no-unused-vars: \+43 more \(45 total/);
+  assert.match(s.text, /warning:no-console: \+43 more \(45 total/);
+  assert.match(s.text, /92 problems \(2 errors, 90 warnings\)/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.25);
+});
+
+test("logs squeezer collapses interleaved healthchecks with varying timestamps and UUIDs while keeping errors and stack traces", () => {
+  const logs = [
+    "2026-12-09T10:00:00.001Z INFO server listening on 127.0.0.1:8080",
+    ...Array.from({ length: 80 }, (_, i) => [
+      `2026-12-09T10:01:${String(i % 60).padStart(2, "0")}.${String(i * 11 % 1000).padStart(3, "0")}Z INFO GET /healthz 200 1.${i % 9}ms req=123e4567-e89b-12d3-a456-${String(i).padStart(12, "0")} ip=10.0.0.${(i % 200) + 1}`,
+      `2026-12-09T10:01:${String(i % 60).padStart(2, "0")}.${String(i * 13 % 1000).padStart(3, "0")}Z INFO worker heartbeat queue_depth=${i % 5} latency=${10 + (i % 40)}ms`,
+    ]).flat(),
+    "2026-12-09T10:05:12.400Z ERROR PaymentError: gateway timeout for order 9921",
+    "    at chargeCard (src/payments/gateway.ts:84:15)",
+    "2026-12-09T10:05:13.000Z INFO request finished status=504",
+  ].join("\n");
+  const s = squeeze("logs", logs, ".snout/squeeze/docker.log");
+  assert.ok(s);
+  assert.match(s.text, /PaymentError: gateway timeout for order 9921/);
+  assert.match(s.text, /at chargeCard \(src\/payments\/gateway\.ts:84:15\)/);
+  assert.match(s.text, /Collapsed log patterns/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.2);
+});
+
+test("build squeezer folds interleaved deprecation warnings while keeping all hard TS errors intact", () => {
+  const buildOut = [
+    "> app@1.0.0 build",
+    "> vite build",
+    "src/core.ts(12,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.",
+    ...Array.from({ length: 60 }, (_, i) => [
+      `warning: Sass legacy JS API is deprecated in chunk-${i}.scss (${12 + i}ms)`,
+      `warning: Circular dependency detected in module-${i} -> module-${i + 1}`,
+    ]).flat(),
+    "src/api.ts(88,10): error TS2322: Type 'undefined' is not assignable to type 'string'.",
+    "Build failed with 2 errors.",
+  ].join("\n");
+  const s = squeeze("build", buildOut, ".snout/squeeze/build.log");
+  assert.ok(s);
+  assert.match(s.text, /error TS2345/);
+  assert.match(s.text, /error TS2322/);
+  assert.match(s.text, /collapsed repeated patterns:/);
+  assert.ok(s.afterBytes < s.beforeBytes * 0.35);
 });
