@@ -17,7 +17,7 @@ import { estimateTokens } from "../ledger/tokens.js";
 import { scrub, scrubLines } from "../memory/history.js";
 import { safeText } from "../util/safe.js";
 import { numberedExcerpt } from "./excerpt.js";
-import { listFiles } from "./map.js";
+import { listFiles } from "./files.js";
 
 export interface SymbolEntry {
   path: string;

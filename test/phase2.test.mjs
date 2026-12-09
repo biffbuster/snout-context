@@ -11,12 +11,9 @@ import { fileURLToPath } from "node:url";
 
 import {
   addObservation,
-  buildMap,
-  candidates,
   closeIndex,
   closeSymbolIndex,
   codexSessionFacts,
-  entryFor,
   extractFileSymbols,
   extractSymbolBlock,
   inferTaskStage,
@@ -24,8 +21,6 @@ import {
   listHandoffs,
   loadLatestHandoff,
   localViewer,
-  namedExactly,
-  namedPaths,
   queryContext,
   renderCodeSearch,
   renderContextPacket,
@@ -94,34 +89,6 @@ function makeRepo() {
   writeFileSync(join(root, ".env"), "SECRET_API_KEY=super-secret-value\n");
   return { root, cfgDir };
 }
-
-test("map.ts fixes: 3-char defs, Ruby ?/! exact matches, and JS/Go stack trace frames", () => {
-  const { root } = makeRepo();
-  try {
-    const tsEntry = entryFor("src/auth.ts", "export function foo(x: number): number { return x + 1; }\n");
-    assert.ok(tsEntry.defs.includes("foo"));
-    assert.ok(tsEntry.words.includes("foo"), "3-char defs are indexed in words");
-
-    const rbEntry = entryFor("src/validator.rb", "def valid?(item)\n  !item.nil?\nend\n");
-    assert.ok(rbEntry.defs.includes("valid?"));
-    assert.ok(rbEntry.words.includes("valid?"));
-    assert.equal(namedExactly("Check valid? in validator.rb", "valid?"), true);
-    assert.equal(namedExactly("Check valid in validator.rb", "valid?"), false, "regex ? must be escaped");
-
-    const { map } = buildMap(root);
-    // Stack frames are filtered out of namedPaths and ranked innermost-first by locations() inside candidates().
-    const jsHits = candidates(map, "TypeError: boom\n    at anonFrame (src/auth.ts:7:11)\n", 5);
-    assert.equal(jsHits[0]?.path, "src/auth.ts", "JS stack trace frame ranked by locations()");
-
-    const goHits = candidates(map, "panic: nil\n\tpkg/server.go:3 +0x24\n", 5);
-    assert.equal(goHits[0]?.path, "pkg/server.go", "Go stack trace frame ranked by locations()");
-
-    const allPaths = Object.keys(map.files);
-    assert.ok(namedPaths(allPaths, "Please check src/auth.ts for the token bug").has("src/auth.ts"));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("symbols.ts: SQLite symbol index extracts exact TS/Python/Ruby/Go blocks and refuses secrets", () => {
   const { root, cfgDir } = makeRepo();

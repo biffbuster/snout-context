@@ -1,8 +1,6 @@
-import { applySystemOneRerank, getSystemOneProvider, type MemoryCandidate } from "../context/system-one.js";
-
-/** Optional post-ranker; admission and local candidate selection remain the caller's policy. */
-export function rerankMemory<T extends MemoryCandidate>(query: string, candidates: readonly T[]): readonly T[] {
-  return applySystemOneRerank(getSystemOneProvider(), query, candidates);
+/** Deterministic candidate pass-through; local admission and ranking remain the caller's policy. */
+export function rerankMemory<T extends { id: string }>(_query: string, candidates: readonly T[]): readonly T[] {
+  return candidates;
 }
 
 /**

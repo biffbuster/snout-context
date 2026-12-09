@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildTurnInvocation, listThreads, loadThread, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, threadTotals } from "../dist/lib.mjs";
+import { buildTurnInvocation, listThreads, loadThread, parseAntigravityLine, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, threadTotals } from "../dist/lib.mjs";
 
 const SECRET = "ghp_" + "a".repeat(30);
 
@@ -94,10 +94,29 @@ test("turn invocations resume, pick models and refuse unsafe input", () => {
     ["claude", "-p", "--output-format", "stream-json", "--verbose", "--model", "claude-opus-5-5", "--permission-mode", "acceptEdits", "--resume", id, "fix it"]);
   assert.deepEqual(buildTurnInvocation({ agent: "codex", prompt: "fix it", model: "gpt-6.1-sol", resume: id }, resolveBin).args,
     ["codex", "exec", "resume", "--json", "-m", "gpt-6.1-sol", id, "fix it"]);
+  assert.deepEqual(buildTurnInvocation({ agent: "antigravity", prompt: "Review it", model: "gemini-3-pro-preview", resume: id }, resolveBin).args,
+    ["agy", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands", "--mode", "plan",
+      "--model", "gemini-3-pro-preview", "--conversation", id, "--print", "Review it"]);
   assert.throws(() => buildTurnInvocation({ agent: "claude", prompt: "--dangerously-skip-permissions" }, resolveBin), /dash/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", resume: "--last" }, resolveBin), /session id/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", model: "a b" }, resolveBin), /model/);
-  assert.throws(() => buildTurnInvocation({ agent: "gemini", prompt: "x" }, resolveBin), /claude or codex/);
+  assert.throws(() => buildTurnInvocation({ agent: "gemini", prompt: "x" }, resolveBin), /Choose Claude, Codex, or Antigravity/);
+});
+
+test("Antigravity reports the final scrubbed reply, tools, and provider token counters", () => {
+  const id = "11111111-2222-3333-4444-555555555555";
+  assert.deepEqual(parseAntigravityLine(JSON.stringify({ event: "init", conversation_id: id, init: { model: "gemini-test" } })),
+    [{ type: "session", sessionId: id, model: "gemini-test" }]);
+  assert.deepEqual(parseAntigravityLine(JSON.stringify({ event: "step_update", step_update: { step_type: "tool", state: "DONE", tool_name: "view_file" } })),
+    [{ type: "tool", name: "view_file" }]);
+  assert.deepEqual(parseAntigravityLine(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", state: "ACTIVE", text_delta: SECRET } })), []);
+  const events = parseAntigravityLine(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: `reviewed ${SECRET}`,
+    usage: { input_tokens: 278, cache_read_tokens: 30214, output_tokens: 4, thinking_tokens: 1 } } }));
+  assert.equal(events[0].type, "text");
+  assert.ok(!events[0].text.includes(SECRET));
+  assert.deepEqual(events[1], { type: "result", ok: true, tokens: { input: 278, cacheRead: 0, cacheWrite: 0, output: 4 } });
+  assert.deepEqual(parseAntigravityLine(JSON.stringify({ event: "result", result: { status: "ERROR", error: "sign in required" } })),
+    [{ type: "result", ok: false, error: "sign in required" }]);
 });
 
 test("a thread resumes the same agent, hands off on a switch, and records every outcome", async (t) => {

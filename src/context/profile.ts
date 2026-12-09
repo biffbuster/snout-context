@@ -249,20 +249,20 @@ export function renderRepoProfile(profile: RepoProfile | null, projectDir: strin
 export function carryRepoProfile(projectDir: string, snoutDir: string, context: string, cfg?: Config, maxTokens = 449, includeGotchas = true): string {
   const profile = loadRepoProfile(projectDir, snoutDir, cfg);
   if (!profile || !(profile.verifiedCommands.length || profile.gotchas.length)) return context;
-  const lines = context.split("\n");
-  for (;;) {
-    const covered = lines.join("\n");
-    const missing = { ...profile, toolchain: [], packageManager: undefined, entrypoints: [],
-      verifiedCommands: profile.verifiedCommands.filter((c) => !covered.includes(c.command)),
-      gotchas: includeGotchas ? profile.gotchas.filter((g) => {
-        if (covered.includes(g)) return false;
-        const recovery = /^(.*?) failed; (.*?) later passed\.$/.exec(g);
-        return !(recovery && covered.includes(recovery[1]!) && covered.includes(recovery[2]!) && /\b(?:PASS|passed)\b/.test(covered));
-      }) : [] };
-    const supplement = renderRepoProfile(missing, projectDir, cfg);
-    const combined = [covered, supplement].filter(Boolean).join("\n\n");
-    if (!supplement || estimateTokens(Buffer.byteLength(combined), "profile.md") <= maxTokens) return combined;
-    if (!lines.length) return "";
-    lines.pop();
+  const missing = { ...profile, toolchain: [], packageManager: undefined, entrypoints: [],
+    verifiedCommands: profile.verifiedCommands.filter((c) => !context.includes(c.command)),
+    gotchas: includeGotchas ? profile.gotchas.filter((g) => {
+      if (context.includes(g)) return false;
+      const recovery = /^(.*?) failed; (.*?) later passed\.$/.exec(g);
+      return !(recovery && context.includes(recovery[1]!) && context.includes(recovery[2]!) && /\b(?:PASS|passed)\b/.test(context));
+    }) : [] };
+  const supplement = renderRepoProfile(missing, projectDir, cfg);
+  if (!supplement) return context;
+  const supLines = supplement.split("\n");
+  while (supLines.length > 1) {
+    const candidate = [context, supLines.join("\n")].filter(Boolean).join("\n\n");
+    if (estimateTokens(Buffer.byteLength(candidate), "profile.md") <= maxTokens) return candidate;
+    supLines.pop();
   }
+  return context;
 }

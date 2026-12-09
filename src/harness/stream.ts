@@ -1,12 +1,11 @@
 /**
- * One event shape for every agent a chat thread can drive. Claude Code's `-p --output-format
- * stream-json` and Codex's `exec --json` print one JSON object per line; each line becomes zero or
- * more of these. Unknown lines are skipped, so a newer CLI that adds event types cannot break a turn.
+ * One event shape for Claude Code, Codex and Antigravity chat turns. Each CLI emits JSON lines;
+ * unknown events are skipped so a newer CLI can add event types without breaking a turn.
  */
 import { scrub } from "../memory/history.js";
 import { safeText } from "../util/safe.js";
 
-export const HARNESS_AGENTS = ["claude", "codex"] as const;
+export const HARNESS_AGENTS = ["claude", "codex", "antigravity"] as const;
 export type HarnessAgent = (typeof HARNESS_AGENTS)[number];
 
 export interface HarnessTokens { input: number; cacheRead: number; cacheWrite: number; output: number }
@@ -117,5 +116,30 @@ export function parseCodexLine(line: string): HarnessEvent[] {
 }
 
 export function parseAgentLine(agent: HarnessAgent, line: string): HarnessEvent[] {
+  if (agent === "antigravity") return parseAntigravityLine(line);
   return agent === "claude" ? parseClaudeLine(line) : parseCodexLine(line);
+}
+
+export function parseAntigravityLine(line: string): HarnessEvent[] {
+  const row = parse(line);
+  if (row?.event === "init") return session(row.conversation_id, object(row.init)?.model);
+  if (row?.event === "step_update") {
+    const step = object(row.step_update);
+    const name = label(step?.tool_name, 80);
+    return step?.state === "DONE" && step.step_type === "tool" && name ? [{ type: "tool", name }] : [];
+  }
+  if (row?.event !== "result") return [];
+  const result = object(row.result);
+  if (!result) return [];
+  const ok = result.status === "SUCCESS";
+  const usage = object(result.usage);
+  // Keep the provider's input and output counters intact. Its separate cache attribution
+  // is not an extra input charge, and can exceed a resumed turn's reported input.
+  const tokens = usage ? { input: count(usage.input_tokens), cacheRead: 0, cacheWrite: 0, output: count(usage.output_tokens) } : undefined;
+  const reply = text(result.response);
+  return [
+    ...(reply.trim() ? [{ type: "text" as const, text: reply }] : []),
+    { type: "result", ok, ...(tokens ? { tokens } : {}),
+      ...(!ok ? { error: label(result.error, 240) ?? label(result.status, 80) ?? "The Antigravity turn failed." } : {}) },
+  ];
 }

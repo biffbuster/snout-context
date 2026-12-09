@@ -19,9 +19,11 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../util/atomic.js";
-import { MODEL, QUERY_PREFIX } from "./embed.js";
 import type { HistRecord } from "./history.js";
 import { terms } from "./memory.js";
+
+const MODEL = "bge-small-en-v1.5";
+const QUERY_PREFIX = "Represent this sentence for searching relevant passages: ";
 
 /** Rank fusion constant: the usual 60, so no single ranking's top places dominate. */
 const RRF_K = 60;

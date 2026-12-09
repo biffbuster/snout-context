@@ -24,8 +24,7 @@ import { appendRow } from "./ledger/store.js";
 import { recordError } from "./util/log.js";
 import { safeText } from "./util/safe.js";
 import { containedPath } from "./util/project-file.js";
-import { memoryFetch, memoryIndex, memoryPropose, memorySave, memorySearch, prepareHistorySearch, type MemoryContext } from "./memory/tools.js";
-import { semanticOn } from "./memory/semantic.js";
+import { memoryFetch, memoryIndex, memoryPropose, memorySave, memorySearch, type MemoryContext } from "./memory/tools.js";
 import { renderCodeSearch } from "./map/symbols.js";
 import { renderDocSearch } from "./map/docs.js";
 import { queryContext, renderContextPacket, type TaskStage } from "./context/engine.js";
@@ -231,8 +230,6 @@ export function startMcp(projectDir: string, initialCfg: Config, version: string
     return cfg;
   };
   let buf = "";
-  // One message at a time, in order: a search may wait for its vectors (memory/semantic.ts).
-  let chain = Promise.resolve();
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buf += chunk;
@@ -241,17 +238,11 @@ export function startMcp(projectDir: string, initialCfg: Config, version: string
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
       if (!line) continue;
-      chain = chain.then(async () => {
-        const activeCfg = currentCfg();
-        // With meaning on, a history search waits for its question's vector (memory/history-search.ts).
-        const search = searchCall(line);
-        if (search !== null && activeCfg.memory !== false && semanticOn(activeCfg)) await prepareHistorySearch(memoryContext(projectDir), search, true).catch((err) => recordError("meaning", err));
-        const reply = handle(line, projectDir, activeCfg, version, only);
-        if (reply) write(JSON.stringify(reply) + "\n");
-      });
+      const reply = handle(line, projectDir, currentCfg(), version, only);
+      if (reply) write(JSON.stringify(reply) + "\n");
     }
   });
-  process.stdin.on("end", () => void chain.finally(() => process.exit(0)));
+  process.stdin.on("end", () => process.exit(0));
 }
 
 const safeName = (n: unknown) => String(n ?? "").replace(/[^\w.-]/g, "").slice(0, 60);

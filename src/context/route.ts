@@ -2,8 +2,7 @@ import { join } from "node:path";
 import { detectHarnesses, projectHarness, type ProjectHarness } from "../agents/init.js";
 import { safeText } from "../util/safe.js";
 import { scrub } from "../memory/history.js";
-import { calibrateTier, readRouteOutcomes, summarizeRouteOutcomes } from "./route-ledger.js";
-import { applySystemOneRoute, getSystemOneProvider } from "./system-one.js";
+import { calibrateTier, readRouteOutcomes } from "./route-ledger.js";
 
 export type TaskShape = "lookup" | "quick-edit" | "refactor" | "deep-debug" | "architecture" | "audit-review" | "research" | "bulk-scan" | "general";
 export type ModelTier = "fast" | "balanced" | "deep";
@@ -51,7 +50,7 @@ const PREFER: Record<ModelTier, ProjectHarness[]> = {
 export function routeTask(input: RouteInput, provider?: RouteProvider): TaskRoute {
   if (!input.task.trim()) throw new Error("Task is required.");
   const bounded = { ...input, task: input.task.slice(0, 16_384) };
-  return provider ? provider.route(bounded) : applySystemOneRoute(getSystemOneProvider(), bounded, localRoute);
+  return provider ? provider.route(bounded) : localRoute(bounded);
 }
 
 function localRoute({ task, from, available = [], profiles }: RouteInput, floor?: ModelTier): TaskRoute {
@@ -87,11 +86,11 @@ export function routeInProject(projectDir: string, task: string, source?: string
   if (source !== undefined && !from) throw new Error("Unsupported source harness.");
   const outcomes = readRouteOutcomes(projectDir, snoutDir);
   return routeTask({ task, from, profiles, available: available ?? detectHarnesses(projectDir).map(({ agent }) => agent) }, {
-    route: (input) => applySystemOneRoute(getSystemOneProvider(), { ...input, outcomes: summarizeRouteOutcomes(outcomes) }, (fallbackInput) => {
-      const base = localRoute(fallbackInput);
+    route: (input) => {
+      const base = localRoute(input);
       const calibration = calibrateTier(base.shape, base.tier, outcomes);
-      return { ...(calibration.calibrated ? localRoute(fallbackInput, calibration.tier) : base), ...calibration };
-    }),
+      return { ...(calibration.calibrated ? localRoute(input, calibration.tier) : base), ...calibration };
+    },
   });
 }
 

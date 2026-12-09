@@ -7,7 +7,7 @@ import { isAbsolute } from "node:path";
 import { constants as osConstants } from "node:os";
 import { scrub } from "../memory/history.js";
 import { costOf } from "../spend/prices.js";
-import { resolveSendBin, SEND_MODEL, type SendInvocation } from "../context/send.js";
+import { resolveSendTargetBin, SEND_MODEL, type SendInvocation } from "../context/send.js";
 import { safeText } from "../util/safe.js";
 import { HARNESS_AGENTS, parseAgentLine, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./stream.js";
 
@@ -17,9 +17,9 @@ export interface TurnRequest {
   model?: string;
   /** The agent's own session id from an earlier turn. */
   resume?: string;
-  /** Let the agent edit files: Claude accepts edits, Codex runs in its workspace-write sandbox. */
+  /** Opt into the selected agent's native edit permissions. */
   write?: boolean;
-  /** Codex reports a resumed session's running total; what earlier turns of it already counted. */
+  /** Tokens already counted for runners that report cumulative session usage. */
   baseline?: HarnessTokens;
 }
 export interface TurnSummary {
@@ -48,18 +48,21 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 const MAX_LINE = 1_048_576;
 const MAX_STDERR = 4_096;
 
-export function buildTurnInvocation(request: TurnRequest, resolveBin: TurnOptions["resolveBin"] = resolveSendBin): SendInvocation {
+export function buildTurnInvocation(request: TurnRequest, resolveBin?: TurnOptions["resolveBin"]): SendInvocation {
   const { agent, prompt, model, resume, write } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose claude or codex.");
+  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
-  // Both CLIs would read a dash-led prompt as a flag.
+  // A dash-led prompt can be interpreted as a flag.
   if (prompt.startsWith("-")) throw new Error("A prompt cannot start with a dash.");
   if (model !== undefined && !SEND_MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
   if (resume !== undefined && !SESSION_ID.test(resume)) throw new Error("Invalid session id.");
-  const bin = resolveBin(agent);
+  const bin = resolveSendTargetBin(agent, resolveBin);
   if (!bin || !isAbsolute(bin.file)) throw new Error(`No usable ${agent} CLI on PATH.`);
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
-  const modelArgs = model ? (agent === "claude" ? ["--model", model] : ["-m", model]) : [];
+  const modelArgs = model ? [agent === "codex" ? "-m" : "--model", model] : [];
+  if (agent === "antigravity") return { file: bin.file, args: [...bin.args, "--output-format", "stream-json",
+    "--sandbox", "--disable-slash-commands", "--mode", write ? "accept-edits" : "plan",
+    ...modelArgs, ...(resume ? ["--conversation", resume] : []), "--print", prompt] };
   const args = agent === "claude"
     ? ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs, ...(write ? ["--permission-mode", "acceptEdits"] : []), ...(resume ? ["--resume", resume] : []), prompt]
     : ["exec", ...(resume ? ["resume"] : []), "--json", ...modelArgs,
@@ -120,12 +123,12 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       lines("", true);
       const exitCode = code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1);
       const ok = exitCode === 0 && result?.ok === true;
-      // Claude's result totals every call in the turn; Codex reports the session so far once.
+      // Claude totals this turn. Codex and Antigravity report their running session totals.
       const reported = result?.tokens ?? summed;
-      const base = agent === "codex" && request.resume ? request.baseline : undefined;
+      const base = agent !== "claude" && request.resume ? request.baseline : undefined;
       const tokens = base ? { input: Math.max(0, reported.input - base.input), cacheRead: Math.max(0, reported.cacheRead - base.cacheRead),
         cacheWrite: Math.max(0, reported.cacheWrite - base.cacheWrite), output: Math.max(0, reported.output - base.output) } : reported;
-      const priced = model ? costOf(model, { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite5m: tokens.cacheWrite, cacheWrite1h: 0, output: tokens.output }) : null;
+      const priced = model && agent !== "antigravity" ? costOf(model, { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite5m: tokens.cacheWrite, cacheWrite1h: 0, output: tokens.output }) : null;
       const costUsd = result?.costUsd ?? priced ?? undefined;
       const lastErr = stderr.trim().split("\n").pop();
       const failure = ok ? undefined : result?.error ?? error ?? (lastErr ? safeText(scrub(lastErr), 240) : `${agent} exited with code ${exitCode}.`);

@@ -70,7 +70,7 @@ async function success(ui, path, body) {
 test("hub reads and setup writes retain Host, Origin, token, duplicate-header and CSP gates", async (t) => {
   const f = fixture(t), ui = await f.start();
   assert.equal(ui.server.address().address, "127.0.0.1");
-  const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   for (const [path, body] of [["sessions"], ["onboarding"], ["onboarding/connect", { confirmed: true }], ["beta/invite", { code: "ABCD-1234" }]]) {
     for (const gate of [{ token: null }, { token: "0".repeat(48) }, { headers: { "X-Snout-Token": [ui.token, ui.token] } },
       { headers: { Host: "foreign.test:" + ui.port } }, { headers: { Origin: "null" } },
@@ -391,23 +391,30 @@ test("provider badges render only local SVG geometry and retain safe monograms w
     await c.click(c.ids.dialog, "Continue 100% Local");
     assert.equal(logos(c.ids.dialog).length, 6);
     const nodes = [...c.all(c.ids.content), ...c.all(c.ids["session-rail"]), ...c.all(c.ids.dialog)];
-    assert.ok(!nodes.some((n) => ["img", "script", "image", "use", "foreignObject"].includes(n.tagName)));
-    for (const node of nodes) for (const value of Object.values(node.attributes)) assert.doesNotMatch(String(value), /https?:\/\/|url\(/i);
-    for (const logo of nodes.filter((n) => (n.attributes.class || n.className || "").split(" ").includes("ai-logo"))) {
+    assert.ok(!nodes.some((n) => ["script", "image", "use", "foreignObject"].includes(n.tagName)));
+    // Images are only the bundled provider marks, served same-origin; everything else stays drawn geometry.
+    const branded = { "ai-logo-claude": "/brand/claude.png", "ai-logo-codex": "/brand/openai.png", "ai-logo-antigravity": "/brand/antigravity.png" };
+    for (const img of nodes.filter((n) => n.tagName === "img")) {
+      const kind = (img.className || "").split(" ").find((k) => Object.hasOwn(branded, k));
+      assert.ok(kind, "only provider marks are images"); assert.equal(img.src, branded[kind]); assert.equal(img.alt, ""); assert.equal(img.attributes["aria-hidden"], "true");
+    }
+    for (const node of nodes) for (const value of [...Object.values(node.attributes), node.src ?? ""]) assert.doesNotMatch(String(value), /https?:\/\/|url\(/i);
+    for (const logo of nodes.filter((n) => n.tagName !== "img" && (n.attributes.class || n.className || "").split(" ").includes("ai-logo"))) {
       assert.equal(logo.tagName, svg ? "svg" : "span"); assert.equal(logo.attributes["aria-hidden"], "true");
       if (svg) { assert.equal(logo.attributes.viewBox, "0 0 24 24"); assert.ok(logo.children.length); assert.ok(c.all(logo).every((n) => ["svg", "path", "circle", "polygon"].includes(n.tagName))); }
       else assert.match(logo.textContent, /^[A-Z]{1,2}$/);
     }
     if (svg) {
       assert.ok(c.svgCalls.length); assert.ok(c.svgCalls.every((call) => call.namespace === "http://www.w3.org/2000/svg" && ["svg", "path", "circle", "polygon"].includes(call.tag)));
-      const signatures = [...agents, "auto"].map((agent) => JSON.stringify(logos(c.ids.content).find((n) => n.attributes.class === "ai-logo ai-logo-" + agent).children.map((n) => n.attributes)));
-      assert.equal(new Set(signatures).size, 7);
+      const drawn = [...agents, "auto"].filter((agent) => !["claude", "codex", "antigravity"].includes(agent));
+      const signatures = drawn.map((agent) => JSON.stringify(logos(c.ids.content).find((n) => n.attributes.class === "ai-logo ai-logo-" + agent).children.map((n) => n.attributes)));
+      assert.equal(new Set(signatures).size, drawn.length);
     } else assert.equal(c.svgCalls.length, 0);
   }
   const source = readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8");
   assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML|\beval\s*\(|https?:\/\//);
   const css = readFileSync(new URL("../src/ui/style.css", import.meta.url), "utf8");
-  for (const tint of ["#e07b53", "#10b981", "#60a5fa", "#ff3b9a", "#cbd5e1", "#38bdf8"]) assert.ok(css.includes(tint), tint);
+  for (const tint of ["#e07b53", "#10b981", "#60a5fa", "#e653ba", "#cbd5e1", "#38bdf8"]) assert.ok(css.includes(tint), tint);
 });
 
 test("session thread shows chronological cross-AI checkpoints, exact drift and confirmed user and AI relay turns", async (t) => {
@@ -460,11 +467,11 @@ test("session thread shows chronological cross-AI checkpoints, exact drift and c
   assert.equal(user.length, 1); assert.equal(reply.length, 1);
   assert.match(user[0].textContent, /You · Auto \/ Codex/); assert.ok(user[0].textContent.includes(task.value));
   for (const text of ["Codex", "gpt-6.1-terra", "fast", "Exit 0", "Updated handoff: ho_", "done", "stdout / stderr receipt", "No stderr."]) assert.ok(reply[0].textContent.includes(text), text);
-  assert.ok(c.all(reply[0]).some((n) => n.tagName === "svg" && n.attributes.class === "ai-logo ai-logo-codex"));
+  assert.ok(c.all(reply[0]).some((n) => n.tagName === "img" && n.className === "ai-logo ai-logo-codex" && n.src === "/brand/openai.png"));
   assert.ok(c.all(reply[0]).some((n) => n.tagName === "details" && n.className === "turn-receipt" && !n.open));
   assert.ok(thread().children.indexOf(user[0]) < thread().children.indexOf(reply[0]));
   assert.equal(c.sent.find((r) => r.path === "/api/send" && r.body.confirmed === true).body.id, packets[2].id);
-  assert.ok(!c.all(canvas).some((n) => ["img", "script"].includes(n.tagName)));
+  assert.ok(!c.all(canvas).some((n) => n.tagName === "script" || (n.tagName === "img" && !/^\/brand\/[a-z]+\.png$/.test(n.src))));
   await c.nav[1].emit("click"); await c.wait(() => c.card("Send & Switch AI"));
   await c.nav[0].emit("click"); await c.wait(() => c.card("Shared Session Canvas"));
   assert.equal(c.all(c.card("Shared Session Canvas")).filter((n) => hasClass(n, "user-turn")).length, 1);
@@ -515,7 +522,7 @@ test("client shared-session rail renders XSS as text, opens checkpoints and pins
   await item.emit("click"); await c.wait(() => c.card("Shared Session Canvas").textContent.includes(marker));
   const canvas = c.card("Shared Session Canvas");
   assert.match(canvas.textContent, /file drifted/); assert.match(canvas.textContent, /npm test/); assert.match(canvas.textContent, /Pinned gotchas/);
-  assert.ok(!c.all(c.ids.content).some((n) => ["script", "img"].includes(n.tagName)));
+  assert.ok(!c.all(c.ids.content).some((n) => n.tagName === "script" || (n.tagName === "img" && !/^\/brand\/[a-z]+\.png$/.test(n.src))));
   assert.ok(c.all(c.ids.content).some((n) => n.tagName === "span" && n.textContent === marker));
   const task = c.all(canvas).find((n) => n.tagName === "textarea"); task.value = "Fix a typo " + marker;
   await c.click(canvas, "Preview Plan"); assert.match(canvas.textContent, /fast/); assert.match(canvas.textContent, /gpt-6.1-terra/);
@@ -545,14 +552,15 @@ test("client invite errors stay in the wizard and local setup remains available"
 
 test("UI sources and served assets contain no markup mutation sinks or external asset URLs", async (t) => {
   const f = fixture(t), ui = await f.start();
-  const files = readdirSync(new URL("../src/ui/", import.meta.url));
+  const files = readdirSync(new URL("../src/ui/", import.meta.url), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
   const source = files.map((name) => readFileSync(new URL("../src/ui/" + name, import.meta.url), "utf8")).join("\n");
   assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML/);
   assert.doesNotMatch(source, /https?:\/\/(?!127\.0\.0\.1|localhost)[\w.-]+|@import|@font-face/);
   const js = (await ui.asset("/ui.js")).body, css = (await ui.asset("/ui.css")).body;
   assert.doesNotMatch(js + css + ui.html.body, /https?:\/\/(?!127\.0\.0\.1|localhost)/);
   assert.match(js, /createElement/); assert.match(js, /textContent/); assert.match(js, /replaceChildren/); assert.match(js, /showModal/);
-  assert.match(css, /#0d0e11/); assert.match(css, /data-theme=light|data-theme="light"/);
+  assert.match(css, /\.sidebar\s*\{[^}]*background:\s*#0a0a0a/);
+  assert.match(css, /data-theme=light|data-theme="light"/);
   assert.match(ui.html.body, /id="session-rail"/);
   for (const tab of ["overview", "handoffs", "memory", "audit"]) assert.ok(ui.html.body.includes('data-tab="' + tab + '"'));
 });

@@ -28,7 +28,7 @@ const OURS = /snout[\s\S]*\bhook (gemini|cursor|codex)\b/;
 const GEMINI_OURS = /^(?:\S*[/\\])?node(?:\.exe)?\s+(?:"[^"]*[/\\]snout\.mjs"|[^ ]*[/\\]snout\.mjs)\s+hook gemini \w+\s*$|^snout(?:\.cmd)?\s+hook gemini \w+\s*$/i;
 
 /** The Codex events Snout hooks, with their matchers: `snout init codex` and the Codex plugin's codex/hooks.json. */
-export const CODEX_HOOKS: [string, string | undefined][] = [["PreToolUse", "^Bash$"], ["PostToolUse", ".*"], ["SessionStart", undefined], ["UserPromptSubmit", undefined], ["PreCompact", undefined], ["Stop", undefined]];
+export const CODEX_HOOKS: [string, string | undefined][] = [["PreToolUse", "^Bash$"], ["PostToolUse", "^Bash$"], ["SessionStart", undefined], ["UserPromptSubmit", undefined], ["PreCompact", undefined], ["Stop", undefined]];
 const ANTIGRAVITY_HOOKS = [
   ["SessionStart"], ["PreInvocation"], ["PreToolUse", "read_file|run_command"],
   ["PostToolUse", "run_command|read_file|edit_file|write_file"], ["Stop"],

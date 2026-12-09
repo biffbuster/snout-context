@@ -23,7 +23,6 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { terms, wordForms } from "./memory.js";
 import { confidence, evidence, namesFile, parseQuery, pathsIn, sharedWords } from "./retrieve.js";
-import { meaning } from "./semantic.js";
 import { missingTool, testPlace } from "./distill.js";
 import { listObservations, type Observation, type Stores } from "./store.js";
 import { approved } from "./review.js";
@@ -79,16 +78,11 @@ export function rankedFit(prompt: string, notes: Observation[], opts: FitOptions
   const tests = TESTS.test(prompt);
   const scripts = (opts.scripts ?? "").toLowerCase();
   const strength = new Map<Observation, number>();
-  let fit = notes.filter((o) => {
+  const fit = notes.filter((o) => {
     const s = fitsOnRules(o);
     if (s > 0) strength.set(o, s);
     return strength.has(o);
   });
-  if (!fit.length && !opts.left) {
-    const close = notes.map((o) => ({ o, m: verified(o) && !lower.includes(norm(o.text)) ? meaning(prompt, o.text) : undefined }))
-      .filter((x): x is { o: Observation; m: number } => x.m !== undefined && x.m >= NOTE_MEANING).sort((a, b) => b.m - a.m)[0];
-    if (close) { strength.set(close.o, 0.5); fit = [close.o]; }
-  }
   // A stable sort: at the same strength, the caller's order stands.
   return fit.map((o, i) => ({ o, i })).sort((a, b) => strength.get(b.o)! - strength.get(a.o)! || a.i - b.i).map((x) => ({ note: x.o, strength: strength.get(x.o)! }));
   /** How well a note fits on its rules and words: 0 when it doesn't. */

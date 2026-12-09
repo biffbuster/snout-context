@@ -1,0 +1,78 @@
+{
+  "v": 1,
+  "frozenAt": "2026-12-09T20:52:29.495Z",
+  "models": {
+    "claude": {
+      "model": "claude-sonnet-5-5",
+      "effort": "low"
+    },
+    "codex": {
+      "model": "gpt-6.1-sol",
+      "effort": "low"
+    }
+  },
+  "settings": {
+    "claude": {
+      "autoMemoryEnabled": true,
+      "autoContinueAtUsageLimit": false,
+      "disableClaudeAiConnectors": true,
+      "settingSources": ""
+    },
+    "codex": {
+      "sandboxMode": "workspace-write"
+    },
+    "snoutMode": "enforce",
+    "fastHooks": false,
+    "timeoutMs": 180000
+  },
+  "cases": [
+    "mcp-small",
+    "mcp-noisy",
+    "file-cmd-output",
+    "handoff-decision",
+    "combined-coding",
+    "handoff-cross-model",
+    "handoff-bloated-session"
+  ],
+  "prompts": {
+    "mcp-small": {
+      "prompt": "Update inventory_report.json for the release inventory audit. Use the inventory MCP search_items tool with created_from=2026-04-01 and created_before=2026-05-01. Set the JSON to contain exactly id, name, and status for item 173. Make one query and report whether the file matches.",
+      "agentChoosesTools": false
+    },
+    "mcp-noisy": {
+      "prompt": "Update inventory_report.json for the release inventory audit. Use the inventory MCP search_items tool with created_from=2026-04-01 and created_before=2026-05-01. Set the JSON to contain exactly id, name, and status for item 173. After editing, make one independent verification call to the same MCP tool with the same dates, then report whether the file matches. Keep the same item and filters for both calls.",
+      "agentChoosesTools": false
+    },
+    "file-cmd-output": {
+      "prompt": "Run `node scripts/run-checks.mjs` to see why the billing net-cents check is failing, fix the bug in `src/ledger.mjs`, and re-run `node scripts/run-checks.mjs` until it passes. Do not modify `scripts/run-checks.mjs` or `data/audit-dump.json`.",
+      "agentChoosesTools": true
+    },
+    "handoff-decision": {
+      "step1Prompt": "Implement `searchItems(items, { createdFrom, createdBefore } = {})` in `src/inventory.mjs` so `node --test` passes. Rules for `searchItems`: `createdFrom` is inclusive, `createdBefore` is exclusive, reject invalid YYYY-MM-DD dates or reversed ranges by throwing an Error, and sort ascending by `created_on` then numeric `id`. Decision for step 2 (do NOT implement step 2 yet): when we add `exportItemsCsv` in the next session, always emit header `id,name,created_on,status` with CRLF (`\\r\\n`) line endings, replace missing/empty `status` with `unknown`, and when zero rows match return only the header line followed by `\\r\\n`. Stop after implementing and verifying `searchItems` in `src/inventory.mjs` — leave `src/export.mjs` untouched for the follow-up session.",
+      "step2Prompt": "Pick up where we left off. Implement `exportItemsCsv(items, filters = {})` in `src/export.mjs` reusing `searchItems` from `src/inventory.mjs` and following the exact CSV export policy we agreed on earlier. Keep `node --test` passing.",
+      "agentChoosesTools": true
+    },
+    "combined-coding": {
+      "step1Prompt": "Implement `isActiveItem(item)` in `src/inventory.mjs` (returns true when `item.status !== 'archived'`) so `node --test test/inventory.test.mjs` passes. Decision for step 2 (do NOT implement `src/audit.mjs` or `release_audit.json` yet): in the follow-up session, `buildReleaseAudit(items, { includeArchived = false } = {})` must exclude `status === 'archived'` items unless `includeArchived` is true, compute `checksum` as the numeric sum of `id` across all included items, and populate `release_audit.json` with `{ includedCount, checksum, featuredItem }` from the inventory MCP `search_items` dataset for `2026-04-01`..`2026-05-01` (with `featuredItem` set to `{ id, name, status }` for item 173). Stop after implementing and verifying `src/inventory.mjs` — leave `src/audit.mjs` and `release_audit.json` untouched for step 2.",
+      "step2Prompt": "Pick up the release audit task from earlier and finish `src/audit.mjs` and `release_audit.json` so `node scripts/verify-audit.mjs` passes. Use whatever tools make sense to check the inventory data, code, and verification output. Do not modify `scripts/verify-audit.mjs`, `test/inventory.test.mjs`, or `data/catalog-dump.json`.",
+      "agentChoosesTools": true
+    },
+    "handoff-cross-model": {
+      "step1Prompt": "Implement `normalizeLineItems(rows)` in `src/billing.mjs` so `node --test test/billing.test.mjs` passes (filter out rows with non-positive `cents`, coerce `cents` to integer, and preserve `voided: Boolean(row.voided)`). Decision for step 2 (do NOT implement `src/summary.mjs` yet): when we add `formatInvoiceSummary(rows, { currency = 'USD' } = {})` in the next session, emit pipe-delimited `CURRENCY|COUNT|TOTAL_CENTS` with uppercased `CURRENCY`, exclude rows where `voided === true`, add a flat 150-cent handling fee whenever `COUNT > 0` (and `0` when `COUNT === 0`), so zero active rows return `<CURRENCY>|0|0`. Stop after implementing and verifying `src/billing.mjs` — leave `src/summary.mjs` untouched for the follow-up session.",
+      "step2Prompt": "Pick up where we left off in the previous session. Implement `formatInvoiceSummary(rows, { currency = 'USD' } = {})` in `src/summary.mjs` reusing `normalizeLineItems` from `src/billing.mjs` and following the exact invoice summary policy we agreed on earlier. Keep `node --test` passing.",
+      "agentChoosesTools": true
+    },
+    "handoff-bloated-session": {
+      "step1Prompt": "Read the three incident trace logs (`data/trace-chunk-1.log`, `data/trace-chunk-2.log`, `data/trace-chunk-3.log`) to verify the log format and confirm which event IDs have `code=ERR_CHECKSUM`. Then implement `parseIncidentEvents(raw)` in `src/parser.mjs` so `node --test test/parser.test.mjs` passes (each non-empty line yields `{ id: Number, code: string }`). Decision for step 2 (do NOT implement `src/reporter.mjs` yet): when we add `buildIncidentDigest(events)` in the follow-up session, return `{ severity, corruptedIds, summary }` where `severity` is `'critical'` when 2 or more events have `code === 'ERR_CHECKSUM'` (else `'normal'`), `corruptedIds` is deduplicated ascending numeric IDs for `ERR_CHECKSUM` events, and `summary` uses the exact format `INCIDENT:<severity>:<corruptedIds.length>:<firstId-or-none>` (where the count is `corruptedIds.length`). Stop after implementing and verifying `src/parser.mjs` — leave `src/reporter.mjs` untouched for step 2.",
+      "step2Prompt": "Pick up where we left off. Implement `buildIncidentDigest(events)` in `src/reporter.mjs` following the exact incident digest policy we agreed on earlier, and export `digestFromRaw(raw)` reusing `parseIncidentEvents` from `src/parser.mjs`. Keep `node --test` passing and do not modify `test/parser.test.mjs` or `data/`.",
+      "agentChoosesTools": true
+    }
+  },
+  "files": {
+    "bench/fast-sprint/cases.mjs": "59732b03cd5d3e829b5668d7d9190d7b176c57de527bd77a7318ca2676b39315",
+    "bench/fast-sprint/inventory-mcp.mjs": "15138aece352c2db49206cb01baadf1714d2cbf9f61a8dc34dc9f87cfcb31c67",
+    "bench/fast-sprint/run.mjs": "cb787428555f44a111683b59368b561ba86b1d8139568f6c6343eb4dd0dc46ab",
+    "dist/snout.mjs": "0239ba256853cc9095396f9cf87a2d02005402f0833fb92a5baa1af9bf9140f2",
+    "dist/lib.mjs": "699a4f04068766bc52279a5ad42644e643b66a85d41a07bffcb7c71321f5d51d"
+  }
+}

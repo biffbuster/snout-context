@@ -7,16 +7,21 @@ import { agentHooksFile, detectHarnesses, initAgent, projectHarness, type Projec
 import { addMcp, mcpConfigFile } from "../agents/mcp-init.js";
 import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
-import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, prepareHandoff, targetHandoff } from "../context/handoff.js";
+import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, targetHandoff } from "../context/handoff.js";
+import { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type Thread } from "../harness/thread.js";
+import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
 import { routeInProject } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
 import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
-import { SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
+import { resolveSendTargetBin, SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
+import { applyMode } from "../gate/decide.js";
 import { changeMode, installGate, removeGate, starterPath } from "../gate/install.js";
+import { tier0 } from "../gate/tier0.js";
 import { readDecisions } from "../ledger/store.js";
 import { harnessOf } from "../ledger/report.js";
 import { dailyAggregates } from "../ledger/summary.js";
 import { estimateTokens } from "../ledger/tokens.js";
+import { extractDocBlock, searchDocSections } from "../map/docs.js";
 import { cite } from "../memory/facts.js";
 import { scrub } from "../memory/history.js";
 import { approveLesson, editLesson, lessonCite, proposals, rejectLesson, replaceLesson } from "../memory/review.js";
@@ -27,12 +32,12 @@ import { readSpend, type SpendReadOptions } from "../spend/usage.js";
 import { containedPath, inside, projectTextFile } from "../util/project-file.js";
 import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
-import { page, uiAssets } from "./page.js";
+import { BRAND_IMAGES, page, uiAssets } from "./page.js";
 
 const HOST = "127.0.0.1";
 export const UI_PORT = 4317;
 const SECURITY = {
-  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
@@ -196,6 +201,49 @@ function projectApi(root: string, opts: UiOptions) {
       return { sessions, recentActivity: [...activity.values()].sort((a, b) => Date.parse(b.lastSeen) - Date.parse(a.lastSeen)).slice(0, 10),
         routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
         activeCount: sessions.filter((s) => s.status !== "settled").length, settledCount: sessions.filter((s) => s.status === "settled").length };
+    },
+    "GET /api/threads": () => {
+      checkRecords(".snout/threads");
+      return { threads: listThreads(paths.snoutDir, 50).map((t) => {
+        const last = t.turns.at(-1);
+        return { id: t.id, title: t.title, updatedAt: t.updatedAt, ...threadTotals(t),
+          last: last ? { agent: last.agent, model: last.model ?? null, ok: last.ok, tier: last.tier } : null };
+      }), agents: HARNESS_AGENTS.filter((agent) => turnBin(agent)) };
+    },
+    "GET /api/thread": (_, url, _cfg, safe) => {
+      checkRecords(".snout/threads");
+      const id = url.searchParams.get("id") ?? "";
+      if (!isThreadId(id)) throw new HttpError(400, "Choose a saved thread.");
+      const thread = loadThread(paths.snoutDir, id);
+      if (!thread) throw new HttpError(404, "No thread found with that id.");
+      return threadView(thread, safe);
+    },
+    "GET /api/context/classify": (_, url, cfg, safe) => {
+      const path = url.searchParams.get("path")?.trim() ?? "";
+      if (!archiveRel(path)) throw new HttpError(400, "Enter a project-relative file path.");
+      const requested = join(root, path);
+      const file = safeFile(root, requested, safe, { max: Number.MAX_SAFE_INTEGER });
+      if (!file || !archiveRel(rel(file))) throw new HttpError(404, "This file is unavailable to inspect.");
+      const rule = tier0({ absPath: requested, projectDir: root, cfg: safe });
+      const relativePath = rel(requested);
+      return {
+        path: relativePath, mode: cfg.mode, rule: rule?.rule ?? "unclassified",
+        reason: rule?.reason ?? "No local context rule flagged this file.",
+        verdict: rule ? applyMode(rule, cfg.mode).verdict : "allow",
+        enforceVerdict: rule ? applyMode(rule, "enforce").verdict : "allow",
+        tokensEst: estimateTokens(statSync(file).size, relativePath),
+      };
+    },
+    "GET /api/context/docs": (_, url, _cfg, safe) => {
+      const query = url.searchParams.get("q")?.trim() ?? "";
+      if (!query || query.length > 240) throw new HttpError(400, "Enter up to 240 characters to search project docs.");
+      return { matches: searchDocSections(root, query, { cfg: safe, configDir: configRoot, limit: 4 }).flatMap((hit) => {
+        if (!archiveRel(hit.path)) return [];
+        const file = safeFile(root, join(root, hit.path), safe);
+        if (!file || !archiveRel(rel(file))) return [];
+        const excerpt = extractDocBlock(root, hit, { cfg: safe, query, maxLines: 10 });
+        return excerpt ? [{ path: hit.path, title: hit.title, excerpt }] : [];
+      }) };
     },
     "GET /api/onboarding": (_, _url, cfg, safe) => onboarding(cfg, safe),
     "POST /api/onboarding/connect": (body, _url, cfg, safe) => {
@@ -564,7 +612,64 @@ function projectApi(root: string, opts: UiOptions) {
         !!safeFile(root, join(root, f.path), cfg, { missing: true });
     }));
   }
-  return async (req: IncomingMessage, url: URL) => {
+  function turnBin(agent: HarnessAgent) { return resolveSendTargetBin(agent, opts.resolveSendBin); }
+  /** A thread's receipts plus the checkpoint the next agent would open with. Prompts and replies stay in the agents' transcripts. */
+  function threadView(thread: Thread, cfg: Config) {
+    const id = thread.turns.findLast((t) => t.postHandoffId)?.postHandoffId;
+    const loaded = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
+    const view = loaded && handoffView(loaded, root, cfg);
+    return { thread, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+      checkpoint: loaded && view ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.decisions.map((d) => d.text),
+        changedFiles: view.packet.changedFiles.map((f) => f.path), testStatus: view.packet.testStatus ?? null, drift: view.drift,
+        tokensEst: targetHandoff("codex", loaded, root, cfg, paths.snoutDir).tokensEst } : null };
+  }
+  /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
+  async function turn(req: IncomingMessage, res: ServerResponse) {
+    const body = await readBody(req);
+    const cfg = load();
+    const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
+    checkRecords(".snout/threads");
+    const prompt = text(body, "prompt", 16_000)!;
+    if (prompt.startsWith("-")) throw new HttpError(400, "A message cannot start with a dash.");
+    const threadId = body.threadId === undefined ? undefined : typeof body.threadId === "string" && isThreadId(body.threadId) ? body.threadId : null;
+    if (threadId === null || (threadId && !loadThread(paths.snoutDir, threadId))) throw new HttpError(400, "Choose a saved thread.");
+    if (body.model !== undefined && body.model !== "" && (typeof body.model !== "string" || !SEND_MODEL.test(body.model) ||
+      TIERS.some((t) => t === (body.model as string).toLowerCase()))) throw new HttpError(400, "Choose a model name (up to 80 letters, digits, or ._:/-).");
+    let model = typeof body.model === "string" && body.model ? body.model : undefined;
+    if (body.write !== undefined && typeof body.write !== "boolean") throw new HttpError(400, "write must be a boolean.");
+    if (body.write === true) confirmed(body);
+    let agent = body.agent as HarnessAgent | "auto";
+    let routed: Record<string, unknown> | undefined;
+    if (agent === "auto") {
+      const installed = HARNESS_AGENTS.filter((a) => turnBin(a));
+      if (!installed.length) throw new HttpError(400, "Install Claude Code, Codex, or the Antigravity CLI to chat.");
+      const established = installed.filter((a) => a !== "antigravity");
+      const available = established.length ? established : installed;
+      const last = threadId ? loadThread(paths.snoutDir, threadId)?.turns.at(-1)?.agent : undefined;
+      const route = routeInProject(root, prompt, last, cfg.routeProfiles, available, paths.snoutDir);
+      agent = available.find((a) => a === route.profile.harness) ?? available[0]!;
+      const configured = cfg.routeProfiles?.[agent]?.[route.tier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][route.tier]);
+      model = configured && SEND_MODEL.test(configured) ? configured : undefined;
+      routed = { agent, model: model ?? null, shape: route.shape, tier: route.tier, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null };
+    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose Claude, Codex, Antigravity, or Auto.");
+    if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
+    res.writeHead(200, { ...SECURITY, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const line = (value: unknown) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n"); };
+    const controller = new AbortController();
+    let finished = false;
+    res.on("close", () => { if (!finished) controller.abort(); });
+    if (routed) line({ type: "route", ...routed });
+    try {
+      const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
+        { projectOnly: true, config: safe, resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: (event) => line({ type: "event", event }) });
+      line({ type: "done", turn: result.turn, ...threadView(result.thread, safe) });
+    } catch (err) {
+      line({ type: "error", error: safeText(display((err as Error).message), 280) });
+    }
+    finished = true;
+    res.end();
+  }
+  const handle = async (req: IncomingMessage, url: URL) => {
     const run = matches[`${req.method} ${url.pathname}`];
     if (!run) throw new HttpError(404, "Unknown endpoint.");
     const body = req.method === "POST" ? await readBody(req) : {};
@@ -572,6 +677,7 @@ function projectApi(root: string, opts: UiOptions) {
     const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
     return run(body, url, cfg, safe);
   };
+  return Object.assign(handle, { turn });
 }
 
 /** Bind one project to loopback. Tests can ask the OS for a port and close the returned server. */
@@ -585,7 +691,7 @@ export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
   const api = projectApi(root, opts);
   const [{ createServer }, assets] = await Promise.all([import("node:http"), uiAssets()]);
   const server = createServer({ headersTimeout: 10_000, requestTimeout: 15_000 }, async (req: IncomingMessage, res: ServerResponse) => {
-    const send = (status: number, content: string, mime = API) => {
+    const send = (status: number, content: string | Uint8Array, mime = API) => {
       res.writeHead(status, { ...SECURITY, "Content-Type": mime });
       res.end(content);
     };
@@ -600,11 +706,14 @@ export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
         if (req.headers.origin !== undefined && req.headers.origin !== origin) throw new HttpError(403, "Origin rejected.");
         const sent = Buffer.from(String(req.headers["x-snout-token"] ?? ""));
         if (req.headersDistinct["x-snout-token"]?.length !== 1 || sent.length !== tokenBytes.length || !timingSafeEqual(sent, tokenBytes)) throw new HttpError(403, "Token rejected.");
+        if (req.method === "POST" && url.pathname === "/api/threads/turn") return await api.turn(req, res);
         return send(200, JSON.stringify(responseData(await api(req, url))));
       }
       if (req.method === "GET" && url.pathname === "/") return send(200, page(token), "text/html; charset=utf-8");
       if (req.method === "GET" && url.pathname === "/ui.js") return send(200, assets.script, "text/javascript; charset=utf-8");
       if (req.method === "GET" && url.pathname === "/ui.css") return send(200, assets.style, "text/css; charset=utf-8");
+      const brand = req.method === "GET" ? /^\/brand\/([a-z]+)\.png$/.exec(url.pathname)?.[1] : undefined;
+      if (brand && Object.hasOwn(BRAND_IMAGES, brand)) return send(200, BRAND_IMAGES[brand]!, "image/png");
       throw new HttpError(404, "Not found.");
     } catch (err) {
       if (res.destroyed) return;

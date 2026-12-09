@@ -14,7 +14,6 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { codexRows } from "./codex.js";
 import { readAntigravityTranscript } from "./antigravity.js";
 import { readGeminiTranscript } from "./gemini.js";
-import { minisweRows } from "./miniswe.js";
 
 const TAIL_BYTES = 16 * 1024 * 1024;
 const HEAD_BYTES = 2 * 1024 * 1024;
@@ -157,6 +156,8 @@ export interface SessionFacts {
   error?: { line: string; command: string };
   /** Standing instructions the user gave, verbatim, oldest first. */
   rules: string[];
+  /** Explicit decisions, policies, or agreements stated by the user, verbatim, oldest first. */
+  decisions?: string[];
   slow: string[];
   test?: { command: string; result: string };
   /** Passing process results, never scripts inferred from a manifest or the agent's prose. */
@@ -174,12 +175,25 @@ export interface SessionFacts {
 }
 
 /**
+ * If a prompt begins with Snout's own `Resume in <agent> ... Snout Handoff v2` wrapper,
+ * return only the real user task after `Task:` so chained checkpoints never nest old wrappers
+ * or treat Snout's boilerplate as user rules.
+ */
+function stripHandoffWrapper(t: string): string | undefined {
+  if (!/^Resume in [a-z0-9_-]+\. Use the following project checkpoint as evidence\./i.test(t) || !t.includes("Snout Handoff v2 (")) return t;
+  const match = /\r?\n\s*Task:\s*\r?\n([\s\S]+)$/.exec(t);
+  return match ? match[1]!.trim() : undefined;
+}
+
+/**
  * What the user asked, without what they pasted or attached; undefined for hook and command
  * echoes and for text that isn't mostly words (stray keystrokes).
  */
 function requestText(text: string): string | undefined {
-  const t = text.trim();
-  if (!t || /^<(command-|local-command|system-reminder|task-notification)/.test(t)) return undefined;
+  const raw = text.trim();
+  if (!raw || /^<(command-|local-command|system-reminder|task-notification)/.test(raw)) return undefined;
+  const t = stripHandoffWrapper(raw);
+  if (!t) return undefined;
   const own = t.replace(/<\\?pasted_content\b[^>]*>[\s\S]*?(<\\?\/pasted_content>|$)/g, " ").replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
   const letters = own.replace(/[^\p{L}\s]/gu, "").replace(/\s+/g, "").length;
   const chars = own.replace(/\s+/g, "").length;
@@ -250,9 +264,17 @@ const OUTCOME_CHARS = 600;
  */
 export const GOAL_CHARS = 2000;
 
+const DECISION_SENTENCE = /^(?:(?:please|also|and|so|note|remember)[,:]?\s+)*(?:we (?:have )?(?:decided|agreed|settled)\b|(?:the|our|agreed|final)\s+(?:decision|policy|contract|rule)\b|decision(?:\s+for\b[^:]*)?:|agreed(?:\s+(?:policy|decision|rule|contract))?(?:\s+for\b[^:]*)?:|policy(?:\s+for\b[^:]*)?:)/i;
+const MAX_DECISIONS = 6;
+
 function instructions(request: string, additionalRule?: RegExp): string[] {
   return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
     x.length >= 15 && x.length <= 300 && !x.endsWith("?") && (INSTRUCTION.test(x) || additionalRule?.test(x)) && !stopsSession(x));
+}
+
+function decisionSentences(request: string): string[] {
+  return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
+    x.length >= 15 && x.length <= 600 && !x.endsWith("?") && DECISION_SENTENCE.test(x) && !stopsSession(x));
 }
 
 /** What the user typed in this entry, or undefined when it isn't the user's message. */
@@ -300,6 +322,10 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         for (const r of instructions(request, additionalRule)) {
           const key = r.toLowerCase();
           facts.rules = [...facts.rules.filter((x) => x.toLowerCase() !== key), r];
+        }
+        for (const d of decisionSentences(request)) {
+          const key = d.toLowerCase();
+          facts.decisions = [...(facts.decisions ?? []).filter((x) => x.toLowerCase() !== key), d].slice(-MAX_DECISIONS);
         }
       }
     }
@@ -449,9 +475,4 @@ export function antigravitySessionFacts(transcriptPath: string, projectDir: stri
   if (!transcript) return null;
   const { rows, ...metadata } = transcript;
   return { ...metadata, facts: factsFromClaudeRows(rows, projectDir, undefined, DECISIONS) };
-}
-
-/** mini-swe-agent facts, by the same rules: its trajectory's messages read as Claude rows (compact/miniswe.ts). */
-export function minisweSessionFacts(messages: unknown[], projectDir: string): SessionFacts {
-  return factsFromClaudeRows(minisweRows(messages), projectDir);
 }

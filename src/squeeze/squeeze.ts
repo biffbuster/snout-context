@@ -17,7 +17,7 @@ export type SqueezeKind = "ci" | "test" | "install" | "build" | "search";
 const KINDS: [SqueezeKind, RegExp][] = [
   // A GitHub Actions run's log, as gh prints it. First: a log of a failed `npm test` is still a CI log.
   ["ci", /(^|[\s;&|(])gh\s+run\s+view\b[^;&|\n]*\s--log(-failed)?\b/],
-  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|deno\s+test\b)/],
+  ["test", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?test\b|npx\s+(jest|vitest|mocha|playwright\s+test)\b|(jest|vitest|mocha|pytest|rspec|phpunit)\b|python3?\s+-m\s+(pytest|unittest)\b|python3?\s+(\S*\/)?runtests\.py\b|python3?\s+(\S*\/)?manage\.py\s+test\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|deno\s+test\b|(?:node|python3?)\s+(?:\S*[/\\])?(?:run[-_])?(?:tests?|checks?|verify)(?:[-_]\w+)?\.(?:m?[jt]s|py)\b)/],
   ["install", /(^|[\s;&|(])((npm|pnpm)\s+(i|install|ci|add)\b|yarn(\s+(install|add))?\s*($|[;&|])|bun\s+(i|install|add)\b|pip3?\s+install\b|poetry\s+install\b|bundle(\s+install)?\s*($|[;&|])|go\s+mod\s+(download|tidy)\b|cargo\s+fetch\b|brew\s+install\b)/],
   ["build", /(^|[\s;&|(])((npm|pnpm|yarn|bun)\s+(run\s+)?build\b|npx\s+(tsc|vite|next|webpack)\b|\btsc\b|vite\s+build\b|next\s+build\b|webpack\b|cargo\s+build\b|go\s+build\b|make\b|mvn\b|\.?\/?gradlew?\b|docker\s+build\b)/],
   // Searches that walk a tree: recursive grep, ripgrep and friends, git grep, find, ls -R.
@@ -334,7 +334,7 @@ function commonDirPrefix(paths: string[]): string {
  * never starts Snout. Kept deliberately broad; `kindOf` decides precisely.
  */
 export const SQUEEZE_IFS = [
-  "npm *", "pnpm *", "yarn *", "bun *", "npx *", "node --test *",
+  "npm *", "pnpm *", "yarn *", "bun *", "npx *", "node *",
   "pytest *", "python -m pytest *", "python3 -m pytest *", "python -m unittest*", "python3 -m unittest*",
   "python tests/runtests.py*", "python3 tests/runtests.py*", "python runtests.py*", "python3 runtests.py*", "python manage.py test*", "python3 manage.py test*", "pip install *", "pip3 install *", "poetry install *",
   "go *", "cargo *", "make *", "tsc *", "mvn *", "gradle *", "./gradlew *", "docker build *",

@@ -4,8 +4,9 @@ const token = document.querySelector('meta[name="snout-token"]').content;
 const content = $("content"), dialog = $("dialog"), status = $("status");
 const names = {claude:"Claude Code",codex:"Codex",antigravity:"Antigravity",gemini:"Gemini",cursor:"Cursor",vscode:"VS Code"};
 const kinds = ["fact","decision","gotcha","convention","command","preference"];
-const views = {overview:["Shared Session Hub","Pick up where any AI left off. Your context stays local."],handoffs:["Handoffs & Route","Send a task, switch AI or set your preferred models."],memory:["Memory & Skills","Keep your repo profile current and review what this project remembers."],audit:["Context audit","See what agents load and where context can be reduced."]};
-let tab = "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
+const views = {chat:["New task",""],overview:["Shared Session Hub","Checkpoints and local agent activity."],handoffs:["Handoffs & Route","Resume a checkpoint or set model profiles."],memory:["Memory & Skills","Manage project notes, proposals and skills."],audit:["Context audit","Review the files that agents load."]};
+// Pages without the workbench thread rail start on the shared session hub.
+let tab = $("thread-rail") ? "chat" : "overview", overview, ticket = 0, hub, onboarding, hubProfile, selectedSession, sessionDetail, sessionCounter, offeredSetup = false;
 let chainStrip, overviewMetrics, sessionStream, sessionSignature;
 const relayTurns = [];
 const num = (n) => Number(n || 0).toLocaleString();
@@ -34,6 +35,12 @@ function aiIcon(agent) {
     auto: [["path",{d:"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2Z",fill:"none",stroke:"currentColor","stroke-width":1.7}], ["circle",{cx:12,cy:12,r:2}]],
   };
   const key = Object.hasOwn(marks,agent) ? agent : "auto", cls = "ai-logo ai-logo-"+key;
+  // Providers with a published mark use it, served from loopback with the UI.
+  const brand = {claude:"claude",codex:"openai",antigravity:"antigravity"}[key];
+  if (brand) {
+    const img = el("img",cls); img.src = "/brand/"+brand+".png"; img.alt = ""; img.width = 20; img.height = 20; img.setAttribute("aria-hidden","true");
+    return img;
+  }
   if (typeof document.createElementNS !== "function") {
     const fallback = el("span",cls,{claude:"C",codex:"CX",gemini:"G",antigravity:"A",cursor:"CU",vscode:"VS",auto:"S"}[key]);
     fallback.setAttribute("aria-hidden","true");
@@ -107,12 +114,17 @@ const drift = (d) => {
   return badge(n ? n + (n === 1 ? " file drifted" : " files drifted") : changed ? "Branch / HEAD changed" : "SHA-256 clean",changed ? "warn" : "good");
 };
 function head() {
-  const label = views[tab];
-  $("heading").replaceChildren(el("div","",el("h1","",label[0]),el("p","",label[1])));
+  const [title, subtitle] = views[tab];
+  const thread = tab === "chat" ? chat.view?.thread : null;
+  $("heading").replaceChildren(el("div","heading-copy",el("h1","",thread?.title || title),
+    thread ? chainLine() : subtitle ? el("p","",subtitle) : null));
+  $("main")?.classList?.toggle("chat-mode",tab === "chat");
+  $("meter")?.replaceChildren(...(tab === "chat" && (chat.view || chat.controller) ? meter() : []));
   document.querySelectorAll("[data-tab]").forEach((b) => b.dataset.tab === tab ? b.setAttribute("aria-current","page") : b.removeAttribute("aria-current"));
 }
 function project(data) {
-  $("project").replaceChildren(el("div","project-name",data.project),el("div","mono muted",data.branch || "No git branch"),badge(data.mode,data.mode === "enforce" ? "pink" : ""));
+  const folder = el("span","project-icon"); folder.setAttribute("aria-hidden","true");
+  $("project").replaceChildren(folder,el("div","project-identity",el("div","project-name",data.project),el("div","mono muted",data.branch || "No git branch")));
 }
 function kpi(label,value,caption) { return el("div","card kpi",el("div","label",label),el("div","number",value),el("small","",caption)); }
 function table(headers,rows) {
@@ -173,13 +185,14 @@ function renderRail() {
   rail.replaceChildren(...groups.map(([title,sessions]) => el("div","rail-group",el("h3","",title),
     sessions.length ? sessions.map((s) => {
       const dot = el("span","drift-dot "+s.status); dot.setAttribute("aria-label",s.status === "attention" ? "SHA-256 / branch drift" : "SHA-256 clean");
-      const node = button("",async () => { selectedSession = s.id; await openTab("overview"); },"session-item");
+      const node = button("",() => openCheckpoint(s.id),"session-item");
       node.className = "session-item";
       node.setAttribute("aria-pressed",String(s.id === selectedSession));
       node.replaceChildren(el("span","session-objective",s.objective),el("span","session-meta",aiBadge(s.sourceHarness),el("span","actions",dot,badge(s.status,s.status === "attention" ? "warn" : s.status === "settled" ? "good" : ""))));
       return node;
     }) : el("p","rail-empty",title === "Settled" ? "Finished work lands here." : "Ready for your next session."))));
 }
+function openCheckpoint(id) { selectedSession = id; return openTab("overview"); }
 function sessionSequence() {
   const active = currentSession();
   if (!active) return [];
@@ -543,14 +556,14 @@ function repoProfileCard(initial) {
     button("Clear",() => confirm("Clear the saved repo profile and its pinned gotchas? Manifest detection stays available.",() => action({action:"clear",confirmed:true})),"danger")),
     form([field("Pin a gotcha",note)],"Pin Gotcha",async () => { await action({action:"pin",note:note.value}); note.value = ""; }));
 }
-async function copy(value) {
+async function copy(value, message = "Resume prompt copied.") {
   try { await navigator.clipboard.writeText(value); }
   catch {
     const area = el("textarea","clip"); area.value = value; document.body.append(area); area.select();
-    try { if (!document.execCommand("copy")) throw new Error("Clipboard unavailable. Select and copy the prepared prompt."); }
+    try { if (!document.execCommand("copy")) throw new Error("Clipboard unavailable. Select and copy the text."); }
     finally { area.remove(); }
   }
-  say("Resume prompt copied.");
+  say(message);
 }
 function showMemory(profile) {
   const q = input("Search notes and evidence",240), kind = select([["","All kinds"],...kinds.map((k) => [k,k])]);
@@ -631,6 +644,459 @@ function showAudit(data) {
     ])) : empty("No cross-harness instruction overlaps found.")),card("Flagged files",findings),
     el("details","card",el("summary","","Restore archived files ("+num(data.archives.length)+")"),el("div","line",restore))));
 }
+// Chat: one thread per task, any mix of agents. Turns stream as JSON lines from the local harness.
+const compactLayout = typeof matchMedia === "function" ? matchMedia("(max-width: 1040px)") : null;
+const chat = {id:null,view:null,threads:[],agents:[],profiles:null,live:[],history:new Map(),controller:null,panelOpen:!compactLayout?.matches,panelTab:"context",agent:"auto",model:"",write:false,draft:"",input:null,log:null};
+try { if (localStorage.getItem("snout-panel") === "closed") chat.panelOpen = false; } catch { /* Use the responsive default. */ }
+const contextBrowser = {sessionQuery:"",filePath:"",fileResult:null,docQuery:"",docResult:null};
+// #thread=<id> opens a thread directly: a link the desktop shell can deep-link to.
+if (typeof location === "object" && /^#thread=th_[A-Za-z0-9_-]{8,40}$/.test(location.hash)) chat.id = location.hash.slice(8);
+const agentNames = {claude:"Claude",codex:"Codex",auto:"Auto"};
+const agentName = (a) => agentNames[a] || name(a);
+const short = (n) => n >= 1000 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + "k" : String(n || 0);
+const seconds = (ms) => ms >= 60000 ? Math.floor(ms / 60000) + "m " + Math.round(ms % 60000 / 1000) + "s" : Math.max(1,Math.round(ms / 1000)) + "s";
+const clock = (v) => v && !Number.isNaN(Date.parse(v)) ? new Date(v).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}) : "";
+/** The models a task moved through, in order, with what switching kept out of the next prompt. */
+function chainLine() {
+  const turns = chat.view.thread.turns, steps = [];
+  for (const t of turns) if (steps.at(-1) !== t.agent) steps.push(t.agent);
+  const saved = notResent();
+  return el("p","chain",...steps.flatMap((a,i) => [i ? el("span","chain-sep","→") : null,aiIcon(a),el("span","",agentName(a))]),
+    el("span","chain-sep","·"),el("span","",turns.length + (turns.length === 1 ? " turn" : " turns")),
+    saved ? el("span","chain-sep","·") : null,saved ? el("span","saving",short(saved) + " tokens not resent") : null);
+}
+/** Context the previous model was carrying at each switch, minus the checkpoint sent instead. Only where the agent reported it. */
+function notResent() {
+  const turns = chat.view?.thread.turns || [];
+  return turns.reduce((sum,t,i) => sum + (t.handoffId && turns[i - 1]?.contextTokens ? Math.max(0,turns[i - 1].contextTokens - (t.handoffTokensEst || 0)) : 0),0);
+}
+function lastContext() {
+  for (let i = chat.live.length - 1; i >= 0; i--) if (chat.live[i].contextTokens) return chat.live[i].contextTokens;
+  const turns = chat.view?.thread.turns || [];
+  for (let i = turns.length - 1; i >= 0; i--) if (turns[i].contextTokens) return turns[i].contextTokens;
+  return 0;
+}
+function meter() {
+  const ctx = lastContext(), totals = chat.view?.totals;
+  return [ctx ? badge(short(ctx) + " context") : null,
+    totals && totals.unpriced !== totals.turns ? button(money(totals.costUsd),() => showInspector("cost"),"meter-btn") : null].filter(Boolean);
+}
+function setPanelOpen(open) {
+  chat.panelOpen = open;
+  if (!compactLayout?.matches) {
+    try { localStorage.setItem("snout-panel",open ? "open" : "closed"); } catch { /* Keep the session choice. */ }
+  }
+  renderPanel();
+}
+function showInspector(view, focusSearch = false) {
+  closeNavigation();
+  chat.panelTab = view;
+  setPanelOpen(true);
+  if (focusSearch) $("session-search")?.focus?.();
+  else if (compactLayout?.matches) $("panel")?.querySelector?.(".panel-close")?.focus();
+}
+function closeInspector() {
+  setPanelOpen(false);
+  $("context-toggle")?.focus?.();
+}
+function resetChat(id) {
+  if (chat.id && chat.live.length) chat.history.set(chat.id,chat.live);
+  chat.id = id; chat.view = null; chat.live = id ? chat.history.get(id) || [] : [];
+}
+async function loadChat(run) {
+  const [list,profiles] = await Promise.all([api("/api/threads"),chat.profiles ? null : api("/api/profiles").catch(() => null),
+    overview ? null : loadOverview().catch(() => null),hub ? null : loadHub().catch(() => null)]);
+  if (run !== ticket) return;
+  chat.threads = list.threads; chat.agents = list.agents;
+  if (profiles) chat.profiles = profiles;
+  if (chat.id && !chat.controller) chat.view = await api("/api/thread?id=" + encodeURIComponent(chat.id));
+  if (run !== ticket) return;
+  head(); renderThreadRail(); renderChat();
+}
+function renderThreadRail() {
+  const rail = $("thread-rail");
+  if (!rail) return;
+  if (!chat.threads.length) { rail.replaceChildren(el("p","rail-empty","Threads you start show up here, across every model.")); return; }
+  rail.replaceChildren(...chat.threads.map(threadButton));
+}
+function threadButton(t) {
+  const item = el("button","thread-item",el("span","thread-title",t.title),
+    el("span","thread-meta",el("span","thread-logos",...t.agents.map((a) => aiIcon(a))),
+      el("span","grow",t.turns + (t.turns === 1 ? " turn" : " turns") + (t.ok ? "" : " · last turn failed")),
+      el("span","mono",t.unpriced === t.turns ? "–" : money(t.costUsd))));
+  item.type = "button"; item.setAttribute("aria-pressed",String(t.id === chat.id));
+  item.addEventListener("click",() => openThread(t.id));
+  return item;
+}
+function openThread(id) {
+  if (chat.controller) { say("Stop the running turn first.",true); return; }
+  resetChat(id);
+  closeNavigation();
+  if (compactLayout?.matches) chat.panelOpen = false;
+  return tab === "chat" ? load() : openTab("chat");
+}
+function userBubble(live) {
+  return el("div","msg-user",el("div","bubble text",live.prompt),el("span","msg-meta","You · " + clock(live.at) + " · to " + agentName(live.requested)));
+}
+function statusBadge(state) {
+  return el("span","turn-status " + state,{working:"Working",done:"Done",failed:"Failed",stopped:"Stopped"}[state]);
+}
+function agentHead(agent, model, tier, state, at) {
+  return el("div","msg-head",el("strong","",agentName(agent)),model || tier ? el("span","chip mono",[model,tier].filter(Boolean).join(" · ")) : null,statusBadge(state),at ? el("span","msg-time",clock(at)) : null);
+}
+function turnMeta(t) {
+  const parts = [];
+  if (t.contextTokens) parts.push(short(t.contextTokens) + " context");
+  if (t.tokens) parts.push(short(t.tokens.input + t.tokens.cacheRead + t.tokens.cacheWrite) + " in · " + short(t.tokens.output) + " out");
+  if (t.costUsd !== undefined) parts.push(money(t.costUsd));
+  if (t.durationMs) parts.push(seconds(t.durationMs));
+  return el("div","msg-foot",...parts.map((p) => el("span","mono",p)));
+}
+function handoffCard(turn, prev) {
+  const sent = turn.handoffTokensEst ? num(turn.handoffTokensEst) + "-token checkpoint" : "A checkpoint";
+  return el("div","snout-event",el("span","snout-event-icon",prev ? aiIcon(prev.agent) : null,el("span","chain-sep","→"),aiIcon(turn.agent)),
+    el("div","snout-event-text",el("strong","","Snout handed this task from " + (prev ? agentName(prev.agent) : "the last model") + " to " + agentName(turn.agent)),
+      el("span","",sent + (prev?.contextTokens ? " instead of the " + short(prev.contextTokens) + " tokens " + agentName(prev.agent) + " was carrying" : " instead of the whole conversation"))),
+    button("View handoff",() => showInspector("handoff"),"ghost"));
+}
+const toolPill = (t) => el("span","tool-pill",el("span","tool-name",t.name),t.detail ? el("span","mono tool-detail",t.detail) : null);
+function replyContent(text) {
+  const parts = [];
+  let from = 0;
+  for (const match of text.matchAll(/^```([a-z0-9_+-]{0,24})[ \t]*\r?\n([\s\S]*?)^```[ \t]*(?:\r?\n|$)/gmi)) {
+    const prose = text.slice(from,match.index).trim();
+    if (prose) parts.push(el("p","",prose));
+    const code = match[2].replace(/\r?\n$/,"");
+    parts.push(el("div","code-block",el("div","code-top",el("span","mono",match[1] || "Code"),
+      button("Copy",() => copy(code,"Code copied."),"compact-button")),el("pre","",el("code","",code))));
+    from = match.index + match[0].length;
+  }
+  const tail = text.slice(from).trim();
+  if (tail) parts.push(el("p","",tail));
+  return parts;
+}
+function receiptBlocks(turn, prev) {
+  return [...(turn.handoffId ? [handoffCard(turn,prev)] : []),
+    el("div","msg-agent",el("div","msg-avatar",aiIcon(turn.agent)),el("div","msg-body",agentHead(turn.agent,turn.model,turn.tier,turn.ok ? "done" : "failed",turn.ts),
+      turn.error ? el("p","turn-error",turn.error) : null,turnMeta(turn)))];
+}
+function liveBlocks(live) {
+  const agent = live.turn?.agent || live.agent || "auto";
+  const blocks = [userBubble(live)];
+  if (live.route) blocks.push(el("div","route-note",aiIcon("auto"),el("span","","Snout picked " + agentName(live.route.agent) + (live.route.model ? " · " + live.route.model : "") + " (" + live.route.tier + ") for this " + live.route.shape.replace("-"," ") + " task." + (live.route.calibrationReason ? " " + live.route.calibrationReason : ""))));
+  if (live.turn?.handoffId) blocks.push(handoffCard(live.turn,chat.view?.thread.turns[live.index - 1]));
+  const tools = el("div","tool-pills",...live.tools.map(toolPill)), text = el("div","msg-text",...live.texts.flatMap(replyContent));
+  live.nodes = {tools,text};
+  blocks.push(el("div","msg-agent",el("div","msg-avatar",aiIcon(agent)),el("div","msg-body",
+    agentHead(agent,live.turn?.model || live.model,live.turn?.tier || live.route?.tier,live.state,live.turn?.ts),tools,text,
+    live.error ? el("p","turn-error",live.error) : null,live.turn ? turnMeta(live.turn) : null)));
+  return blocks;
+}
+function welcome() {
+  const mark = el("img","welcome-mark"); mark.src = "/brand/snout.png"; mark.alt = "";
+  return el("div","chat-welcome",mark,el("h2","","What should we work on?"),
+    el("p","","Pick a coding agent to start. Snout carries a checkpoint when you switch agents."),
+    el("div","welcome-actions",button("Find a previous session",() => showInspector("sessions",true),"ghost"),
+      button("Classify a file",() => showInspector("files"),"ghost")));
+}
+function dayName(value) {
+  const at = new Date(value), today = new Date();
+  return Number.isNaN(at.getTime()) ? "" : at.toDateString() === today.toDateString() ? "Today" : at.toLocaleDateString([], {month:"short", day:"numeric"});
+}
+function scrollLog() { if (chat.log) chat.log.scrollTop = chat.log.scrollHeight; }
+function renderChat() {
+  if (tab !== "chat") return;
+  const turns = chat.view?.thread.turns || [], log = el("div","chat-log");
+  const live = new Map(chat.live.filter((t) => t.index !== undefined).map((t) => [t.index,t]));
+  if (!turns.length && !chat.live.length) log.append(welcome());
+  if (turns.some((_,i) => !live.has(i))) log.append(el("p","receipt-note","Earlier turns show what ran and what it cost. Their prompts and replies stay in each agent's own transcript."));
+  let lastDay;
+  const append = (at, blocks) => {
+    const day = dayName(at);
+    if (day && day !== lastDay) { log.append(el("div","chat-day",day)); lastDay = day; }
+    log.append(...blocks);
+  };
+  turns.forEach((turn,i) => append(turn.ts,live.has(i) ? liveBlocks(live.get(i)) : receiptBlocks(turn,turns[i - 1])));
+  for (const t of chat.live) if (t.index === undefined) append(t.at,liveBlocks(t));
+  chat.log = log;
+  content.replaceChildren(el("div","chat",log,composer()));
+  scrollLog();
+}
+function modelOptions(agent) {
+  if (agent === "auto") return [["","Cheapest tier that works"]];
+  const saved = chat.profiles?.routeProfiles?.[agent] || {}, preset = agent === "antigravity" ? {} : chat.profiles?.suggested?.[agent] || {}, seen = new Set(), out = [["","Default model"]];
+  for (const tier of ["fast","balanced","deep"]) {
+    const model = saved[tier] || preset[tier];
+    if (model && !seen.has(model)) { seen.add(model); out.push([model,model + " · " + tier]); }
+  }
+  return out;
+}
+function composer() {
+  const box = textarea("Message an agent…",16000,chat.draft);
+  box.className = "composer-input"; box.rows = 2;
+  box.setAttribute("aria-label","Message an agent");
+  box.addEventListener("input",() => { chat.draft = box.value; });
+  box.addEventListener("keydown",(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendTurn(); } });
+  chat.input = box;
+  const agentPick = select([["auto","Auto · Snout picks"],...chat.agents.map((a) => [a,agentName(a)])],chat.agent);
+  const modelPick = select(modelOptions(chat.agent),chat.model), logo = el("span","pick-logo",aiIcon(chat.agent));
+  agentPick.setAttribute("aria-label","Coding agent"); modelPick.setAttribute("aria-label","Model");
+  modelPick.disabled = chat.agent === "auto";
+  agentPick.addEventListener("change",() => {
+    chat.agent = agentPick.value; chat.model = ""; logo.replaceChildren(aiIcon(chat.agent));
+    modelPick.replaceChildren(...select(modelOptions(chat.agent)).children); modelPick.value = ""; modelPick.disabled = chat.agent === "auto";
+  });
+  modelPick.addEventListener("change",() => { chat.model = modelPick.value; });
+  const write = el("input"); write.type = "checkbox"; write.checked = chat.write;
+  write.addEventListener("change",() => {
+    if (!write.checked) { chat.write = false; return; }
+    write.checked = false;
+    confirm("Let agents edit files in this project? Each agent uses its own edit permissions and sandbox settings.",
+      async () => { chat.write = true; write.checked = true; });
+  });
+  const action = chat.controller ? button("Stop",() => chat.controller?.abort(),"danger") : button("Send",sendTurn,"primary send");
+  action.disabled = !chat.agents.length && !chat.controller;
+  const hint = !chat.agents.length ? "Install Claude Code, Codex, or the Antigravity CLI to send a message." : "";
+  return el("div","composer",hint ? el("p","composer-hint",hint) : null,el("div","composer-box",box,
+    el("div","composer-row",el("div","composer-pick",logo,agentPick,modelPick),el("label","toggle",write,"Allow edits"),action)));
+}
+async function sendTurn() {
+  const prompt = (chat.input?.value || "").trim();
+  if (!prompt || chat.controller) return;
+  if (!chat.agents.length) { say("Install a supported CLI before sending a message.",true); return; }
+  if (prompt.startsWith("-")) { say("A message cannot start with a dash.",true); return; }
+  const live = {prompt,requested:chat.agent,agent:chat.agent === "auto" ? null : chat.agent,model:chat.model || null,at:new Date().toISOString(),tools:[],texts:[],state:"working",contextTokens:0};
+  const controller = new AbortController();
+  chat.live.push(live); chat.draft = ""; chat.controller = controller;
+  say(""); head(); renderChat(); renderPanel();
+  const body = {prompt,agent:chat.agent,...(chat.model ? {model:chat.model} : {}),...(chat.id ? {threadId:chat.id} : {}),...(chat.write ? {write:true,confirmed:true} : {})};
+  let started = false;
+  try {
+    const r = await fetch("/api/threads/turn",{method:"POST",headers:{"X-Snout-Token":token,"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",signal:controller.signal});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "The turn could not start."); }
+    started = true;
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value,{stream:true});
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        const line = buffer.slice(0,at); buffer = buffer.slice(at + 1);
+        if (line.trim()) onTurnLine(live,JSON.parse(line));
+      }
+    }
+  } catch (e) {
+    const stopped = controller.signal.aborted;
+    if (live.state === "working") { live.state = stopped ? "stopped" : "failed"; live.error = stopped ? "Stopped. Snout records this turn as not finished." : e.message; }
+    if (!started && !stopped) { chat.live.pop(); chat.draft = prompt; say(e.message,true); }
+  } finally {
+    if (live.state === "working") { live.state = "failed"; live.error ||= "The connection closed before the turn finished."; }
+    chat.controller = null;
+    await syncAfterTurn(live);
+    if (tab === "chat") { head(); renderThreadRail(); renderChat(); renderPanel(); }
+  }
+}
+/** A stopped turn sends no final line; find the receipt the server saved for it. */
+async function syncAfterTurn(live) {
+  try {
+    if (live.state === "stopped") await new Promise((done) => setTimeout(done,400));
+    const list = await api("/api/threads");
+    chat.threads = list.threads; chat.agents = list.agents;
+    if (live.index !== undefined || !chat.live.includes(live)) return;
+    const id = chat.id || chat.threads.find((t) => Date.parse(t.updatedAt) >= Date.parse(live.at))?.id;
+    if (!id) return;
+    chat.id = id; chat.view = await api("/api/thread?id=" + encodeURIComponent(id));
+    const turns = chat.view.thread.turns;
+    if (turns.length && Date.parse(turns.at(-1).ts) >= Date.parse(live.at)) live.index = turns.length - 1;
+  } catch { /* The rail catches up on the next load. */ }
+}
+function onTurnLine(live, msg) {
+  if (msg.type === "route") { live.route = msg; live.agent = msg.agent; live.model = msg.model; renderChat(); return; }
+  if (msg.type === "error") { live.state = "failed"; live.error = msg.error; return; }
+  if (msg.type === "done") {
+    live.turn = msg.turn; live.agent = msg.turn.agent; live.state = msg.turn.ok ? "done" : "failed"; live.error = msg.turn.error;
+    live.index = msg.thread.turns.length - 1; chat.id = msg.thread.id;
+    chat.view = {thread:msg.thread,totals:msg.totals,checkpoint:msg.checkpoint,routeOutcomes:msg.routeOutcomes};
+    return;
+  }
+  const e = msg.event;
+  if (!e || !live.nodes) return;
+  if (e.type === "tool") { live.tools.push(e); live.nodes.tools.append(toolPill(e)); }
+  else if (e.type === "text") { live.texts.push(e.text); live.nodes.text.append(...replyContent(e.text)); }
+  else if (e.type === "usage" && e.contextTokens) {
+    live.contextTokens = e.contextTokens;
+    $("meter")?.replaceChildren(...meter());
+    if (chat.panelTab === "context") renderPanel();
+  }
+  else if (e.type === "error") live.error = e.message;
+  scrollLog();
+}
+function renderPanel() {
+  const panel = $("panel");
+  if (!panel) return;
+  panel.hidden = !chat.panelOpen;
+  const overlay = !panel.hidden && !!compactLayout?.matches;
+  const backdrop = $("panel-backdrop");
+  if (backdrop) backdrop.hidden = !overlay;
+  const main = $("main"), sidebar = $("sidebar");
+  if (main) main.inert = overlay;
+  if (sidebar) sidebar.inert = overlay;
+  if (overlay) { panel.setAttribute("role","dialog"); panel.setAttribute("aria-modal","true"); }
+  else { panel.removeAttribute("role"); panel.removeAttribute("aria-modal"); }
+  $("context-toggle")?.setAttribute("aria-expanded",String(!panel.hidden));
+  if (panel.hidden) return;
+  const mark = el("span","inspector-mark"); mark.setAttribute("aria-hidden","true");
+  const close = button("×",closeInspector,"icon-btn panel-close"); close.setAttribute("aria-label","Close context inspector");
+  const top = el("div","panel-head",mark,el("h2","panel-title","Context inspector"),close);
+  const subview = chat.panelTab === "handoff" || chat.panelTab === "cost";
+  const selected = subview ? "context" : chat.panelTab;
+  const tabs = el("div","panel-tabs",...[["context","Overview"],["sessions","Sessions"],["files","Files"],["docs","Docs"]].map(([id,label]) => {
+    const b = el("button","panel-tab",label); b.type = "button"; b.setAttribute("aria-pressed",String(selected === id));
+    b.addEventListener("click",() => { chat.panelTab = id; renderPanel(); });
+    return b;
+  }));
+  tabs.setAttribute("role","group"); tabs.setAttribute("aria-label","Context views");
+  const views = {context:contextPanel,sessions:sessionsPanel,files:filesPanel,docs:docsPanel,handoff:handoffPanel,cost:costPanel};
+  const back = subview ? button("← Context overview",() => showInspector("context"),"plain-link") : null;
+  panel.replaceChildren(top,tabs,el("div","panel-body",back,...views[chat.panelTab]()));
+}
+const stat = (label, value, caption) => el("div","panel-stat",el("span","label",label),el("strong","mono big",value),caption ? el("small","",caption) : null);
+const section = (title, ...body) => el("div","panel-section",el("h3","",title),...body);
+const panelRow = (...cells) => el("div","panel-row",...cells);
+function contextPanel() {
+  const view = chat.view, ctx = lastContext(), totals = view?.totals, health = overview?.health;
+  const meter = el("meter","health-meter");
+  if (health) { meter.min = 0; meter.max = 100; meter.value = health.healthScore; meter.setAttribute("aria-label","Context health score"); }
+  const mode = overview?.mode;
+  return [
+    health ? el("div","health-card",el("div","row",el("h3","","Workspace health"),badge(mode,mode === "enforce" ? "good" : "")),
+      el("div","health-value",el("strong","mono",num(health.healthScore)),el("span","muted mono","/ 100")),meter,
+      el("div","row",el("span","note","Potential savings per session"),el("span","mono estimate","~"+num(health.estimatedSaveableTokensPerSession)+" tok")),
+      button("Open context audit",() => openTab("audit"),"plain-link")) : null,
+    section("Current thread",
+      ctx ? panelRow(el("span","grow","Last reported context"),el("span","mono",num(ctx)+" tokens")) : null,
+      view?.checkpoint ? panelRow(el("span","grow","Next handoff"),el("span","mono","~"+num(view.checkpoint.tokensEst)+" tokens")) : null,
+      notResent() ? panelRow(el("span","grow","Tokens not resent"),el("span","mono saving","~"+num(notResent()))) : null,
+      totals ? panelRow(el("span","grow","API-equivalent spend"),el("span","mono",totals.unpriced === totals.turns ? "Unpriced" : money(totals.costUsd))) :
+        el("p","note","Context and spend appear here after a turn."),
+      totals?.unpriced && totals.unpriced < totals.turns ? el("p","note",totals.unpriced+(totals.unpriced === 1 ? " unpriced turn" : " unpriced turns")) : null,
+      totals ? el("div","actions panel-actions",view?.checkpoint ? button("View handoff",() => showInspector("handoff"),"ghost") : null,
+        button("View costs",() => showInspector("cost"),"ghost")) : null),
+    section("Project memory",
+      overview ? panelRow(el("span","grow","Pending proposals"),el("span","mono",num(overview.pendingProposals))) : null,
+      button("Manage memory & skills",() => openTab("memory"),"plain-link")),
+  ].filter(Boolean);
+}
+function sessionsPanel() {
+  const query = input("Filter by title, agent or branch",160,contextBrowser.sessionQuery);
+  query.id = "session-search"; query.setAttribute("aria-label","Filter sessions");
+  const results = el("div","inspector-results");
+  function refresh() {
+    const q = query.value.trim().toLowerCase();
+    const matches = (...values) => values.join(" ").toLowerCase().includes(q);
+    const threads = chat.threads.filter((t) => matches(t.title,...t.agents.map(agentName)));
+    const sessions = (hub?.sessions ?? []).filter((s) => matches(s.objective,name(s.sourceHarness),s.branch));
+    results.replaceChildren(
+      section("Chat threads",threads.length ? threads.map(threadButton) : el("p","note",q ? "No matching chat threads." : "No chat threads yet.")),
+      section("Agent checkpoints",sessions.length ? sessions.map((s) => {
+        const node = button(el("span","",el("span","session-objective",s.objective),
+          el("span","session-meta",aiBadge(s.sourceHarness),badge(s.status,s.status === "attention" ? "warn" : ""))),() => openCheckpoint(s.id),"session-item");
+        return node;
+      }) : el("p","note",q ? "No matching checkpoints." : "No agent checkpoints yet.")));
+  }
+  query.addEventListener("input",() => { contextBrowser.sessionQuery = query.value; refresh(); });
+  refresh();
+  return [query,results];
+}
+function filesPanel() {
+  const path = input("src/billing.ts",512,contextBrowser.filePath);
+  const result = el("div","inspector-output");
+  const actions = {allow:"Read as usual",ask:"Ask first",deny:"Hold back"};
+  const show = (data) => {
+    if (!data) return;
+    result.replaceChildren(data.error ? empty(data.error) : el("div","file-result",
+      el("code","text",data.path),el("div","row wrap",badge(data.rule.replace(/-/g," ")),el("span","mono note","~"+num(data.tokensEst)+" tokens")),
+      el("p","note",data.reason),panelRow(el("span","grow",data.mode+" mode"),badge(actions[data.verdict],data.verdict === "allow" ? "good" : "warn")),
+      data.enforceVerdict !== data.verdict ? panelRow(el("span","grow","In enforce mode"),badge(actions[data.enforceVerdict],"warn")) : null));
+  };
+  let request = 0;
+  async function classify() {
+    const value = path.value.trim();
+    const run = ++request;
+    contextBrowser.filePath = value;
+    contextBrowser.fileResult = null;
+    result.replaceChildren(el("p","note","Checking file…"));
+    let data;
+    try { data = await api("/api/context/classify?"+new URLSearchParams({path:value})); }
+    catch (err) { data = {error:err.message}; }
+    if (run === request && path.value.trim() === value) {
+      contextBrowser.fileResult = data;
+      show(data);
+    }
+  }
+  path.addEventListener("input",() => { contextBrowser.filePath = path.value; contextBrowser.fileResult = null; result.replaceChildren(); });
+  const pick = (file, note) => button(el("span","file-pick-label",el("code","text",file),note ? el("small","",note) : null),
+    () => { path.value = file; return classify(); },"file-pick");
+  const checkpoint = tab === "chat" ? chat.view?.checkpoint?.changedFiles : currentSession()?.changedFiles.map((f) => f.path);
+  const changed = [...new Set(checkpoint ?? [])].slice(0,12);
+  const findings = overview?.findings ?? [];
+  const check = form([field("Project-relative path",path)],"Classify file",classify); check.className = "inspector-form";
+  show(contextBrowser.fileResult);
+  return [section("File classifier",check,result),
+    changed.length ? section("Checkpoint files",changed.map((file) => pick(file))) : null,
+    section("Flagged by the audit",findings.length ? findings.map((file) => pick(file.path,file.flags[0].code.replace(/-/g," "))) : el("p","note","No flagged instructions."),
+      button("Manage context files",() => openTab("audit"),"plain-link"))];
+}
+function docsPanel() {
+  const query = input("Search by topic or keyword",240,contextBrowser.docQuery), output = el("div","inspector-output");
+  const show = (data) => {
+    if (!data) return;
+    output.replaceChildren(data.error ? empty(data.error) : data.matches.length ? el("div","inspector-results",data.matches.map((item,index) => {
+      const doc = el("details","doc-result",el("summary","",el("span","text",item.title),el("code","text",item.path)),
+        el("pre","doc-excerpt",item.excerpt),button("Copy excerpt",() => copy(item.excerpt,"Excerpt copied."),"ghost"));
+      if (!index) doc.open = true;
+      return doc;
+    })) : empty("No matching sections."));
+  };
+  query.addEventListener("input",() => { contextBrowser.docQuery = query.value; contextBrowser.docResult = null; output.replaceChildren(); });
+  const search = form([field("Project docs",query)],"Search docs",async () => {
+    const value = query.value.trim();
+    contextBrowser.docQuery = value;
+    contextBrowser.docResult = null;
+    output.replaceChildren(el("p","note","Searching project docs…"));
+    let data;
+    try { data = await api("/api/context/docs?"+new URLSearchParams({q:value})); } catch (err) { data = {error:err.message}; }
+    if (query.value.trim() === value) { contextBrowser.docResult = data; show(data); }
+  });
+  search.className = "inspector-form";
+  show(contextBrowser.docResult);
+  return [search,output];
+}
+function handoffPanel() {
+  const cp = chat.view?.checkpoint;
+  if (!cp) return [empty("A checkpoint appears after the first finished turn. It is what the next model opens with.")];
+  return [
+    panelRow(el("span","mono grow",cp.id),drift(cp.drift)),
+    section("GOAL",el("p","text",cp.objective)),
+    section("STEPS CARRIED",cp.steps.length ? el("ol","timeline",...cp.steps.map((s) => el("li","text",s))) : empty("No steps yet.")),
+    section("CHANGED FILES",cp.changedFiles.length ? el("ul","file-list",...cp.changedFiles.map((f) => el("li","mono",f))) : empty("No files changed.")),
+    cp.testStatus ? section("TEST",panelRow(el("span","mono grow",cp.testStatus.command),badge(cp.testStatus.passed ? "Passed" : "Not passing",cp.testStatus.passed ? "good" : "warn"))) : null,
+    el("p","note",num(cp.tokensEst) + " tokens. Files are checked for drift before every switch."),
+  ].filter(Boolean);
+}
+function costPanel() {
+  const view = chat.view;
+  if (!view) return [empty("Costs appear with the first reply.")];
+  const t = view.totals, outcomes = Object.entries(view.routeOutcomes || {});
+  return [
+    stat("This thread",money(t.costUsd),t.turns + (t.turns === 1 ? " turn" : " turns") + (t.unpriced ? " · " + t.unpriced + " unpriced" : "")),
+    section("TURNS",...view.thread.turns.map((turn) => panelRow(aiIcon(turn.agent),el("span","grow",(turn.model || agentName(turn.agent)) + " · " + turn.tier),
+      badge(turn.ok ? "done" : "failed",turn.ok ? "good" : "bad"),el("span","mono",turn.costUsd === undefined ? "unpriced" : money(turn.costUsd))))),
+    section("WHAT HAS PASSED HERE",...(outcomes.length ? outcomes.map(([shape,s]) => panelRow(el("span","grow",shape.replace("-"," ")),el("span","mono",s.passes + "/" + s.attempts),s.recommendedFloor ? badge("floor " + s.recommendedFloor,"warn") : null)) : [empty("Outcomes build up as turns finish.")])),
+    el("p","note","API list prices. On a Claude or ChatGPT plan this is what the same work would cost on the API."),
+  ];
+}
 async function loadOverview() { overview = await api("/api/overview"); project(overview); return overview; }
 async function loadHub() {
   [hub,onboarding,hubProfile] = await Promise.all([api("/api/sessions"),api("/api/onboarding"),api("/api/profile")]);
@@ -641,7 +1107,9 @@ async function load() {
   const run = ++ticket, selected = tab;
   say("Loading…"); head();
   try {
-    if (selected === "overview") {
+    if (selected === "chat") {
+      await loadChat(run);
+    } else if (selected === "overview") {
       const [data] = await Promise.all([loadOverview(),loadHub()]);
       if (run === ticket) {
         showOverview(data);
@@ -657,22 +1125,69 @@ async function load() {
       const [data,profiles] = await Promise.all([api(selected === "handoffs" ? "/api/handoffs" : "/api/audit"),selected === "handoffs" ? api("/api/profiles") : null]);
       if (run === ticket) selected === "handoffs" ? showHandoffs(data,profiles) : showAudit(data);
     }
-    if (run === ticket && status.textContent === "Loading…") say("");
+    if (run === ticket) {
+      renderPanel();
+      if (status.textContent === "Loading…") say("");
+    }
   } catch (e) { if (run === ticket) { content.replaceChildren(empty("This view could not be loaded.")); say(e.message,true); } }
 }
-function openTab(next) { if (tab !== next) content.replaceChildren(); tab = next; return load(); }
+function closeNavigation() {
+  $("navigation")?.removeAttribute("data-open");
+  $("nav-toggle")?.setAttribute("aria-expanded","false");
+}
+function openTab(next) {
+  closeNavigation();
+  if (compactLayout?.matches && chat.panelOpen) setPanelOpen(false);
+  if (tab !== next) content.replaceChildren();
+  tab = next;
+  return load();
+}
 document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click",() => openTab(b.dataset.tab)));
+$("nav-toggle")?.addEventListener("click",() => {
+  const navigation = $("navigation");
+  if (navigation.hasAttribute("data-open")) closeNavigation();
+  else { navigation.setAttribute("data-open",""); $("nav-toggle").setAttribute("aria-expanded","true"); }
+});
+$("context-toggle")?.addEventListener("click",() => {
+  if (chat.panelOpen) closeInspector();
+  else showInspector(chat.panelTab);
+});
+$("find-session")?.addEventListener("click",() => showInspector("sessions",true));
+$("panel-backdrop")?.addEventListener("click",closeInspector);
+document.addEventListener?.("keydown",(event) => {
+  if (dialog.open) return;
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault(); showInspector("sessions",true);
+  } else if (event.key === "Escape") {
+    if (compactLayout?.matches && chat.panelOpen) closeInspector();
+    else closeNavigation();
+  }
+});
+compactLayout?.addEventListener("change",() => {
+  let closed = false;
+  try { closed = localStorage.getItem("snout-panel") === "closed"; } catch { /* Use the responsive default. */ }
+  chat.panelOpen = !compactLayout.matches && !closed;
+  renderPanel();
+});
 $("refresh").addEventListener("click",() => {
-  if (tab !== "overview") void Promise.all([loadOverview(),loadHub()]).catch((e) => say(e.message,true));
+  if (tab !== "overview") void Promise.all([loadOverview(),loadHub()]).then(renderPanel).catch((e) => say(e.message,true));
   void load();
 });
 $("setup")?.addEventListener("click",() => { void openSetup().catch((e) => say(e.message,true)); });
+$("new-task")?.addEventListener("click",() => {
+  if (chat.controller) { say("Stop the running turn first.",true); return; }
+  closeNavigation();
+  resetChat(null);
+  void (tab === "chat" ? load() : openTab("chat")).then(() => chat.input?.focus?.());
+});
 let theme = "dark";
-try { if (localStorage.getItem("snout-theme") === "light") theme = "light"; } catch { /* Theme still works when local storage is disabled. */ }
+try { const saved = localStorage.getItem("snout-theme"); if (saved === "light" || saved === "dark") theme = saved; } catch { /* Theme still works when local storage is disabled. */ }
 function applyTheme() {
   document.documentElement?.setAttribute("data-theme",theme);
-  const control = $("theme");
-  if (control) { control.textContent = theme === "dark" ? "Light" : "Dark"; control.setAttribute("aria-label","Switch to "+(theme === "dark" ? "light" : "dark")+" theme"); }
+  const control = $("theme"), label = $("theme-label"), next = theme === "dark" ? "Light" : "Dark";
+  if (label) label.textContent = next+" mode";
+  else if (control) control.textContent = next;
+  control?.setAttribute("aria-label","Switch to "+next.toLowerCase()+" theme");
 }
 $("theme")?.addEventListener("click",() => {
   theme = theme === "dark" ? "light" : "dark"; applyTheme();
@@ -685,7 +1200,11 @@ if (document.addEventListener && $("session-rail")) {
   const refreshHub = async () => {
     if (document.visibilityState !== "visible" || refreshing) return;
     refreshing = true;
-    try { await loadHub(); if (tab === "overview") renderSession(); } catch (e) { say(e.message,true); }
+    try {
+      await loadHub(); if (tab === "overview") renderSession();
+      const panel = $("panel");
+      if (chat.panelTab === "sessions" && panel && !panel.contains?.(document.activeElement)) renderPanel();
+    } catch (e) { say(e.message,true); }
     finally { refreshing = false; }
   };
   document.addEventListener("visibilitychange",() => { void refreshHub(); });

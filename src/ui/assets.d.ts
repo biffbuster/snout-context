@@ -7,3 +7,8 @@ declare module "*.css" {
   const style: string;
   export default style;
 }
+
+declare module "*.png" {
+  const image: Uint8Array;
+  export default image;
+}
