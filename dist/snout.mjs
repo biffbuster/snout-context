@@ -2382,7 +2382,7 @@ function str(v) {
 }
 
 // package.json
-var version = "0.7.0";
+var version = "0.7.1";
 
 // src/agents/init.ts
 import { existsSync as existsSync6, mkdirSync as mkdirSync3, readFileSync as readFileSync4, realpathSync as realpathSync2, statSync as statSync10 } from "node:fs";

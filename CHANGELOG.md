@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.1 (2026-12-10)
+
+- **Exact-decision `<450`-token drift-checked handoffs**: fixed decision truncation, 3-character
+  tail clipping, Turn-1 duplicate handoff injection, chained wrapper nesting, and `Stop` hook
+  auto-capture so required decisions survive verbatim across sessions and across harnesses
+  (Claude Code ↔ Codex ↔ Antigravity ↔ Gemini CLI). Verified **−61.7% real billed USD** and
+  **−84.8% Step-2 tokens** on bloated Claude → Claude resume, and **FAIL → PASS** on Claude → Codex.
+- **Shell Squeeze v2 (`PostToolUse`)**: expands deterministic shell compression to cover `git diff`
+  (preserving 100% of source-code hunks verbatim while collapsing only lockfiles, minified bundles,
+  generated files, and snapshots), `git status`, `git log`, modern test/build/lint runners (`uv`,
+  `poetry`, `cargo nextest`, `eslint`, `biome`, `ruff`, `mypy`, `pyright`, `clippy`, `turbo`, `nx`),
+  container/service logs (`docker logs`, `kubectl logs`, `journalctl`), and PowerShell recursive
+  search/list commands, while preserving hard errors and exact `file:line` pointers.
+- **Index-First MCP Projection**: upgrades large MCP JSON/text trimming with one-pass $O(n)$
+  multi-term prompt-overlap ranking, 2+1 schema/tail exemplars, error/3σ-outlier/rare-key promotion,
+  and a complete 1-line ID/title index for omitted rows with full searchable copies saved under
+  `.snout/squeeze/` (cutting noisy 30-issue payloads by >80% with zero proxy and zero cache breaks).
+- **Lean, 100%-local stack & git hygiene**: pruned 11 low-ROI/unused modules (`coach`, `map`,
+  `system-one`, `embed`/`semantic`, `lessons`, `miniswe`, `audit/ci`, `audit/yaml`, `prefs`,
+  `file-history`), refreshed `snout ui` workbench with same-origin embedded brand marks, cleaned
+  `docs/configuration.md` and `docs/privacy.md`, and added automatic local `.git/info/exclude`
+  registration for `.snout/` so `git status` stays spotless without modifying `.gitignore`.
+
 ## 0.7.0 (2026-12-08)
 
 - **Living Repo Profile & Stop auto-distillation**: `snout profile show|refresh|pin|clear` maintains
