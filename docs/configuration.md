@@ -14,7 +14,6 @@ stores only the keys you set, so upgrades can move the defaults under you.
   "repeatReads": true,            // what the agent already has, unchanged, is not sent again
   "longDocs": true,               // long docs: opening + section map; long logs: the tail
   "output": "normal",             // "concise" adds one short output-style instruction (opt-in)
-  "repoMap": false,               // true: suggest the files linked to names in each prompt (opt-in)
   "memory": true,                 // a record per session in .snout/memory; agents search it on demand
   "memoryHint": true,             // one line at session start saying earlier sessions and history are on record
   "memoryRecent": false,          // experiment: an index of the three newest sessions under that line
@@ -39,20 +38,13 @@ returns its last lines and the line numbers of earlier errors. Any ranged read c
 asked, and instruction files (CLAUDE.md, AGENTS.md, README, anything under `.claude/` and
 similar) are always read whole.
 
-`repoMap` (opt-in, default off; `snout map on|off`): Snout keeps a local index of which files
-declare or use each name in the project (hand-written files only; it reuses entries for unchanged
-files, so a rebuild after an edit takes well under a second). When a prompt names code the index
-knows, the agent gets up to 8 candidate file paths with the names that link them, about 300 tokens
-and never any file contents. A file the request names by path comes first, and names that appear
-only in pasted program output (log lines, version banners) count for little. Prompts that name
-nothing get nothing. A request like "fix #123" names
-nothing, so when the agent then reads the issue through an MCP tool (GitHub, Linear, Jira and the
-like: `get_issue`, `issue_read`), the candidates for the issue's own text are added to that result,
-(0.3.2, Claude Code only). `snout map "<request>"` shows
-what a prompt would get. Offline, on 1,788 SWE-bench issues it had never been scored on, a file the real fix edited was
-in the top 10 for 66% of issues, against 44% for full-text BM25 search and 28% for grep
-(`bench/mapeval.mjs --confirm`).
-Whether that lowers agent spend is not measured yet, which is why it is off by default.
+Shell Squeeze & Index-First MCP Trim (enforce mode, default on): noisy passing shell outputs
+(`git diff`, `git status`, `git log`, `pytest`, `vitest`, `jest`, `cargo`, `go test`, linters,
+builds, container logs, recursive searches) and large MCP JSON/text payloads (`>= 3.2 KB`) are
+deterministically slimmed before reaching the model, while keeping 100% of source-code diff hunks,
+hard errors, `file:line` locations, multi-term prompt matches, and a 1-line ID/title index of
+omitted rows. The full raw output is always saved to `.snout/squeeze/` for lossless `Grep` or
+bounded `Read` retrieval.
 
 `memory` (default on; `snout memory on|off`, or `SNOUT_MEMORY=0|1`): at the end of each turn Snout
 writes one record per session to `.snout/memory/<session>.json` from the session's own transcript,
@@ -148,50 +140,34 @@ not recorded as a missing tool unless the command runs that module. `memoryBudge
 most 4000) caps the tokens of automatic notes per prompt when `memoryNotes` is on; observe mode
 records what it would add and adds nothing. See [privacy](privacy.md#notes-since-032).
 
-Paused and unchanged: the embedding model and the preference judge stay opt-in.
-
-`snout memory model install` (optional) adds a local embedding model, bge-small-en-v1.5 (q8, about
-34 MB), so recall matches by meaning as well as words. It installs `@huggingface/transformers` with
-npm (its ONNX runtime takes a few hundred MB) and the model files from Hugging Face into the per-user
-config folder; nothing downloads unless you run it, and `snout memory model remove` deletes it. The
-model stays loaded in `snout serve`, which starts with the session; each prompt asks it for a vector
-(about 125 ms in all on a laptop) and falls back to words when it doesn't answer. A card is then
-offered only when both the word ranking and the meaning ranking put it near the top, and the repo
-map agrees. Card vectors are kept in `.snout/memory-vectors.json`, not in the
-shared `memory/` folder, and are recomputed when a card changes.
-
 History search (the commits, PRs and CI runs `snout import` reads) ranks every record you may see at
-the search's date: by words weighted by how rare they are in that history, by meaning when
-`memorySemantic` is on and the model is installed, and by the files the agent says it is working on
-(`files` in `snout_memory_search`, `--files a.ts,b.ts` on the command line). Ranking is not answering:
-a record is shown only with evidence. That is a sha, PR number, version or path the question gives;
-or, with the model, a close meaning, or a fair one together with a fair share of the question's rarer words;
-or, without it, a larger share of them (two or more). A file match alone never shows a
-record, and when nothing meets the bar the search says so. Ranking finds related records, not
-answers, so a commit found by words or meaning is shown as "(related, may not answer)" for the agent
-to check; one the question names is shown as "(named)". Record vectors are kept with the imported
-history in the config folder: an import embeds them all, and a search embeds at most 256 still missing.
+the search's date by lexical relevance (BM25 / rare terms weighted across that history) and by the
+files the agent says it is working on (`files` in `snout_memory_search`, `--files a.ts,b.ts` on the
+command line). Ranking is not answering: a record is shown only with evidence (a sha, PR number,
+version, path, or strong lexical overlap). A file match alone never shows a record, and when nothing
+meets the bar the search says so.
 
-That is every key the shipped code reads. Keys for later phases — a model name, a tier-2
-budget, context-injection limits — are deliberately **absent** rather than present and
-inert: a configuration key that silently does nothing is worse than a missing one, because
-you believe you have turned something on. An earlier version shipped six of them.
+That is every key the shipped code reads. Snout is 100% deterministic and local-only: there are no
+cloud classifiers, no embedding downloads, and no inert keys.
 
 ## Advanced commands
 
 | Command | What it does |
 | --- | --- |
+| `snout handoff [save\|show\|list\|copy]` | Save, inspect, and carry `<450`-token drift-checked handoffs across sessions and agents (Claude Code, Codex, Antigravity, Gemini CLI) |
+| `snout profile [show\|refresh\|pin\|clear]` | Evidence-backed Living Repo Profile (verified test/build commands, layout, key files) |
+| `snout route "<task>" [--stats]` | BYOI task-tier routing with local pass/fail outcome calibration |
+| `snout send <agent> "<task>" [--write]` | Dispatch a task with the latest drift-checked handoff across installed harnesses |
+| `snout ui` | Local Shared Session Hub & 60-second BYOI setup UI (loopback only) |
 | `snout spend [--all] [--days N]` | Spend per model from the agents' own usage logs; `--all` totals every project on this machine |
-| `snout coach "<prompt>"` / `snout coach off\|tip\|jev` | Prompt coach: a tip (to you only) when a task prompt doesn't say which file, what should happen or how to check it |
 | `snout apply` | Suggested changes from your own history, previewed, applied with `--yes`, undoable with `--undo` |
 | `snout statusline` | A one-line counter for your terminal status bar |
 | `snout doctor` | Checks that Snout is installed and its hooks are firing |
-| `snout init <agent>` | Hook setup for Codex, Cursor or Gemini CLI in this project |
-| `snout mcp` | MCP server (`snout_read`, `snout_classify`) for agents without read hooks |
+| `snout init <agent>` | Hook setup for Claude Code, Codex, Cursor, Gemini CLI, or Antigravity in this project |
+| `snout mcp` | Local MCP server (`snout_read`, `snout_memory_*`, `snout_handoff_*`, `snout_code_search`, `snout_doc_search`) |
 | `snout reset` | Clear this project's local records |
-| `snout audit context [--days N] [--map] [--json] [--archive <paths>] [--restore [id]]` | Instruction files, skills, commands, subagents and AI-written docs for every agent: tokens each adds per session (including files a CLAUDE.md pulls in with `@path`, `.claude/rules` and a gitignored `CLAUDE.local.md`), last use, who wrote it, and flags for unused, duplicate, stale and oversized ones. `--map` is a compact list for an agent to judge; `--archive` moves files to `.snout/archive/` after you confirm, and `--restore` brings them back |
-| `snout audit [--measure] [--days N]` | MCP servers your agents load, how often each was used, and the unused ones that still add their tool list to every request (with how to turn them off). `--measure` starts each local server once to count its tool-list tokens. Claude Code sends only tool names until a tool is used (tool search, on by default), so its servers show both numbers |
-| `snout map on\|off` · `snout map "<request>"` | Opt-in repo map: candidate file paths for each prompt that names code in the repo. Off by default |
+| `snout audit context [--days N] [--map] [--json] [--archive <paths>] [--restore [id]]` | Instruction files, skills, commands, subagents and AI-written docs for every agent: tokens each adds per session, last use, and flags for unused, duplicate, stale, and oversized files |
+| `snout audit [--measure] [--days N]` | MCP servers your agents load, how often each was used, and unused servers still adding tool-list tokens |
 | `snout output concise\|normal` | Opt-in concise output: one short instruction at session start to skip recaps and restated code. Off by default |
 
 ## User defaults and precedence
@@ -221,7 +197,6 @@ change measurably did (low-value tokens per session, before vs after).
 | `SNOUT_DIR` | Where Snout keeps its records instead of the project's `.snout/` (for sandboxes and CI runs that must leave the project untouched). |
 | `SNOUT_DISABLE` | Any value forces `observe`. The kill switch. |
 | `SNOUT_DEBUG` | Diagnostics to stderr. |
-| `TYPESAFE_API_KEY` | Lets `snout coach jev` score prompts with TypeSafe's Jev. Optional. |
 
 ## The three lists
 

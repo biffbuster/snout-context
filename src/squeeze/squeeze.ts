@@ -725,11 +725,12 @@ function commonDirPrefix(paths: string[]): string {
  */
 export const SQUEEZE_IFS = [
   "npm *", "pnpm *", "yarn *", "bun *", "npx *", "node *", "turbo *", "nx *",
-  "eslint *", "biome *", "ruff *", "flake8 *", "mypy *", "pyright *", "golangci-lint *",
-  "pytest *", "uv *", "poetry *", "pipenv *", "python -m pytest *", "python3 -m pytest *", "python -m unittest*", "python3 -m unittest*",
+  "eslint*", "biome*", "ruff*", "flake8*", "mypy*", "pyright*", "golangci-lint*",
+  "pytest*", "uv *", "poetry *", "pipenv *", "python -m pytest*", "python3 -m pytest*", "python -m unittest*", "python3 -m unittest*",
   "python tests/runtests.py*", "python3 tests/runtests.py*", "python runtests.py*", "python3 runtests.py*", "python manage.py test*", "python3 manage.py test*", "pip install *", "pip3 install *",
-  "go *", "cargo *", "make *", "tsc *", "mvn *", "gradle *", "./gradlew *", "docker *", "kubectl *", "journalctl *",
-  "bundle *", "rspec *", "jest *", "vitest *", "deno test *", "brew install *",
+  "go *", "cargo *", "make*", "tsc*", "mvn *", "gradle *", "./gradlew *", "docker *", "kubectl *", "journalctl *",
+  "bundle *", "rspec*", "jest*", "vitest*", "deno test*", "brew install *",
   "grep *", "rg *", "ag *", "ack *", "git grep *", "git diff*", "git show*", "git status*", "git log*", "find *", "ls -R*",
+  "Select-String *", "sls *", "Get-ChildItem *", "gci *",
   "gh run view *",
 ];
