@@ -3465,9 +3465,10 @@ var MIN_CHARS = 3200;
 var TEXT_BUDGET = 24e3;
 var MAX_ITEMS2 = 25;
 var KEEP_ITEMS = 20;
-var SMART_HEAD = 8;
-var SMART_TAIL = 2;
-var MAX_PROMOTED = 12;
+var SMART_HEAD = 2;
+var SMART_TAIL = 1;
+var MAX_PROMOTED = 8;
+var MAX_QUERY_PROMOTED = 4;
 var MAX_STRING = 400;
 var MAX_LINE = 600;
 var MIN_CUT2 = 0.3;
@@ -3919,21 +3920,33 @@ function findPromotedHits(v, queryPatterns) {
     }
     return matches > 0;
   });
+  const queryScores = /* @__PURE__ */ new Map();
+  let maxQueryScore = 0;
+  if (activeQueryPatterns.length > 0) {
+    for (let i = 0; i < n; i++) {
+      const txt = itemSearchText(v[i]);
+      let score = 0;
+      for (const re of activeQueryPatterns) if (re.test(txt)) score++;
+      if (score > 0) {
+        queryScores.set(i, score);
+        if (score > maxQueryScore) maxQueryScore = score;
+      }
+    }
+  }
+  const minQueryScore = maxQueryScore >= 2 ? Math.max(2, Math.ceil(maxQueryScore * 0.6)) : 1;
   const hits = [];
   for (let i = 0; i < n; i++) {
     const item = v[i];
     let best = null;
-    if (activeQueryPatterns.length > 0) {
-      const txt = itemSearchText(item);
-      if (activeQueryPatterns.some((re) => re.test(txt))) best = { index: i, priority: 4, kind: "query" };
-    }
-    if (!best && isErrorItem(item)) best = { index: i, priority: 3, kind: "error" };
+    const qScore = queryScores.get(i) ?? 0;
+    if (qScore >= minQueryScore) best = { index: i, priority: 4, score: qScore, kind: "query" };
+    if (!best && isErrorItem(item)) best = { index: i, priority: 3, score: 1, kind: "error" };
     if (!best && item && typeof item === "object" && !Array.isArray(item)) {
       const obj = item;
       for (const [k, b] of outlierBounds.entries()) {
         const val = obj[k];
         if (typeof val === "number" && Number.isFinite(val) && Math.abs(val - b.mean) >= b.threshold) {
-          best = { index: i, priority: 2, kind: "outlier" };
+          best = { index: i, priority: 2, score: Math.abs(val - b.mean) / b.threshold, kind: "outlier" };
           break;
         }
       }
@@ -3941,7 +3954,7 @@ function findPromotedHits(v, queryPatterns) {
         for (const k of Object.keys(obj)) {
           const val = obj[k];
           if (rareKeys.has(k) && val !== null && val !== void 0 && val !== "") {
-            best = { index: i, priority: 1, kind: "anomaly" };
+            best = { index: i, priority: 1, score: 1, kind: "anomaly" };
             break;
           }
         }
@@ -3958,7 +3971,8 @@ function trimJson(v, depth = 0, queryPatterns = []) {
     if (v.length <= MAX_ITEMS2) return v.map((x) => trimJson(x, depth + 1, queryPatterns));
     const hits = findPromotedHits(v, queryPatterns);
     const deepHits = hits.filter((h) => h.index >= KEEP_ITEMS);
-    if (deepHits.length === 0) {
+    const hasQueryHits = hits.some((h) => h.kind === "query");
+    if (deepHits.length === 0 && !hasQueryHits) {
       const kept = v.slice(0, KEEP_ITEMS).map((x) => trimJson(x, depth + 1, queryPatterns));
       const rest = v.slice(KEEP_ITEMS);
       const index = rest.length <= MAX_INDEX ? rest.map(indexLine) : [];
@@ -3972,7 +3986,10 @@ function trimJson(v, depth = 0, queryPatterns = []) {
     const chosen = /* @__PURE__ */ new Set();
     for (let i = 0; i < headCount; i++) chosen.add(i);
     for (let i = tailStart; i < v.length; i++) chosen.add(i);
-    const middleHits = hits.filter((h) => !chosen.has(h.index)).sort((a, b) => b.priority - a.priority || a.index - b.index).slice(0, MAX_PROMOTED).sort((a, b) => a.index - b.index);
+    const remainingHits = hits.filter((h) => !chosen.has(h.index));
+    const queryPromoted = remainingHits.filter((h) => h.kind === "query").sort((a, b) => b.score - a.score || a.index - b.index).slice(0, MAX_QUERY_PROMOTED);
+    const otherPromoted = remainingHits.filter((h) => h.kind !== "query").sort((a, b) => b.priority - a.priority || b.score - a.score || a.index - b.index).slice(0, Math.max(0, MAX_PROMOTED - queryPromoted.length));
+    const middleHits = [...queryPromoted, ...otherPromoted].sort((a, b) => a.index - b.index);
     for (const h of middleHits) chosen.add(h.index);
     const out = [];
     for (let i = 0; i < headCount; i++) out.push(trimJson(v[i], depth + 1, queryPatterns));

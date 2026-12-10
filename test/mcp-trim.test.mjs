@@ -204,3 +204,27 @@ test("long text MCP output preserves prompt-matching lines from the omitted midd
   assert.match(t.output, /ERR_CHECKSUM mismatch on partition=7 order_id=9921/);
   assert.match(t.output, /matching lines preserved below/);
 });
+
+test("Index-First Projection ranks multi-term prompt matches above single-word noise and keeps payload compact", () => {
+  const rows = Array.from({ length: 30 }, (_, i) => ({
+    number: 5700 - i,
+    title: i === 24
+      ? "compress() preserves incorrect Content-Length on HEAD when GET is compressed"
+      : i % 4 === 0
+        ? `Unrelated request handling issue #${i}`
+        : `Routine feature request ${i}`,
+    state: "open",
+    body: i === 24
+      ? "Middleware compress() keeps wrong Content-Length header on HEAD requests instead of matching GET."
+      : "General discussion about requests and router ergonomics. ".repeat(14),
+  }));
+  const raw = JSON.stringify(rows);
+  const terms = extractPromptTerms("Find the bug report about compress() middleware returning wrong Content-Length on HEAD requests.");
+  const t = trimMcp([{ type: "text", text: raw }], ".snout/squeeze/issues.txt", { queryTerms: terms });
+  assert.ok(t);
+  const parsed = JSON.parse(t.output[0].text);
+  const fullObjs = parsed.filter((x) => x && typeof x === "object");
+  assert.ok(fullObjs.some((x) => x.number === 5676), "multi-term match (index 24 -> #5676) must be promoted whole");
+  assert.ok(fullObjs.length <= 6, `expected <=6 full objects (2 head + top match + 1 tail), got ${fullObjs.length}`);
+  assert.ok(t.afterChars < t.beforeChars * 0.3, `expected >70% reduction, got ${Math.round((t.afterChars / t.beforeChars) * 100)}%`);
+});
