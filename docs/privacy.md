@@ -1,121 +1,44 @@
 # Privacy
 
-## By default, nothing leaves your machine
+## Everything stays on your machine
 
-Out of the box Snout makes no network calls. Classification is deterministic rules running
-locally: filename patterns, directory names, and at most the first 2 KB of a file, read to
-look for a generator's marker. Nothing leaves your machine.
+Snout is **100% local-only** and makes no external network calls. Classification, shell output squeezing, Index-First MCP trimming, Living Repo Profile distillation, and `<450`-token drift-checked cross-session handoffs all run deterministically on your machine with zero telemetry, zero cloud APIs, and zero background model calls.
 
-## Prompt coach
+*(The only optional network command is `snout import github on`, which calls your own local `gh` CLI read-only to import your repository's PRs and failed CI runs into your local user config folder.)*
 
-By default the coach scores prompts with local rules; nothing leaves the machine. It records
-only the result (a score and which of target, behavior and verify were present) to
-`.snout/prompts.jsonl`, never the prompt text. With `snout coach jev`, prompts that look like
-tasks are sent to `api.typesafe.ai` so TypeSafe's Jev model can judge them; `snout coach tip`
-turns that off.
+## Notes and handoffs
 
-## Memory preference judge
+Session records, handoff packets, and notes are written locally by fixed deterministic rules with no model call. Who may see a note is stored with it as hashes of your git email and of the repository, never the email or path itself.
 
-Off by default. With `snout memory judge jev` and `TYPESAFE_API_KEY` set, up to six sentences
-from each finished session's requests are sent to `api.typesafe.ai` to ask whether each states a
-lasting preference. Those rated 0.8 or higher are saved to `.snout/memory/preferences.json` and
-shown at the start of later sessions. `snout memory judge off` turns it off;
-`snout memory prefs forget <n>` removes one.
+- **Private notes** are kept in your user config folder (`%APPDATA%\snout\memory\` on Windows, `~/.config/snout/memory/` elsewhere), never in the repository. They reach only your own sessions across Claude Code, Codex, Antigravity, and Gemini CLI.
+- **Shared notes** exist only when you explicitly ask for one (`snout memory add --shared` or `snout memory share <id>`). They are kept in `.snout/memory/obs/` and reach teammates only if you choose to commit them.
+- **Handoff packets** (`.snout/handoffs/`) keep your objective, verified decisions, changed files, file hashes for drift checks, open tasks, and test status strictly on disk. Secrets matching credential patterns are scrubbed before saving.
+- **Local SQLite index.** On Node 22.13 or later, Snout keeps a local SQLite FTS/BM25 index of this project's notes and session cards in your user config folder (`%APPDATA%\snout\index\` on Windows, `~/.config/snout/index/` elsewhere). Deleting it loses nothing; it rebuilds from the JSON files (`snout memory reindex`). `SNOUT_INDEX=off` turns it off.
 
-## Notes (since 0.3.2)
+The MCP memory tools (`snout mcp`) read and write the same notes under the same rules. An agent's note is saved only when you asked it to remember something.
 
-Notes are written on your machine, by fixed rules with no model call. Who may see a note is stored
-with it as hashes of your git email and of the repository, never the email or path itself.
+## What is always protected (never read silently)
 
-- **Private notes** are kept in your user config folder (`%APPDATA%\snout\memory\` on Windows,
-  `~/.config/snout/memory/` elsewhere), never in the repository. They reach only your own sessions,
-  in Claude Code and Codex alike. Notes Snout writes on its own are private.
-- **Shared notes** exist only when you ask for one (`snout memory add --shared`, or
-  `snout memory share <id>`). They are kept in `.snout/memory/obs/` and reach anyone with the
-  repository once you commit them.
-- CI and token-only sessions get shared notes only.
-- **Local index.** On Node 22.13 or later, Snout keeps a SQLite copy of this project's notes and
-  session cards in your user config folder (`%APPDATA%\snout\index\` on Windows,
-  `~/.config/snout/index/` elsewhere), one file per project, to search them quickly. It holds the
-  same text as the JSON files, never leaves the machine, and is never in the repository. Deleting
-  it loses nothing: it is rebuilt from the JSON files (`snout memory reindex`). `SNOUT_INDEX=off`
-  turns it off.
+Anything matching a `redact` pattern — `.env` and its variants, private keys (`*.pem`, `id_rsa*`, `*.p12`), `.npmrc`, `.netrc`, `.pgpass`, `credentials.json`, service-account JSON, and everything under `.ssh/`, `.aws/` and `.gnupg/` — short-circuits at the first rule and is never silently allowed in any mode. `redact` always outranks `alwaysAllow`.
 
-The MCP memory tools (`snout mcp`) read and write the same notes under the same rules. An agent's
-note is saved only when you asked it to remember something. An instruction of yours that Snout
-suggests as a note is never recalled until you approve it in `snout memory review`.
-
-## Planned: semantic classification
-
-A planned opt-in tier will call `api.typesafe.ai`. What goes in the request is a **digest**, not the
-file:
-
-```jsonc
-{
-  "request": "the text of your prompt for this turn",
-  "file": {
-    "path": "src/generated/api-client.ts",
-    "bytes": 412883,
-    "language": "typescript",
-    "head": "first ~1200 characters",
-    "symbols": ["getUser", "createUser", "…"]
-  }
-}
-```
-
-Three reasons it is a digest: the whole file is the cost we are trying to avoid paying, it
-has to fit the model's 32 KB state budget on any input, and your source should stay on your
-machine wherever a summary will do.
-
-Your prompt text **is** sent, because relevance cannot be judged without knowing the task.
-
-## What is never sent
-
-Anything matching a `redact` pattern: `.env` and its variants, private keys (`*.pem`,
-`id_rsa*`, `*.p12`), `.npmrc`, `.netrc`, `.pgpass`, `credentials.json`, service-account
-JSON, and everything under `.ssh/`, `.aws/` and `.gnupg/`. These are not classified at all —
-they short-circuit at the first rule, and the verdict is always `ask`, in every mode. You
-cannot allow-list your way past this.
-
-`redactExempt` carves out the documented sample files (`.env.example`, `.env.sample`) which
-are committed on purpose and hold nothing.
-
-Note what is deliberately **not** on that list: a substring match on "secret" or
-"credential". Those were defaults once and they matched ordinary source and documentation,
-which meant constant prompts about files that held nothing — and because this rule ignores
-mode, no way to stop them. Precision here is a usability property, not just a security one.
-
-If you have secrets in paths our patterns miss, add them to `redact` before enabling any
-semantic tier.
+`redactExempt` carves out documented sample files (`.env.example`, `.env.sample`) that hold no real secrets.
 
 ## What is stored, and where
 
-`.snout/` in your project, as plain JSONL:
+`.snout/` in your project (automatically added to local `.git/info/exclude` on creation so `git status` stays clean and `.gitignore` is never dirtied):
 
-| File | Contents |
+| File / Folder | Contents |
 | --- | --- |
-| `ledger.jsonl` | One row per decision: path, rule, verdict, byte count, estimated tokens, latency. |
+| `ledger.jsonl` | One row per hook decision: path, rule, verdict, byte count, estimated tokens, latency. |
 | `turns.jsonl` | One row per turn. |
-| `config.json` | Only what you changed. |
-| `state.json` | Turn counter and a hash of the current prompt. |
-| `errors.jsonl` | Anything that went wrong. |
-| `memory/<session>.json` | One record per session: the start of your first and last request, the agent's last message, files changed, commits (sha, subject, files), test command and result, a failure it got past, last error, open to-dos, instructions you gave, branch and git user name. `snout memory off` stops it. |
-| `recall.jsonl` | Memory's log: when a session was told earlier ones exist; each search and fetch an agent made, with the query (up to 120 characters) and the ids of the records shown; and, with automatic notes on, which notes reached which prompt. No prompt text. |
-| `memory-vectors.json` | Only with `snout memory model install`: a vector per card, computed on this machine. Not shared. |
-| `memory/obs/` | Shared notes, only those you shared. Private notes are in your user config folder, not here. |
+| `config.json` | Only keys you explicitly changed. |
+| `state.json` | Turn counter, prompt hash, and scrubbed non-secret prompt terms for Index-First MCP trimming. |
+| `errors.jsonl` | Local diagnostics if anything failed. |
+| `handoffs/` | Compact drift-checked handoff packets for cross-session and cross-agent continuity. |
+| `profile.json` | Evidence-backed Living Repo Profile (verified test/build commands, layout, key files). |
+| `squeeze/` | Full raw copies of squeezed shell outputs and trimmed MCP payloads (searchable via `Grep` or bounded `Read`). |
+| `memory/<session>.json` | Local session records (`snout memory off` disables). |
+| `recall.jsonl` | Memory recall receipts (queries up to 120 chars and record IDs shown). |
+| `memory/obs/` | Shared notes, only those you explicitly shared. |
 
-The local index of notes and cards (above) is in your user config folder, not in `.snout/`.
-
-**File paths are recorded. File contents are not**, except the request text a memory record keeps and the search queries agents write.
-Add `.snout/` to your `.gitignore` — paths alone can reveal more about a private codebase than you
-would want in a commit. To share memory with a team, commit only `.snout/memory/`, after reading it.
-
-Nothing is uploaded, and there is no telemetry. `telemetry: "local-only"` is the only permitted
-value. `snout memory model install` is the only command that downloads (the library from npm, the
-model from Hugging Face), and only when you run it. The model runs on this machine.
-
-## TypeSafe's side
-
-TypeSafe states that Jev is not trained on customer requests or responses, and offers zero
-data retention for enterprise accounts. See <https://docs.typesafe.ai/legal>. That is their
-representation, not our verification of it.
+**File paths are recorded; file contents are not**, except saved outputs under `.snout/squeeze/` (capped to the newest few files) and request summaries in session records. Nothing is uploaded, and `telemetry: "local-only"` is the only permitted value.

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, mkdirSync, renameSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
 import type { Mode } from "./types.js";
 import { recordError, setErrorLog } from "./util/log.js";
 import { writeAtomic } from "./util/atomic.js";
@@ -138,10 +138,27 @@ export function attach(paths: Paths): void {
   setErrorLog(paths.errors);
 }
 
+/** Adds `.snout/` to local `.git/info/exclude` (never modifying tracked `.gitignore`) so `git status` stays clean. */
+function ensureGitExclude(snoutDir: string): void {
+  if (basename(snoutDir) !== ".snout") return;
+  const exclude = join(dirname(snoutDir), ".git", "info", "exclude");
+  try {
+    if (!existsSync(exclude)) return;
+    const text = readFileSync(exclude, "utf8");
+    if (/(?:^|\r?\n)\s*\.snout\/?\s*(?:\r?\n|$)/.test(text)) return;
+    const prefix = text.length > 0 && !text.endsWith("\n") ? "\n" : "";
+    appendFileSync(exclude, `${prefix}.snout/\n`, "utf8");
+  } catch {
+    // Best effort: worktrees, read-only .git dirs, or non-git folders simply skip this.
+  }
+}
+
 /** Creates .snout on demand. Idempotent and cheap enough to call before every write. */
 export function ensureDir(snoutDir: string): void {
   try {
-    if (!existsSync(snoutDir)) mkdirSync(snoutDir, { recursive: true });
+    const created = !existsSync(snoutDir);
+    if (created) mkdirSync(snoutDir, { recursive: true });
+    if (created) ensureGitExclude(snoutDir);
   } catch (err) {
     recordError("ensureDir", err);
   }

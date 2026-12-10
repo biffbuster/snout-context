@@ -303,3 +303,17 @@ test("build squeezer folds interleaved deprecation warnings while keeping all ha
   assert.match(s.text, /collapsed repeated patterns:/);
   assert.ok(s.afterBytes < s.beforeBytes * 0.35);
 });
+
+test("SQUEEZE_IFS matches bare test/build/lint commands and PowerShell recursive commands; ensureDir excludes .snout locally", async () => {
+  for (const pat of ["pytest*", "vitest*", "jest*", "tsc*", "make*", "Select-String *", "sls *", "Get-ChildItem *", "gci *"]) {
+    assert.ok(SQUEEZE_IFS.includes(pat), `expected SQUEEZE_IFS to include ${pat}`);
+  }
+  const { ensureDir } = await import("../dist/lib.mjs");
+  const root = mkdtempSync(join(tmpdir(), "snout-exclude-"));
+  mkdirSync(join(root, ".git", "info"), { recursive: true });
+  writeFileSync(join(root, ".git", "info", "exclude"), "# git default\n");
+  ensureDir(join(root, ".snout"));
+  ensureDir(join(root, ".snout"));
+  const text = readFileSync(join(root, ".git", "info", "exclude"), "utf8");
+  assert.equal(text.match(/^\.snout\/$/gm)?.length, 1, ".snout/ must be added once to .git/info/exclude");
+});
