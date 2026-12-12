@@ -39,9 +39,35 @@ const KINDS: [SqueezeKind, RegExp][] = [
 const unquoted = (command: string) =>
   command.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, "").replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
 
+/**
+ * Matches a command segment whose stdout is already explicitly bounded by the caller
+ * (`| head -60`, `| tail -n 30`, `| wc -l`, `| Select-Object -First 40`).
+ * Explicitly excludes unbounded `tail +N` / `tail -n +N` and huge limits (> 200 lines).
+ */
+const SELF_BOUNDED_PIPE =
+  /\|\s*(?:head(?:\s+(?:-n\s*|-)?(\d+))?|tail(?:\s+(?:-n\s*-?|-)(\d+))?|wc(?:\s+-[a-zA-Z]+)*|(?:Select-Object|select)\s+-(?:First|Last)\s+(\d+))\s*(?:2>&1\s*)?(?=$|[|>)])/i;
+const MAX_SELF_BOUNDED_LINES = 200;
+
+function isSelfBoundedSegment(segment: string): boolean {
+  const m = segment.match(SELF_BOUNDED_PIPE);
+  if (!m) return false;
+  const countStr = m[1] ?? m[2] ?? m[3];
+  if (!countStr) return true;
+  const count = Number(countStr);
+  return Number.isFinite(count) && count <= MAX_SELF_BOUNDED_LINES;
+}
+
 export function kindOf(command: string): SqueezeKind | null {
   const bare = unquoted(command);
-  for (const [k, re] of KINDS) if (re.test(bare)) return k;
+  const segments = bare.split(/[;\n]|&&|\|\|/).map((s) => s.trim()).filter(Boolean);
+  for (const [k, re] of KINDS) {
+    if (!re.test(bare)) continue;
+    // Skip squeezing when every matching segment is already self-bounded by the caller
+    // (e.g. `pytest ... | grep -E ... | head -60`) so Snout never hides requested lines and triggers a re-read turn.
+    const matching = segments.filter((seg) => re.test(seg));
+    if (matching.length > 0 && matching.every(isSelfBoundedSegment)) continue;
+    return k;
+  }
   return null;
 }
 
@@ -642,6 +668,39 @@ const STRAY_LINES = (n: number) => Math.max(3, Math.floor(n * 0.05));
  * and past FILES_LISTED files the remainder is summarised by count. Plain path lists (find,
  * ls -R): the first lines, then a count per top-level directory.
  */
+/**
+ * Native Grep prefixes every match and context row with its path. Share that prefix
+ * across adjacent rows while preserving their text, order, line numbers and separators.
+ */
+export function compactGrepContent(output: string): Squeezed | null {
+  const beforeBytes = Buffer.byteLength(output);
+  if (beforeBytes < MIN_BYTES || output.length > agentOutputLimit()) return null;
+  const lines = output.split("\n");
+  const grouped = ["Snout grouped Grep by file. Numbered rows belong to the preceding file."];
+  let file: string | undefined;
+  for (const line of lines) {
+    const row = /^([A-Za-z0-9_./\\-]+)([:-])\d+\2/.exec(line);
+    if (!row) {
+      if (line !== "" && line !== "--" && line !== "\r" && line !== "--\r") return null;
+      grouped.push(line);
+      file = undefined;
+      continue;
+    }
+    const path = row[1]!;
+    // A second possible boundary (e.g. a.ts-41-10-20 items) makes the context path ambiguous.
+    if (/-\d+-/.test(path + row[2])) return null;
+    if (file !== path) {
+      grouped.push("File " + path);
+      file = path;
+    }
+    grouped.push(line.slice(path.length));
+  }
+  const text = grouped.join("\n");
+  const afterBytes = Buffer.byteLength(text);
+  if (afterBytes > beforeBytes * (1 - MIN_CUT)) return null;
+  return { kind: "search", text, beforeBytes, afterBytes, beforeLines: lines.length, afterLines: grouped.length };
+}
+
 function squeezeSearch(output: string, savedTo: string): Squeezed | null {
   const lines = clean(output).filter((l) => l.trim());
   const n = lines.length;

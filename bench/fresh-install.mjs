@@ -95,12 +95,12 @@ snout("init", "codex");
 const homeAfterInstall = tree(home);
 
 /** Run the existing fixtures against the npm install by placing them beside its shipped dist. */
-function packedSuite(filename) {
+function packedSuite(filename, pattern) {
   const testDir = join(installed, "test");
   mkdirSync(testDir, { recursive: true });
   const file = join(testDir, filename);
   copyFileSync(join(ROOT, "test", filename), file);
-  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], {
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", ...(pattern ? ["--test-name-pattern=" + pattern] : []), file], {
     cwd: installed, env: ENV, encoding: "utf8", windowsHide: true, timeout: 90_000,
   });
   const count = (field) => Number(new RegExp("^# " + field + " (\\d+)\\r?$", "m").exec(run.stdout ?? "")?.[1] ?? 0);
@@ -231,6 +231,18 @@ for (const [agent, suite] of Object.entries({ antigravity: "v05-antigravity", ge
   const { tests, passed, failed, skipped, exitCode } = resultOfSuite;
   check(agent + ": packed install passes continuity fixtures (" + passed + "/" + tests + ")",
     exitCode === 0 && tests > 0 && passed === tests && failed === 0 && skipped === 0);
+}
+result.packedSuites = {};
+for (const [suite, pattern] of [
+  ["catch-up"], ["compaction"], ["agents", "codex plugin: its hooks stand down"],
+  ["v06-send", "explicitly selected older checkpoint"],
+  ["handoff-compact-decision"], ["squeeze"], ["mcp-trim"], ["harness"],
+  ["v071-workbench", "workbench page|brand marks|chat turn streams|Auto routes|context inspector classifies"],
+]) {
+  const receipt = packedSuite(suite + ".test.mjs", pattern);
+  result.packedSuites[suite] = receipt;
+  check(`packed ${suite} (${receipt.passed}/${receipt.tests})`,
+    receipt.exitCode === 0 && receipt.tests > 0 && receipt.passed === receipt.tests && !receipt.skipped);
 }
 result.checks = checks;
 result.pass = checks.every((c) => c.ok);

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.1 (unreleased)
+
+### Changes since 0.7.0
+
+- Claude Code and Codex save implementation and a later read-only review separately. On an ordinary `continue`, eligible pairs show unfinished work, file drift and a review excerpt together. Review-only instructions stay with the original turn. Repeated Stop events reuse the checkpoints.
+- Select either checkpoint with `snout handoff to <agent> --id <id>`. Bad IDs fail without a fallback. Compact previews prioritize decisions and a contiguous excerpt. Inspect the saved finding with `snout handoff load --id <id> --json`.
+- The desktop harness library parses agent events, runs turns and persists thread history. The local workbench adds streaming chat, a thread rail, automatic agent selection, local provider icons and a context inspector.
+- In enforce mode, Snout can condense Git diffs, status and logs, group repeated lint and build messages, and recognize more test and PowerShell commands. Already bounded pipelines pass through. Native Grep results group by file when the rows are unambiguous.
+- Large MCP results can include an index of omitted rows. Snout ranks matches by overlap with prompt terms and surfaces errors and numeric outliers. Use the saved output to inspect omitted detail.
+- Setup automatically excludes a newly created `.snout/` through an existing writable `.git/info/exclude`, leaving tracked ignore rules untouched.
+- The package drops the System-1 provider interface, prompt coach, local embedding model, preference judge, repository map and CI audit modules. Check library imports before upgrading.
+- [Offline installation checks](docs/claims.md) now cover recovery, compaction, exact selection, default resume, Codex hook coexistence and the new workbench and output handling.
+
 ## 0.7.0 (2026-12-08)
 
 - **Living Repo Profile & Stop auto-distillation**: `snout profile show|refresh|pin|clear` maintains

@@ -11,14 +11,14 @@ not by promise. This page says what it touches, what it never does, and how to c
 | **Reads** | The output of test, install and build commands your agent already ran (Squeeze) | Nowhere; the full output is saved to `.snout/squeeze/` in your project |
 | **Reads** | Your agents' own usage logs (tokens and model per request), for `snout spend` | Nowhere |
 | **Stores** | One line per decision: path, label, token estimates, time | `.snout/` in your project, plain JSON Lines you can open or delete |
-| **Sends** | Nothing, unless you turn on the Jev prompt coach | |
-| **Sends, with `snout coach jev` only** | The text of prompts that look like tasks | TypeSafe's API, to score them. Off by default. |
+| **Passes to your agent** | Tasks, selected handoff excerpts and hook context | The agent you use, subject to its provider settings |
+| **Optional GitHub import** | Read requests via your authenticated `gh` CLI | GitHub |
 
-## What Snout never does
+Setup can add `.snout/` to an existing writable `.git/info/exclude` when it creates the directory.
+Check local exclusions before staging session records.
 
-- Never sends file contents or code anywhere.
-- Never edits your source files. The only files it writes are `.snout/`, its own config, and, when
-  you choose enforce mode, its hook entry in `.claude/settings.local.json`.
+## Read and command handling
+
 - Never blocks a read when something goes wrong: every error path lets the read through.
 - Never changes a command before it runs, so your permission rules apply exactly as written.
   Squeeze only slims the output of commands that already succeeded, and leaves failures whole.

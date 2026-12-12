@@ -80,7 +80,7 @@ test("a foreign Host header is refused (DNS rebinding)", async () => {
 
 test("fast gate entries are one HTTP hook per event, with no per-command filters", () => {
   const fast = [...gateEntries("/x/snout.mjs", true), ...squeezeEntries("/x/snout.mjs", true)];
-  assert.deepEqual(fast.map((e) => e.matcher), ["Read|NotebookRead|Bash", "Bash|mcp__.*"]);
+  assert.deepEqual(fast.map((e) => e.matcher), ["Read|NotebookRead|Bash", "Bash|Grep|mcp__.*"]);
   assert.ok(fast.every((e) => e.hooks.length === 1 && !e.hooks[0].if && e.hooks[0].type === "http"));
   assert.ok(JSON.stringify(fast).length < 400, "agents read settings files; Snout's block stays small");
   assert.ok(gateEntries("/x/snout.mjs")[1].hooks.length > 1, "command hooks keep their filters: each would start Node");

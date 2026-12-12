@@ -4,18 +4,13 @@
 [![CI](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml/badge.svg)](https://github.com/biffbuster/snout-context/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Smarter context for coding agents — lower Cost Per Solved Task (CPST) and lossless cross-session handoffs across Claude Code, Codex, Antigravity, and Gemini CLI.**
+**Carry decisions and review findings between coding sessions.** Snout runs locally with Claude Code, Codex, Antigravity and Gemini CLI.
 
-Snout runs locally as an invisible hook layer with zero workflow lock-in and no account required. It does three things well:
+1. **Continue unfinished work.** If a read-only review follows implementation in the same session, start a new Claude Code or Codex session and say `continue`. When both checkpoints qualify, Snout shows the work with an excerpt of the review verdict. Review-only instructions stay with the review.
+2. **Choose the evidence.** Run `snout handoff list` and select either checkpoint with `snout handoff to codex --id <id>`. A compact preview is an excerpt. Inspect the saved packet and live drift checks with `snout handoff load --id <id> --json`.
+3. **Control large outputs.** Enforce mode can shorten logs, generated diffs and bulky tool results. Observe mode records activity without trimming.
 
-1. **Cross-Session & Cross-Agent Continuity (`<450` tokens, drift-checked):** Auto-captures explicit decisions, failed approaches, verified test commands, and `SHA-256`-hashed changed files at every session stop. Resume cleanly in a fresh session — or switch from Claude Code to Codex/Antigravity — without re-sending bloated history, while flagging any files modified on disk since the handoff.
-2. **Lower Cost Per Solved Task (CPST):** Grades outcomes before savings and cuts real API-equivalent spend with zero background LLM calls:
-   - **−61.7% real USD / −75.2% total tokens** (**−84.8%** Step-2 tokens vs. native `--resume`, `1/1` vs. `1/1` passed, faster wall time) on bloated multi-step debugging handoffs.
-   - **0% → 100% pass rate (`FAIL → PASS`)** on cross-model `Claude → Codex` handoffs using a `430`-token verbatim checkpoint.
-   - **−43.6% CPST** (`95% CI: [−55.9%, −32.9%]`, `36/36` solved, `0` false denies) in the 144-trial paid Anthropic API study (`−26.4%` CPST on real `tj/commander.js` workflows with live file drift; `−58.2%` handoff CPST on Codex paired runs).
-3. **Smarter Context (Noisy MCP & Output Control):** Automatically trims bulky MCP payloads (**−86%** payload size / **−37.4%** session tokens on noisy MCP queries; **−25.7%** session tokens and 1 fewer tool call on combined coding tasks), bounds long logs/lockfiles/test runs, and passes small tool calls through unchanged (`+0.0%` overhead).
-
-Compaction recovery works in Claude Code, Codex, and Gemini CLI. Spend & savings reporting uses real session usage records, plus an optional local workbench (`snout ui`) for live spend, handoffs, and one-click setup. See the [integration guide](docs/integrations.md) and [verified claims](docs/claims.md).
+Compaction recovery works in Claude Code, Codex, and Gemini CLI. Use `snout ui` to inspect context and switch agents in a local thread. Usage reports show tokens and estimated API-equivalent costs. See the [integration guide](docs/integrations.md) and [release checks](docs/claims.md).
 
 ## Install
 
@@ -68,15 +63,15 @@ wasn't reliable enough. What has been measured, and what hasn't, is in [memory](
 keeps the gist and drops details. Snout then gives the agent the facts it recorded, taken from the
 session itself rather than summarized: the task as first asked, the latest request, your
 instructions as you typed them, the test command and how it last ended, files changed, open to-dos,
-an unresolved error and tools that were missing. That is about 500 tokens, once per compaction
+an unresolved error and tools that were missing. The note appears once per compaction
 (`snout compact note off` turns it off). `snout compact 300k` makes this project's sessions compact
-at about 300k tokens instead of near the limit (about 967K on 1M-context models); it is off by default, and `snout compact off`
+at about 300k tokens instead of near the limit; it is off by default, and `snout compact off`
 puts back what you had.
 
-**Smarter context & output control.** In enforce mode (`snout mode enforce`, or `/snout:mode enforce` in Claude Code), Snout keeps bulky MCP payloads, verbose test runs, long logs, lockfiles, generated code, and repeat file reads from crowding the window — while passing small tool results and your own source files through unchanged (`+0.0%` overhead on small MCP calls). On live Claude Code runs, Snout cut noisy MCP session tokens by **37.4%**, combined coding tokens by **25.7%** (with 1 fewer tool call), and bloated log-investigation + handoff cost by **61.7% USD / 75.2% tokens** (`1/1` passed in both arms). Snout starts in observe mode by default so you can inspect savings before enforcing.
-
-Add `.snout/` to your `.gitignore`. It holds this project's session records, including the start of
-your requests ([what is stored](docs/privacy.md)).
+**Local records.** When Snout first creates `.snout/`, it adds that directory to the repository's
+local `.git/info/exclude` if the file exists and is writable. Setup leaves `.gitignore` alone.
+For an existing directory or a linked worktree, check `git check-ignore .snout/` before staging.
+The directory can contain [parts of your requests](docs/privacy.md).
 
 ## Snout in Claude Code
 
@@ -131,7 +126,7 @@ Records live in `.snout/` in each project; delete the folder to remove them. In 
 ## Docs
 
 [Quickstart](docs/quickstart.md) · [Memory](docs/memory.md) · [Integrations](docs/integrations.md) ·
-[Configuration](docs/configuration.md) · [Benchmark](docs/claims.md) ·
+[Configuration](docs/configuration.md) · [Release checks](docs/claims.md) ·
 [Privacy](docs/privacy.md) · [Troubleshooting](docs/troubleshooting.md) ·
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   handoffFromFacts,
+  listHandoffs,
   loadLatestHandoff,
   renderHandoff,
   saveRepoProfile,
@@ -110,6 +111,68 @@ test("compact handoff prompt preserves required decisions even when other checkp
   assert.match(after, /CRLF line endings/);
 });
 
+test("compact handoff render drops useless truncated trailing stub lines while keeping decisions intact", (t) => {
+  const { root, snoutDir } = makeRepo(t);
+  const decision = "Decision: Keep the bulk_create batch_size clamping change minimal inside django/db/models/query.py, do not alter bulk_update, and add a targeted regression test.";
+  const pkt = writeHandoff(root, snoutDir, {
+    objective: "Evaluation Run ID: e78cf773 SESSION 1 (INVESTIGATION ONLY — DO NOT EDIT SOURCE FILES): Investigate the following issue in this repository (/testbed). Trace the exact root cause, identify every file and function that needs to change, and leave git status clean.",
+    sourceHarness: "claude",
+    sourceModel: "claude-sonnet-5-5",
+    branch: "main",
+    decisions: [decision],
+    testStatus: {
+      command: "python tests/runtests.py bulk_create",
+      result: "23 passed in 0.4s",
+      passed: true,
+    },
+  });
+  const loaded = loadLatestHandoff(root, snoutDir, { id: pkt.id });
+  assert.ok(loaded);
+  // Pick a tight budget that would have clipped `- Last test run...` to `- La…`.
+  const tight = renderHandoff(loaded.packet, loaded.drift, 1180, { dirty: new Set(), utf8: true });
+  assert.ok(tight.includes(decision), "decision must remain verbatim intact");
+  assert.doesNotMatch(tight, /\n-\s+[^:\n]{1,20}…$/, "must not emit a dangling partial stub line like '- La…'");
+});
+
+test("an investigation-only handoff carries a bounded prior finding separately from the user decision", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const file = join(root, "investigation.jsonl");
+  const decision = "Decision: Keep the fix minimal inside the affected module, preserve existing public API signatures, and include a targeted regression test named test_regression_handoff_decision.";
+  const secret = "sk-" + "placeholder".repeat(3);
+  const outcome = [
+    "## Session 2 handoff",
+    "I made no source edits or changes to the working tree. I verified the behavior against the current checkout first.",
+    `### Root cause\n- The split in src/export.py drops commas inside regex quantifiers. A recorded token was ${secret}.`,
+    "The parser uses the generic split path for each option. A quoted comma is therefore read as a separator before validation.",
+  ].join("\n\n");
+  const goal = "Investigate the CSV parsing failure and report its root cause for Session 2. " +
+    decision + " " + "Describe the exact existing behavior before changing the parser. ".repeat(24);
+  const user = { type: "user", message: { content: goal } };
+  const assistant = { type: "assistant", message: { content: [{ type: "text", text: outcome }] } };
+  writeFileSync(file, [user, assistant].map(JSON.stringify).join("\n"));
+  const facts = sessionFacts(file, root);
+  const packet = handoffFromFacts(root, snoutDir, facts, { agent: "claude", model: "claude-sonnet-5-5", branch: "main", session: "investigation" });
+  assert.ok(packet);
+  assert.deepEqual(packet.decisions.map((item) => item.text), [decision]);
+  assert.ok(packet.investigation.includes("commas inside regex quantifiers"));
+  assert.ok(packet.investigation.includes("[redacted]"));
+  const diagnosis = handoffFromFacts(root, snoutDir, { ...facts, goal: "Diagnose the parser failure.", decisions: [] },
+    { agent: "claude", session: "plain-diagnosis" });
+  assert.match(diagnosis.investigation, /commas inside regex quantifiers/);
+  const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  assert.ok(compact.tokensEst <= 450);
+  assert.ok(compact.prompt.includes(decision));
+  assert.match(compact.prompt, /Prior agent finding \(unverified\): `The split in src\/export\.py drops commas inside regex quantifiers/);
+  const loaded = loadLatestHandoff(root, snoutDir, { id: packet.id });
+  assert.ok(loaded);
+  const tight = renderHandoff(loaded.packet, loaded.drift, 1120, { dirty: new Set(), utf8: true });
+  assert.ok(tight.includes(decision));
+  assert.match(tight, /Prior agent finding \(unverified\): `The split in src\/export\.py drops commas inside regex quantifiers[^`]*`/);
+  assert.ok(!compact.prompt.includes(secret));
+  const edited = handoffFromFacts(root, snoutDir, { ...facts, changed: ["src/export.py"] }, { agent: "claude", session: "edited" });
+  assert.equal(edited?.investigation, undefined);
+});
+
 test("carryRepoProfile never pops a required decision off a compact handoff prompt", (t) => {
   const { root, snoutDir, cli } = makeRepo(t);
   saveRepoProfile(root, snoutDir, {
@@ -155,6 +218,59 @@ test("carryRepoProfile never pops a required decision off a compact handoff prom
   assert.ok(compact.tokensEst <= 450, `tokensEst ${compact.tokensEst} exceeded 450`);
   assert.match(compact.prompt, /YYYY-MM-DD without timestamps/, "carryRepoProfile popped required decision off compact prompt");
 });
+
+for (const agent of ["claude", "codex"]) {
+  test(agent + ": continue pairs unfinished work with its subsequent review", (t) => {
+    const { root, snoutDir, cli } = makeRepo(t);
+    writeFileSync(join(snoutDir, "config.json"), JSON.stringify({ memory: true, mode: "observe", fastHooks: false }));
+    const claude = agent === "claude";
+    const session = agent + "-review";
+    const transcript = join(root, "saved.jsonl");
+    const file = join(root, "src", "export.py");
+    const user = (text) => claude ? { type: "user", message: { content: text } }
+      : { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } };
+    const rows = [user("Finish the CSV header. Decision: Keep the export API stable."), claude
+      ? { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: file }, id: "e" }] } }
+      : { type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: src/export.py\n*** End Patch" } }];
+    const stop = () => {
+      writeFileSync(transcript, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      cli(claude ? ["stop"] : ["hook", "codex", "Stop"], {
+        cwd: root, hook_event_name: "Stop", session_id: session, transcript_path: transcript,
+      });
+    };
+    stop();
+    const [work] = listHandoffs(snoutDir);
+    const text = "Verdict: fail. Empty exports lack headers. " + "More detail. ".repeat(140) + "End marker.";
+    rows.push(user("Review the export. Keep it read-only. Do not edit any files."), claude
+      ? { type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text }] } }
+      : { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] } });
+    stop();
+    stop(); // Refresh the session card without changing the two saved packets.
+    const review = listHandoffs(snoutDir).find(p => p.id === work.id + "_review");
+    const explicit = (id) => cli(["handoff", "to", agent, "--id", id, "--json"]).prompt;
+    assert.doesNotMatch(explicit(work.id), /Verdict/);
+    assert.match(explicit(review.id), /Verdict: fail/);
+    const resume = (id) => cli(claude ? ["prompt-submit"] : ["hook", "codex", "UserPromptSubmit"],
+      { cwd: root, session_id: id, prompt: "continue" }).hookSpecificOutput?.additionalContext ?? "";
+    const check = (ctx) => {
+      assert.ok(ctx.includes("id=" + work.id + " "), ctx);
+      assert.match(ctx, /Finish the CSV header/);
+      assert.match(ctx, /Keep the export API stable/);
+      assert.match(ctx, /Verdict: fail\. Empty exports lack headers/);
+      assert.doesNotMatch(ctx, /read-only|do not edit|End marker/i);
+    };
+    check(resume("fresh"));
+    writeFileSync(file, "# changed\n");
+    const drifted = resume("after-drift");
+    check(drifted);
+    assert.match(drifted, /Drift warning: .*export\.py/);
+    const replaceWork = fields => writeFileSync(join(snoutDir, "handoffs", work.id + ".json"), JSON.stringify({ ...work, ...fields }));
+    replaceWork({ sessionId: "unrelated" });
+    assert.doesNotMatch(resume("different"), /Keep the export API stable/);
+    replaceWork({ createdAt: "2000-01-01T00:00:00Z" });
+    assert.doesNotMatch(resume("expired"), /Keep the export API stable/);
+  });
+}
 
 test("UserPromptSubmit compact resume injection preserves decisions and selects decision-only checkpoints", (t) => {
   const { root, snoutDir, cli } = makeRepo(t);
@@ -377,4 +493,40 @@ test("compact handoff prompt does not clip the final 3 chars of a 315-char decis
     assert.match(compact.prompt, /followed by '\\r\\n'\./, `${target} compact prompt clipped the final characters of the decision`);
     assert.doesNotMatch(compact.prompt, /followed by '\\r\\…/, `${target} compact prompt replaced tail of decision with ellipsis`);
   }
+});
+
+test("compact handoff uses a contiguous whole-word prefix of a 900-character finding", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const decision = "Keep the original public API and add a regression test.";
+  const words = Array.from({ length: 96 }, (_, i) => "evidence" + String(i).padStart(2, "0")).join(" ");
+  const finding = ("The parser splits quoted commas before validation. " + words).slice(0, 896) + " END";
+  assert.equal(finding.length, 900);
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Investigate the parser before making changes. ".repeat(20),
+    sourceHarness: "claude",
+    investigation: finding,
+    decisions: [decision],
+  });
+  const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  const match = compact.prompt.match(/Prior agent finding \(unverified\): `([^`]+)`/);
+  assert.ok(match);
+  const excerpt = match[1].replace(/…$/, "");
+  assert.ok(excerpt.length > 240 && excerpt.length < finding.length);
+  assert.ok(finding.startsWith(excerpt + " "));
+  assert.doesNotMatch(excerpt, /…| END/);
+  assert.ok(compact.prompt.includes(decision));
+  assert.ok(compact.prompt.indexOf(decision) < match.index);
+  assert.ok(compact.tokensEst <= 450);
+});
+
+test("compact handoff keeps a short finding intact", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const finding = "The parser splits quoted commas before validation.";
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Investigate the parser.",
+    sourceHarness: "claude",
+    investigation: finding,
+  });
+  const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  assert.ok(compact.prompt.includes("Prior agent finding (unverified): `" + finding + "`"));
 });

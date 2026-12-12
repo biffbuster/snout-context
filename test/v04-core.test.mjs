@@ -101,6 +101,163 @@ for (const agent of ["claude", "codex"]) {
   });
 }
 
+for (const agent of ["claude", "codex"]) {
+  test(`${agent}: a final read-only review and prior implementation remain independently retrievable`, (t) => {
+    const { root, snout, put, run } = workspace(t);
+    put(".snout/config.json", '{"memory":true,"mode":"observe","fastHooks":false}');
+    const path = "src/retry.ts";
+    const full = put(path, "export const retries = 3;\n");
+    const session = agent + "-work-and-review";
+    const claude = agent === "claude";
+    const user = (text) => claude ? { type: "user", message: { content: text } }
+      : { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } };
+    const reply = (text, final) => claude
+      ? { type: "assistant", message: { stop_reason: final ? "end_turn" : "tool_use", content: [{ type: "text", text }] } }
+      : { type: "response_item", payload: { type: "message", role: "assistant", phase: final ? "final_answer" : "commentary",
+        content: [{ type: "output_text", text }] } };
+    const rows = [user("Update retries. Decision: Keep the public API stable."), ...(claude ? [
+      { type: "assistant", message: { content: [
+        { type: "tool_use", name: "Edit", input: { file_path: full }, id: "e" },
+        { type: "tool_use", name: "Bash", input: { command: "npm test" }, id: "t" },
+      ] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", content: "3 passed in 0.6s" }] } },
+    ] : [
+      { type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: src/retry.ts\n*** End Patch" } },
+      { type: "event_msg", payload: { type: "item_completed", item: { type: "CommandExecution",
+        command: "npm test", aggregated_output: "3 passed in 0.6s", exit_code: 0 } } },
+    ])];
+    const stop = () => {
+      const file = put("session.jsonl", rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+      const result = run(claude ? ["stop"] : ["hook", "codex", "Stop"], JSON.stringify({
+        session_id: session, cwd: root, transcript_path: file, hook_event_name: "Stop",
+      }));
+      assert.equal(result.status, 0, result.stderr);
+      return listHandoffs(snout);
+    };
+    const byId = (id, action = ["load"]) => {
+      const result = run(["handoff", ...action, "--id", id, "--json"]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const [work] = stop();
+    assert.equal(work.id, "ho_auto_" + createHash("sha256").update(session).digest("hex").slice(0, 32));
+    assert.equal(work.changedFiles[0].path, path);
+    assert.equal(work.testStatus?.passed, true);
+    assert.match(work.decisions[0].text, /public API/);
+    const decision = "Decision: Preserve three attempts.";
+    rows.push(user("Review retries. Keep the workspace read-only. Do not edit any files. " + decision), reply("Still checking the test results.", false));
+    assert.deepEqual(stop(), [work]);
+    const secret = "sk-" + "placeholder".repeat(3);
+    const result = "Verdict: pass. src/retry.ts:1 sets the attempt count to three.";
+    rows.push(reply(result + " Token " + secret + ". " + "Additional verification. ".repeat(65) + "End reference R-316.", true));
+    const packets = stop();
+    assert.equal(packets.length, 2, "review must not replace the work checkpoint");
+    const review = packets.find((p) => p.id !== work.id);
+    assert.equal(review.sessionId, session);
+    assert.deepEqual(review.changedFiles, []);
+    assert.deepEqual(stop(), packets);
+    assert.deepEqual(byId(work.id).packet, work);
+    const saved = byId(review.id).packet;
+    assert.deepEqual(saved.hardConstraints, []);
+    assert.match(saved.objective, /read-only/);
+    for (const target of ["claude", "codex"]) {
+      for (const id of [work.id, review.id]) {
+        assert.doesNotMatch(byId(id, ["to", target]).prompt, /read-only|do not edit/i);
+      }
+    }
+    assert.match(saved.investigation, /End reference R-316/);
+    assert.match(saved.investigation, /\[redacted\]/);
+    assert.ok(!JSON.stringify(saved).includes(secret));
+    const preview = byId(review.id, ["to", claude ? "codex" : "claude"]);
+    assert.ok(preview.tokensEst <= 450 && preview.prompt.includes(review.id));
+    assert.ok(preview.prompt.includes(decision) && preview.prompt.includes(result));
+    assert.doesNotMatch(preview.prompt, /End reference|public API|Still checking/);
+    put(path, "export const retries = 2;\n");
+    assert.match(JSON.stringify(byId(work.id).drift), /retry\.ts/);
+    rows.push(user("Can you review retries without editing any files?"), reply("Verdict: fail.", true));
+    assert.equal(stop().length, 2);
+    assert.equal(byId(review.id).packet.investigation, "Verdict: fail.");
+    rows.push(user("Verify the new behavior and fix retries. Do not change the API."), reply("Implemented the fix and checked the result.", true));
+    assert.equal(stop().length, 2);
+    assert.equal(byId(review.id).packet.investigation, "Verdict: fail.");
+    assert.notEqual(byId(work.id).packet.changedFiles[0].sha256, work.changedFiles[0].sha256);
+    assert.doesNotMatch(JSON.stringify(byId(work.id).packet), /read-only|do not edit|without editing/i);
+  });
+  test(`${agent}: a review-first session keeps review rules out of later implementation`, (t) => {
+    const { root, snout, put, run } = workspace(t);
+    put(".snout/config.json", '{"memory":true,"mode":"observe","fastHooks":false}');
+    const rows = [];
+    const user = (text) => rows.push(agent === "claude" ? { type: "user", message: { content: text } }
+      : { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
+    const stop = () => {
+      const file = put("review-first.jsonl", rows.map(x => JSON.stringify(x)).join("\n") + "\n");
+      const r = run(agent === "claude" ? ["stop"] : ["hook", "codex", "Stop"],
+        JSON.stringify({ session_id: "review-first", cwd: root, transcript_path: file, hook_event_name: "Stop" }));
+      assert.equal(r.status, 0, r.stderr);
+    };
+    user("Review the parser. Keep it read-only. Do not edit any files.");
+    const text = "Verdict: broken. The parser skips nulls.";
+    rows.push(agent === "claude" ? { type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text }] } }
+      : { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] } });
+    stop();
+    const [review] = listHandoffs(snout);
+    user("Implement the parser fix. Decision: Preserve nulls. Always keep the public API stable.");
+    stop();
+    const work = listHandoffs(snout).find(p => p.id !== review.id);
+    assert.match(work.objective, /Implement the parser fix/);
+    assert.match(work.hardConstraints.join(" "), /public API stable/);
+    for (const packet of [review, work]) {
+      const preview = run(["handoff", "to", agent, "--id", packet.id, "--json"]);
+      assert.equal(preview.status, 0);
+      assert.doesNotMatch(JSON.parse(preview.stdout).prompt, /read-only|do not edit/i);
+    }
+  });
+}
+
+test("Claude Stop captures the current read-only review without carrying older edits", (t) => {
+  const { root, snout, put, run, temp } = workspace(t);
+  put(".snout/config.json", '{"memory":true,"mode":"observe","fastHooks":false}');
+  const oldFile = put("older.ts", "export const old = 1;");
+  const scratch = join(temp, "review-notes.txt");
+  writeFileSync(scratch, "scratch evidence");
+  const session = "claude-explicit-review";
+  const request = "Independently verify exact checkpoint selection. Leave the release worktree read-only.";
+  const rows = [
+    { type: "user", message: { content: "Fix the earlier bug. Decision: Keep the original implementation." } },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "old-edit", name: "Edit", input: { file_path: oldFile } }] } },
+    { type: "user", message: { content: "Excellent, the new plugin is loaded. Here is the handoff: " + request } },
+    { type: "assistant", message: { stop_reason: "tool_use", content: [
+      { type: "text", text: "The checks are still running; do not treat this as a final review." },
+      { type: "tool_use", id: "scratch-write", name: "Write", input: { file_path: scratch } },
+    ] } },
+  ];
+  const stop = () => {
+    const file = put("review.jsonl", rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    const result = run(["stop"], JSON.stringify({ session_id: session, cwd: root, transcript_path: file, hook_event_name: "Stop" }));
+    assert.equal(result.status, 0, result.stderr || result.error?.message);
+  };
+  stop();
+  assert.equal(listHandoffs(snout).length, 0);
+  const verdict = "No blocker. All 21 checks passed. Next, exercise the Workbench branch-drift preview.";
+  rows.push({ type: "assistant", message: { model: "claude-opus-5-5", stop_reason: "end_turn", content: [{ type: "text", text: verdict }] } });
+  stop();
+  const [packet] = listHandoffs(snout);
+  assert.equal(packet.sessionId, session);
+  assert.equal(packet.sourceModel, "claude-opus-5-5");
+  assert.equal(packet.objective, request);
+  assert.equal(packet.investigation, verdict);
+  assert.deepEqual(packet.changedFiles, []);
+  assert.deepEqual(packet.decisions, []);
+  stop();
+  assert.deepEqual(listHandoffs(snout), [packet]);
+  const preview = run(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+  const rendered = JSON.parse(preview.stdout);
+  assert.ok(rendered.prompt.includes(verdict));
+  assert.ok(rendered.tokensEst <= 450);
+  assert.doesNotMatch(rendered.prompt, /older\.ts|scratch evidence|original implementation|still running|new plugin is loaded/);
+});
+
 test("section ranges preserve exact source lines for headings and structured files", () => {
   assert.deepEqual(extractDocSections("runbook.md", doc).map(({ title, startLine, endLine }) => [title, startLine, endLine]), [
     ["Operations", 1, 9], ["Billing SLA", 3, 7], ["Deployment", 8, 9],

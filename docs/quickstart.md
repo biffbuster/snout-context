@@ -9,8 +9,10 @@ claude plugin install snout@snout-context
 
 Restart Claude Code, or run `/reload-plugins`.
 
-No account or API key is needed. After installation, Snout's default features run locally;
-the optional prompt coach and local memory-model download use the network only when enabled.
+Local capture needs no Snout account or API key. When Snout first creates `.snout/`, it adds
+`.snout/` to the local `.git/info/exclude` if that file exists and is writable. Setup leaves
+`.gitignore` unchanged. In linked worktrees or existing installations, run
+`git check-ignore .snout/` and add a local exclusion if needed.
 
 From a project with the Snout CLI installed, use `snout init --dry-run --json` to preview
 detected harnesses and their config files. Run `snout init` to apply the plan. Claude Code
@@ -77,8 +79,11 @@ whether agents used them. Using Codex in the same project too? `snout init codex
 memory, and each agent can search the other's records. More in [memory](memory.md).
 
 Use `snout route "debug the intermittent test" --from claude` for a local profile
-recommendation. `snout handoff to codex --print` gives you a bounded resume prompt with
-live file drift warnings. `--copy` tries the local clipboard and still prints the prompt.
+recommendation. After implementation and a read-only review in one session, try `continue`
+in a fresh Claude Code or Codex session. When both checkpoints qualify, the work appears
+with a review excerpt. To choose explicitly, use `snout handoff list` and
+`snout handoff to codex --id <id> --print`. Inspect the saved packet and drift with
+`snout handoff load --id <id> --json`.
 
 Run `snout send codex "Continue the retry fix"` to dispatch the task with the latest checkpoint.
 Use `auto` to route to an installed CLI, `--dry-run` to preview, or `--no-handoff` to send just the task.

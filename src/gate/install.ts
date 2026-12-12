@@ -56,11 +56,10 @@ type Entry = { matcher?: string; hooks?: Hook[] };
  * and 56 filters made Snout's own block about 13 KB of context.
  */
 export function squeezeEntries(bin: string, fast = false): Entry[] {
-  if (fast) return [{ matcher: "Bash|mcp__.*", hooks: [hookFor(bin, "squeeze", true)] }];
+  if (fast) return [{ matcher: "Bash|Grep|mcp__.*", hooks: [hookFor(bin, "squeeze", true)] }];
   return [
     { matcher: "Bash", hooks: SQUEEZE_IFS.map((c) => hookFor(bin, "squeeze", fast, { if: `Bash(${c})` })) },
-    // Every MCP tool: large results (browser snapshots, diffs, query rows) are trimmed the same way.
-    { matcher: "mcp__.*", hooks: [hookFor(bin, "squeeze", fast)] },
+    { matcher: "Grep|mcp__.*", hooks: [hookFor(bin, "squeeze", fast)] },
   ];
 }
 

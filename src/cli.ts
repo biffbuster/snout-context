@@ -49,7 +49,7 @@ import { readSpend } from "./spend/usage.js";
 import { summarizeSpend } from "./spend/summary.js";
 import { PRICES_AS_OF } from "./spend/prices.js";
 import { dailyAggregates, summarizeLedger } from "./ledger/summary.js";
-import { kindOf, squeeze } from "./squeeze/squeeze.js";
+import { compactGrepContent, kindOf, squeeze } from "./squeeze/squeeze.js";
 import { extractPromptTerms, mcpPlainText, trimMcp } from "./squeeze/mcp.js";
 import { auditServers, disableHint } from "./audit/mcp-servers.js";
 import { archiveFiles, auditContext, listArchives, renderAudit, renderMap, restoreArchive, toJson } from "./audit/context.js";
@@ -69,7 +69,7 @@ import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
-import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff, type HandoffPacket } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "./context/route-ledger.js";
 import { sendTask, type SendRequest } from "./context/send.js";
@@ -847,25 +847,36 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
         const ws = workingState(paths.projectDir);
         const now = Date.now();
         const newest = Date.parse(cards[0]?.updated ?? "");
-        const handoff = (asksToContinue(prompt) || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
-          branch: ws.branch, cfg,
-          select(packet) {
-            const at = Date.parse(packet.createdAt);
-            // These adapters refresh their card at the end of each turn. A byte-identical checkpoint
-            // keeps its original timestamp, so its own card is not evidence of newer work.
-            const sameWork = (packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
-            if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
-                now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
-            const files = packet.changedFiles.map((f) => f.path);
-            const dirty = files.some((path) => ws.dirty.has(path));
-            const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
-            return (branchMatches || dirty) &&
-              !!(dirty || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
-              continuesWork(prompt, files);
-          },
+        const continuing = asksToContinue(prompt);
+        const isReview = (p: HandoffPacket) => continuing && !!(p.auto && p.sessionId && p.investigation) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
+        const eligible = (packet: HandoffPacket, paired = false) => {
+          const at = Date.parse(packet.createdAt);
+          // Repeated Stops refresh a card even when the matching packets haven't changed.
+          const sameWork = (paired || isReview(packet) || packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
+          if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
+              now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
+          const files = packet.changedFiles.map((f) => f.path);
+          const dirty = files.some((path) => ws.dirty.has(path));
+          const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+          return (branchMatches || dirty) &&
+            !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+            continuesWork(prompt, files);
+        };
+        let handoff = (continuing || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
+          branch: ws.branch, cfg, select: packet => eligible(packet),
         }) : null;
         if (handoff) {
-          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty });
+          let review: string | undefined;
+          const latest = handoff.packet;
+          if (isReview(latest)) {
+            const work = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: latest.id.replace(/_review$/, ""), cfg });
+            if (work?.packet.auto && work.packet.sessionId === latest.sessionId && work.packet.sourceHarness === latest.sourceHarness &&
+                work.packet.branch === latest.branch && work.packet.createdAt <= latest.createdAt && eligible(work.packet, true)) {
+              handoff = work;
+              review = latest.investigation;
+            }
+          }
+          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty, review, utf8: !!review });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;
@@ -1120,6 +1131,7 @@ let duplicateCall = false;
 function onSqueeze(input: HookInput, paths: Paths, cfg: Config): void {
   const started = Date.now();
   duplicateCall = !firstForCall(paths, input.tool_use_id);
+  if (input.tool_name === "Grep") return onCompactGrep(input, paths, cfg);
   if ((input.tool_name ?? "").startsWith("mcp__")) return onMcpTrim(input, paths, cfg, started);
   const command = stringField(input.tool_input, "command") ?? "";
   const resp = input.tool_response as Record<string, unknown> | undefined;
@@ -1167,6 +1179,25 @@ function onSqueeze(input: HookInput, paths: Paths, cfg: Config): void {
     ...(input.agent_id ? { agentId: input.agent_id, agentType: input.agent_type } : {}),
   });
   emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...resp, stdout: s.text, stderr: "" } } });
+}
+
+function onCompactGrep(input: HookInput, paths: Paths, cfg: Config): void {
+  const response = input.tool_response as Record<string, unknown> | undefined;
+  if (cfg.mode !== "enforce" || duplicateCall || input.tool_input?.output_mode !== "content" ||
+      response?.mode !== "content" || typeof response.content !== "string" || response.isError === true) return emit({});
+  const grouped = compactGrepContent(response.content);
+  if (!grouped) return emit({});
+  const state = loadState(paths.state, input.session_id ?? "unknown");
+  const before = estimateTokens(grouped.beforeBytes, "output.txt");
+  const after = estimateTokens(grouped.afterBytes, "output.txt");
+  recordRow(paths.ledger, {
+    ts: new Date().toISOString(), session: state.session, turn: state.turn, tool: "Grep",
+    path: "Grep content", tier: 0, rule: "command-output", value: 1, confidence: 1,
+    decision: "deny", mode: cfg.mode, reason: "Grouped repeated file paths; every Grep row retained",
+    bytes: grouped.beforeBytes, tokensAvoidedEst: Math.max(0, before - after), tokensReadEst: after,
+    jevInputTokens: 0, model: null, reversedByUser: false, trimmed: true,
+  });
+  emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...response, content: grouped.text } } });
 }
 
 /** Where a full output is saved, absolute and with forward slashes, so any shell or tool can open it from any directory. */
@@ -2036,7 +2067,7 @@ function cmdHandoffTo(paths: Paths, args: string[]): void {
   const json = args.includes("--json");
   try {
     const target = projectHarness(args[0]);
-    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|cursor> [--objective "…"] [--from <agent>] [--print] [--json] [--copy]');
+    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|cursor> [--id <handoffId> | --objective "…"] [--from <agent>] [--print] [--json] [--copy]');
     const option = (flag: string) => {
       const i = args.indexOf(flag);
       if (i < 0) return undefined;
@@ -2045,8 +2076,11 @@ function cmdHandoffTo(paths: Paths, args: string[]): void {
       return value;
     };
     const source = option("--from"), from = projectHarness(source), objective = option("--objective");
+    const id = option("--id");
+    if (args.indexOf("--id") !== args.lastIndexOf("--id")) throw new Error("Supply only one handoff id.");
+    if (id && objective) throw new Error("Choose either --id or --objective.");
     if (source && !from) throw new Error("Unsupported source harness.");
-    const result = prepareHandoff(paths, loadConfig(paths, { readOnly: true }), { target, from, objective });
+    const result = prepareHandoff(paths, loadConfig(paths, { readOnly: true }), { target, from, objective, id });
     const copied = args.includes("--copy") ? copyHandoff(result.prompt) : undefined;
     if (json) return say(JSON.stringify({ ...result, ...(copied !== undefined ? { copied } : {}) }, null, 2));
     if (copied !== undefined) process.stderr.write(copied ? "Handoff copied.\n" : "Clipboard unavailable. Copy the prompt below.\n");
@@ -3628,7 +3662,7 @@ const HELP = `snout ${VERSION} · context for coding agents
   snout init [agent|--all|desktop]    set up project harnesses [--dry-run] [--json] [--remove]
   snout ui                          local dashboard [--port <n>] [--no-open] [--json]
   snout send <agent|auto> "<task>"    run a CLI with the latest handoff [--dry-run] [--json]
-  snout handoff to <agent>           prepare a resume prompt [--print] [--copy]
+  snout handoff to <agent>           prepare a resume prompt [--id <handoffId>] [--print] [--copy]
   snout handoff [load|list|export]   manage drift-checked checkpoints
   snout route "<task>"               recommend a model profile [--from <agent>] [--json]
   snout memory · snout recall "<q>"   inspect or look up earlier work
@@ -3647,7 +3681,7 @@ Setup and relay
   snout mcp [dir] [--tools <names>]  start the local MCP server
   snout send <claude|codex|agy|gemini|auto> "<task>"
     [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--write (codex)] [--dry-run] [--json]
-  snout handoff to <agent> [--from <agent>] [--objective "..."] [--print] [--json] [--copy]
+  snout handoff to <agent> [--from <agent>] [--id <handoffId> | --objective "..."] [--print] [--json] [--copy]
   snout profile [show|refresh|pin "<note>"|clear] [--json]
 
 Diagnostics and controls

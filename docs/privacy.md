@@ -1,10 +1,11 @@
 # Privacy
 
-## Everything stays on your machine
+## Local processing
 
-Snout is **100% local-only** and makes no external network calls. Classification, shell output squeezing, Index-First MCP trimming, Living Repo Profile distillation, and `<450`-token drift-checked cross-session handoffs all run deterministically on your machine with zero telemetry, zero cloud APIs, and zero background model calls.
-
-*(The only optional network command is `snout import github on`, which calls your own local `gh` CLI read-only to import your repository's PRs and failed CI runs into your local user config folder.)*
+Snout classifies files, trims outputs and saves checkpoints locally. A compact handoff is an excerpt.
+When you send a task or resume with a coding agent, that agent receives the included context and
+can send it to its provider. Optional GitHub import uses your authenticated `gh` CLI to read pull
+requests and failed CI runs.
 
 ## Notes and handoffs
 
