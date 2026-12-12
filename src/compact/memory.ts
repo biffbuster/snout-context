@@ -168,6 +168,8 @@ export interface SessionFacts {
   todos: string[];
   /** The agent's last message: its own account of what it did and why, verbatim. */
   outcome?: string;
+  /** Explicit read-only review in the current turn. Its verdict exists only after a final response. */
+  review?: { request: string; outcome?: string; rules: string[]; decisions: string[]; changed: string[] };
   /** The first command that failed, when a test run passed after it: the session hit a problem and got past it. */
   recovered?: { line: string; command: string };
   /** What the user typed this session, one line each, newest last: a lesson's quoted words are checked against it (memory/review.ts). Not kept on the card. */
@@ -266,6 +268,10 @@ export const GOAL_CHARS = 2000;
 
 const DECISION_SENTENCE = /^(?:(?:please|also|and|so|note|remember)[,:]?\s+)*(?:we (?:have )?(?:decided|agreed|settled)\b|(?:the|our|agreed|final)\s+(?:decision|policy|contract|rule)\b|decision(?:\s+for\b[^:]*)?:|agreed(?:\s+(?:policy|decision|rule|contract))?(?:\s+for\b[^:]*)?:|policy(?:\s+for\b[^:]*)?:)/i;
 const MAX_DECISIONS = 6;
+// Look for an imperative at a sentence or clause boundary after normalizing the user request.
+const REVIEW_REQUEST = /(?:^|[.!?:]\s+)((?:(?:please|independently|now|then|(?:can|could|would) you)\s+)*(?:review|verify|audit)\b)/i;
+// A constraint on one API in an implementation task does not make the turn read-only.
+const READ_ONLY_REVIEW = /\bread[- ]only\b|\b(?:without (?:editing|modifying|changing)|(?:do not|don['’]t) (?:edit|modify|change))(?: (?:any files|files|anything|the (?:code|workspace|worktree)))?(?=[.!?,;:]|$)/i;
 
 function instructions(request: string, additionalRule?: RegExp): string[] {
   return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
@@ -316,9 +322,17 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       // Issue text pasted in tags is the task's material, not the user's instructions.
       const request = requestText(text.replace(/<issue>[\s\S]*?(<\/issue>|$)/g, " "));
       if (request) {
-        facts.goal ??= oneLine(request, GOAL_CHARS);
         facts.request = oneLine(request, 400);
+        const review = REVIEW_REQUEST.exec(request);
+        const reviewTask = review && request.slice(review.index + review[0].length - review[1]!.length);
+        facts.review = reviewTask && READ_ONLY_REVIEW.test(reviewTask)
+          ? { request: reviewTask, rules: instructions(reviewTask, additionalRule), decisions: decisionSentences(reviewTask), changed: [] }
+          : undefined;
         facts.said = [...(facts.said ?? []), oneLine(request, 2000)].slice(-SAID);
+        // Keep a review's instructions local to the turn, including during compaction.
+        // Session rules also feed future work checkpoints and the persistent repo profile.
+        if (facts.review) continue;
+        facts.goal ??= oneLine(request, GOAL_CHARS);
         for (const r of instructions(request, additionalRule)) {
           const key = r.toLowerCase();
           facts.rules = [...facts.rules.filter((x) => x.toLowerCase() !== key), r];
@@ -333,6 +347,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
     if (o.type === "assistant") {
       const said = content.filter((b: any) => b.type === "text" && typeof b.text === "string").map((b: any) => b.text).join(" ").trim();
       if (said.length >= 20) facts.outcome = oneLine(said, OUTCOME_CHARS);
+      if (facts.review && o.message?.stop_reason === "end_turn" && said) facts.review.outcome = said;
     }
     for (const b of content) {
       if (b.type === "tool_use") {
@@ -341,6 +356,7 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         if (EDITS.has(b.name) && typeof file === "string") {
           const p = rel(file);
           facts.changed = [p, ...facts.changed.filter((x) => x !== p)];
+          if (facts.review && !isAbsolute(p) && !facts.review.changed.includes(p)) facts.review.changed.push(p);
         }
         if (b.name === "TodoWrite" && Array.isArray(b.input?.todos)) facts.todos = b.input.todos.filter((t: any) => t?.status !== "completed").map((t: any) => oneLine(String(t.content ?? ""), 120));
         continue;

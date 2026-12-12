@@ -2,7 +2,7 @@
 
 The install check below used the clean 0.7.1 bundle at `99e01a8`. The strict claims check verifies its build stamp and bundle hash.
 
-Snout 0.7.1 ships exact-decision `<450`-token drift-checked cross-session and cross-agent handoffs, Shell Squeeze v2 (`git diff`/`status`/`log`, modern test/lint/build runners, container logs, PowerShell), Index-First MCP Projection with multi-term prompt-overlap ranking, automatic local `.git/info/exclude` hygiene, a pruned 100%-local core, and the refreshed local `snout ui` workbench alongside Living Repo Profile (`snout profile`) and BYOI routing (`snout route`, `snout send`). The [quickstart](quickstart.md) and [integration guide](integrations.md) describe each command and harness setup.
+Snout saves compact, drift-checked handoffs. Review previews may omit details. The saved packet retains a longer, sanitized finding. See the [quickstart](quickstart.md) and [integration guide](integrations.md).
 
 ## Fresh install
 
@@ -17,7 +17,7 @@ Rows are in `fresh-install-1796931223148.json`. This test checks the installatio
 
 ## Measured 0.7.0 candidate evaluations
 
-All cost figures below report **Cost Per Successful Task (CPST)**: total billed spend across every attempt (including failures and retries) divided by verified passes.
+Cost per solved task (CPST) divides total cost across all attempts, including failures and retries, by verified solves. Subscription usage is valued at API-equivalent prices. Direct API studies are identified separately.
 
 - **Paid Anthropic API controlled study (144 trials — 3 repeats × 12 tasks × 4 arms, `$2.56` billed directly via `ANTHROPIC_API_KEY` with isolated `CLAUDE_CONFIG_DIR`):**
   - **Snout routed (`claude-sonnet-5-5` / `claude-haiku-5-5`):** `36/36` (`100%`) solved, `0` false denies, **`−43.6%` CPST** (`95% CI: [−55.9%, −32.9%]`) vs. plain Claude Code (`$0.0116` vs. `$0.0206`) and **`−46.7%` CPST** (`[−58.3%, −37.0%]`) vs. `@modelcontextprotocol/server-memory@2.2.2` (`$0.0218`, which regressed `+5.9%`).
@@ -34,16 +34,15 @@ All cost figures below report **Cost Per Successful Task (CPST)**: total billed 
 
 ## Fast benchmark sprint (cross-session continuity, CPST, and noisy MCP/tool control)
 
-Measured with the frozen local sprint runner (`bench/fast-sprint/run.mjs`) grading deterministic acceptance tests before savings, keeping Claude Code (`claude-sonnet-5-5`, low) and Codex (`gpt-6.1-sol`, low) strictly separate, with `0` retries and `0` background model calls:
+These are historical examples from the local sprint runner (`bench/fast-sprint/run.mjs`). Each named case had one attempt per arm. The results describe those attempts only. Costs are API-equivalent. Claude Code used Sonnet 5.5 low and Codex used gpt-6.1-sol low.
 
 - **Bloated-session handoff (`handoff-bloated-session`, Claude → Claude, `1/1` vs. `1/1` passed):**
-  - **−61.7% real API-equivalent USD** (`$0.2559` → `$0.0979`) and **−75.2% total tokens** (`472,075` → `117,106`), faster active time (`25.74s` → `24.93s`).
-  - **Step 2 (`--resume` vs. fresh session + `431`-token verbatim Snout checkpoint):** `234,793` tok (`$0.0407`) → `35,649` tok (`$0.0239`) (**−84.8% Step-2 tokens / −41.3% Step-2 USD**).
+  - **−61.7% API-equivalent cost** (`$0.2559` → `$0.0979`) and **−75.2% total tokens** (`472,075` → `117,106`), faster active time (`25.74s` → `24.93s`).
+  - **Step 2 (`--resume` vs. fresh session + `431`-token compact Snout checkpoint):** `234,793` tok (`$0.0407`) → `35,649` tok (`$0.0239`) (**−84.8% Step-2 tokens / −41.3% Step-2 USD**).
 - **Cross-model handoff (`handoff-cross-model`, Claude → Codex):**
-  - Plain fresh Codex session: **FAIL** (`102,920` tokens spent; native resume unavailable across vendors).
-  - Snout `430`-token drift-checked checkpoint: **PASS** (`126,166` tokens total; `100%` hidden policy checks passed).
-- **Noisy MCP, small MCP, and combined coding (Claude Code, `5/5` passed in both arms):**
-  - `mcp-small`: `23,978` → `23,979` tokens (**+0.0%** pass-through overhead; Codex: `76,172` → `76,177`, **+0.01%**).
+  - One fresh Codex attempt failed without a checkpoint (102,920 tokens). One passed with a 430-token checkpoint (126,166 tokens). The successful attempt used more tokens.
+- **Noisy MCP, small MCP, and combined coding (Claude Code, one pair per example):**
+  - `mcp-small`: `23,978` → `23,979` tokens (one extra token. Codex used `76,172` → `76,177`, **+0.01%**).
   - `mcp-noisy`: `55,459` → `34,716` tokens (**−37.4%** session tokens; **−86%** raw payload delivered).
   - `combined-coding` (agent chooses all tool calls): `130,778` → `97,228` tokens (**−25.7%**, with `1` fewer tool call).
   - *Where native `--resume` still wins:* on a tiny 2-turn same-harness session resumed seconds later inside a warm prompt cache (`handoff-decision`), re-reading the small warm cache cost less than cold-starting a fresh session (`58,232` vs. `91,818` tokens on Claude; `151,623` vs. `205,378` on Codex).

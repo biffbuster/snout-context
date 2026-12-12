@@ -45,15 +45,16 @@ function fixture(t) {
     put(join(bin, name + ".cmd"), '@ECHO off\r\nEXIT /B 99\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\send-fixture\\' + name + '.cjs" %*\r\n');
     return file;
   };
-  const run = (args, overrides = {}, nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, CLI, "send", ...args], {
+  const invoke = (args, overrides = {}, nodeArgs = []) => spawnSync(process.execPath, [...nodeArgs, CLI, ...args], {
     cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 15_000, windowsHide: true, shell: false,
   });
+  const run = (args, overrides, nodeArgs) => invoke(["send", ...args], overrides, nodeArgs);
   const json = (args, expected = 0, overrides, nodeArgs) => {
     const out = run([...args, "--json"], overrides, nodeArgs);
     assert.equal(out.status, expected, out.stderr || out.stdout || String(out.error));
     return JSON.parse(out.stdout);
   };
-  return { parent, root, home, bin, recorded, put, note, handoffs, fake, run, json };
+  return { parent, root, home, bin, recorded, put, note, handoffs, fake, invoke, run, json };
 }
 
 test("auto routes only to runnable CLIs, uses explicit profiles and leaves no project state on dry runs", (t) => {
@@ -148,6 +149,45 @@ test("dry-run handoffs stay bounded, check linked Git and file drift without spa
   assert.equal(f.json([...args, "--id", other.id]).usedHandoffId, other.id);
   assert.equal(f.json([...args, "--no-handoff"]).command.args.at(-1), TASK);
   assert.equal(f.handoffs().length, 2);
+});
+
+test("handoff preview and Codex receive the explicitly selected older checkpoint", async (t) => {
+  const f = fixture(t);
+  f.fake("codex");
+  const file = join(f.root, "retry.ts");
+  f.put(file, "export const retries = 2;");
+  const older = f.note({ objective: "Investigate the retry policy", sourceHarness: "claude", changedFiles: ["retry.ts"],
+    decisions: [{ text: "Cap retries at two.", files: ["retry.ts"] }] });
+  await new Promise((done) => setTimeout(done, 10));
+  const newer = f.note({ objective: "Investigate timeouts", sourceHarness: "claude",
+    decisions: ["Use a one-second timeout."] });
+  const preview = (flags, expected = 0) => {
+    const out = f.invoke(["handoff", "to", "codex", ...flags, "--json"]);
+    assert.equal(out.status, expected, out.stderr || out.stdout);
+    return JSON.parse(out.stdout);
+  };
+  assert.equal(preview([]).packet.id, newer.id);
+  const selected = preview(["--id", older.id, "--from", "claude"]);
+  assert.equal(selected.packet.id, older.id);
+  assert.match(selected.prompt, /Cap retries at two/);
+  assert.doesNotMatch(selected.prompt, /one-second timeout/);
+  assert.match(preview(["--id", "ho_missing"], 1).error, /Checkpoint no longer exists/);
+  assert.match(preview(["--id", "../wrong"], 1).error, /Invalid handoff id/);
+  assert.match(preview(["--id"], 1).error, /Expected a value/);
+  assert.match(preview(["--id", older.id, "--objective", "Another task"], 1).error, /Choose either/);
+  assert.match(preview(["--id", older.id, "--id", newer.id], 1).error, /only one handoff id/);
+  assert.match(preview(["--id", older.id, "--from", "gemini"], 1).error, /another harness/);
+  assert.equal(f.handoffs().length, 2);
+  const printed = f.invoke(["handoff", "to", "codex", "--id", older.id, "--print"]);
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.equal(printed.stdout.trimEnd(), selected.prompt);
+  f.put(file, "export const retries = 3;");
+  const drifted = preview(["--id", older.id]);
+  assert.ok(drifted.prompt.startsWith(selected.prompt));
+  assert.match(drifted.prompt, /Drift warning:.*retry\.ts/);
+  const result = f.json(["codex", TASK, "--id", older.id]);
+  assert.equal(result.usedHandoffId, older.id);
+  assert.deepEqual(JSON.parse(readFileSync(f.recorded, "utf8")), ["exec", drifted.prompt + "\n\nTask:\n" + TASK]);
 });
 
 test("a fake CLI receives the exact multiline task and Windows shim text is never executed", (t) => {

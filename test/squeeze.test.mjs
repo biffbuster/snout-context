@@ -112,6 +112,43 @@ test("the hook replaces a green run's output with the Bash output shape, saves t
   assert.ok(row.tokensAvoidedEst > 1000 && row.trimmed);
 });
 
+
+test("native Grep groups file paths and preserves every match, context row and output field", () => {
+  const root = mkdtempSync(join(tmpdir(), "snout-grep-sq-"));
+  const files = ["src/long-path/components/first-module.ts", "src/long-path/components/second-module.ts"];
+  const original = files.map((file) => [
+    ...Array.from({ length: 50 }, (_, i) => file + ":" + (2 * i + 1) + ":needle " + i),
+    file + "-101-  context with trailing spaces  ",
+  ].join("\n")).join("\n--\n") + "\n";
+  const response = { mode: "content", filenames: files, numFiles: 2, numLines: 102, totalLines: 102, content: original };
+  const input = { tool_name: "Grep", tool_input: { output_mode: "content", pattern: "needle", "-n": true }, tool_response: response };
+  const output = hook(root, input)?.hookSpecificOutput?.updatedToolOutput;
+  assert.ok(output);
+  assert.deepEqual({ ...output, content: original }, response);
+  const [heading, ...rows] = output.content.split("\n");
+  assert.match(heading, /Snout grouped Grep/);
+  let file = "";
+  const decoded = [];
+  for (const row of rows) {
+    if (row.startsWith("File ")) {
+      file = row.slice(5);
+    } else {
+      decoded.push(/^[:-]\d+[:-]/.test(row) ? file + row : row);
+    }
+  }
+  assert.equal(decoded.join("\n"), original);
+  assert.ok(Buffer.byteLength(output.content) <= Buffer.byteLength(original) * 0.7);
+  assert.equal(hook(root, input, "observe"), null);
+  assert.equal(hook(root, { ...input, tool_response: { ...response, mode: "count" } }), null);
+  assert.equal(hook(root, { ...input, tool_response: { ...response, isError: true } }), null);
+  assert.equal(hook(root, { ...input, tool_response: { ...response, content: original + "Unknown status" } }), null);
+  // Multiple plausible file/line boundaries. Leave the original intact instead of inventing a path.
+  for (const row of ["src/a.ts-41-10-20 items", "src/pkg-12-beta.ts-41-context"]) {
+    assert.equal(hook(root, { ...input, tool_response: { ...response, content: original + row } }), null);
+  }
+  assert.equal(hook(root, { ...input, tool_response: { ...response, content: original.repeat(10) } }), null);
+});
+
 test("observe mode, other commands and interrupted runs pass through untouched", () => {
   const root = mkdtempSync(join(tmpdir(), "snout-sq-"));
   const resp = { stdout: jestPass(), stderr: "", interrupted: false, isImage: false };
@@ -316,4 +353,23 @@ test("SQUEEZE_IFS matches bare test/build/lint commands and PowerShell recursive
   ensureDir(join(root, ".snout"));
   const text = readFileSync(join(root, ".git", "info", "exclude"), "utf8");
   assert.equal(text.match(/^\.snout\/$/gm)?.length, 1, ".snout/ must be added once to .git/info/exclude");
+});
+
+test("already self-bounded commands piped to head, tail, wc, or Select-Object pass through untouched", () => {
+  for (const c of [
+    "python -m pytest -q tests/test_ext_autodoc_configs.py 2>&1 | grep -E '^E ' | head -60",
+    "pytest -v | tail -30",
+    "pytest -v | tail -n 50",
+    "git diff | head",
+    "rg pattern src/ | wc -l",
+    "Select-String -Path src\\*.ts foo | Select-Object -First 40",
+    "python -m pytest -q a.py | head -60\necho ---- BASELINE; git stash; python -m pytest -q a.py | head -60",
+  ]) {
+    assert.equal(kindOf(c), null, `expected self-bounded command to pass through: ${c}`);
+  }
+  // Unbounded `tail -n +2`, huge head caps (>200), or mixed unbounded segments are still squeezed.
+  assert.equal(kindOf("pytest -v | tail -n +2"), "test");
+  assert.equal(kindOf("pytest -v | head -500"), "test");
+  assert.equal(kindOf("git status | head -10; pytest -v"), "test");
+  assert.equal(kindOf("pytest -v | grep -E 'FAIL'"), "test");
 });

@@ -649,7 +649,7 @@ export function afterCompaction(facts: SessionFacts, opts: { session?: string } 
   const sameAsk = !!facts.goal && !!facts.request && clip(facts.goal, GOAL_CHARS).startsWith(clip(facts.request, GOAL_CHARS).replace(/…$/, ""));
   if (facts.goal && facts.request && !sameAsk) parts.push({ rank: 3, line: `- Latest request: "${clipProse(facts.request, 400)}"` });
   // The newest instructions are the ones a long session most often loses; the oldest go first when room is short.
-  const rules = facts.rules.slice(-8);
+  const rules = [...facts.rules, ...(facts.review?.rules ?? [])].slice(-8);
   if (rules.length) parts.push({ rank: 1, line: [`- The user's instructions this session, as typed (oldest first; where two conflict, the later holds):`, ...rules.map((r) => `  - "${clipProse(r, 240)}"`)].join("\n") });
   if (facts.test) parts.push({ rank: 1, line: `- Tests run here with: \`${clip(facts.test.command, 160)}\`${facts.test.result ? ` (last result: ${clip(facts.test.result, 100)})` : ""}` });
   if (facts.error) parts.push({ rank: 1, line: `- Unresolved: ${clip(facts.error.line, 160)} (from \`${clip(facts.error.command, 80)}\`)` });
