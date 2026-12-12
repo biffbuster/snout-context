@@ -1,19 +1,19 @@
 # Snout 0.7.1 release claims
 
-The install check below used the clean 0.7.1 bundle at `99e01a8`. The strict claims check verifies its build stamp and bundle hash.
+The install check below used the clean 0.7.1 bundle at `36dab97`. The strict claims check verifies its build stamp and bundle hash.
 
 Snout saves compact, drift-checked handoffs. Review previews may omit details. The saved packet retains a longer, sanitized finding. See the [quickstart](quickstart.md) and [integration guide](integrations.md).
 
 ## Fresh install
 
-All 17 checks passed with Node 24 on Windows. The test packs `usesnout@0.7.1`, installs it offline in an empty home, verifies the installed CLI version, plugin manifests, Codex MCP pin, and byte-identical bundle hash, exercises the shipped Claude Code hooks and `snout init codex` with stand-in sessions, and runs both the Antigravity (13/13) and Gemini CLI (10/10) continuity suites against the packed install.
+All 21 checks passed with Node 24 on Windows. The test packs `usesnout@0.7.1`, installs it offline in an empty home, verifies the installed CLI version, plugin manifests, Codex MCP pin, and byte-identical bundle hash, exercises the shipped Claude Code hooks and `snout init codex` with stand-in sessions, and runs both the Antigravity (13/13) and Gemini CLI (10/10) continuity suites against the packed install.
 
 - The package starts in observe mode. The session-start hint appears and automatic notes stay hidden.
 - With enforce and notes enabled, Claude Code and Codex receive the verified test command and its source.
 - Antigravity (13/13) and Gemini CLI (10/10) pass all packed continuity fixtures with zero failures or skips.
 - No hook failed or wrote to stderr. The local index stayed in the config folder.
 
-Rows are in `fresh-install-1796931223148.json`. This test checks the installation, manifest alignment, and hook behavior.
+Rows are in `fresh-install-1797033683266.json`. Additional packed tests cover session recovery, compaction, exact checkpoint selection and Codex plugin coexistence.
 
 ## Measured 0.7.0 candidate evaluations
 
