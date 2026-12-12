@@ -40,11 +40,10 @@ similar) are always read whole.
 
 Shell Squeeze & Index-First MCP Trim (enforce mode, default on): noisy passing shell outputs
 (`git diff`, `git status`, `git log`, `pytest`, `vitest`, `jest`, `cargo`, `go test`, linters,
-builds, container logs, recursive searches) and large MCP JSON/text payloads (`>= 3.2 KB`) are
-deterministically slimmed before reaching the model, while keeping 100% of source-code diff hunks,
-hard errors, `file:line` locations, multi-term prompt matches, and a 1-line ID/title index of
-omitted rows. The full raw output is always saved to `.snout/squeeze/` for lossless `Grep` or
-bounded `Read` retrieval.
+builds, container logs, recursive searches) and large MCP JSON/text payloads (`>= 3.2 KB`) can be
+shortened before reaching the model. Snout prioritizes source hunks, errors, file locations and
+multi-term prompt matches. An index can identify omitted rows. Inspect saved results under
+`.snout/squeeze/` with `Grep` or a bounded `Read`.
 
 `memory` (default on; `snout memory on|off`, or `SNOUT_MEMORY=0|1`): at the end of each turn Snout
 writes one record per session to `.snout/memory/<session>.json` from the session's own transcript,
@@ -147,19 +146,18 @@ command line). Ranking is not answering: a record is shown only with evidence (a
 version, path, or strong lexical overlap). A file match alone never shows a record, and when nothing
 meets the bar the search says so.
 
-That is every key the shipped code reads. Snout is 100% deterministic and local-only: there are no
-cloud classifiers, no embedding downloads, and no inert keys.
+Classification runs locally without a cloud classifier or embedding download.
 
 ## Advanced commands
 
 | Command | What it does |
 | --- | --- |
-| `snout handoff [save\|show\|list\|copy]` | Save, inspect, and carry `<450`-token drift-checked handoffs across sessions and agents (Claude Code, Codex, Antigravity, Gemini CLI) |
+| `snout handoff to <agent> --id <id>` | Preview an excerpt of a selected checkpoint with live drift warnings. Use `snout handoff load --id <id> --json` for the saved packet. |
 | `snout profile [show\|refresh\|pin\|clear]` | Evidence-backed Living Repo Profile (verified test/build commands, layout, key files) |
 | `snout route "<task>" [--stats]` | BYOI task-tier routing with local pass/fail outcome calibration |
 | `snout send <agent> "<task>" [--write]` | Dispatch a task with the latest drift-checked handoff across installed harnesses |
-| `snout ui` | Local Shared Session Hub & 60-second BYOI setup UI (loopback only) |
-| `snout spend [--all] [--days N]` | Spend per model from the agents' own usage logs; `--all` totals every project on this machine |
+| `snout ui` | Local workbench for setup, agent threads and context inspection |
+| `snout spend [--all] [--days N]` | API-equivalent cost estimates by model from agent usage logs. Use `--all` for all local projects. |
 | `snout apply` | Suggested changes from your own history, previewed, applied with `--yes`, undoable with `--undo` |
 | `snout statusline` | A one-line counter for your terminal status bar |
 | `snout doctor` | Checks that Snout is installed and its hooks are firing |

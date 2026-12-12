@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   handoffFromFacts,
+  listHandoffs,
   loadLatestHandoff,
   renderHandoff,
   saveRepoProfile,
@@ -217,6 +218,59 @@ test("carryRepoProfile never pops a required decision off a compact handoff prom
   assert.ok(compact.tokensEst <= 450, `tokensEst ${compact.tokensEst} exceeded 450`);
   assert.match(compact.prompt, /YYYY-MM-DD without timestamps/, "carryRepoProfile popped required decision off compact prompt");
 });
+
+for (const agent of ["claude", "codex"]) {
+  test(agent + ": continue pairs unfinished work with its subsequent review", (t) => {
+    const { root, snoutDir, cli } = makeRepo(t);
+    writeFileSync(join(snoutDir, "config.json"), JSON.stringify({ memory: true, mode: "observe", fastHooks: false }));
+    const claude = agent === "claude";
+    const session = agent + "-review";
+    const transcript = join(root, "saved.jsonl");
+    const file = join(root, "src", "export.py");
+    const user = (text) => claude ? { type: "user", message: { content: text } }
+      : { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } };
+    const rows = [user("Finish the CSV header. Decision: Keep the export API stable."), claude
+      ? { type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: file }, id: "e" }] } }
+      : { type: "response_item", payload: { type: "custom_tool_call", name: "apply_patch", input: "*** Begin Patch\n*** Update File: src/export.py\n*** End Patch" } }];
+    const stop = () => {
+      writeFileSync(transcript, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      cli(claude ? ["stop"] : ["hook", "codex", "Stop"], {
+        cwd: root, hook_event_name: "Stop", session_id: session, transcript_path: transcript,
+      });
+    };
+    stop();
+    const [work] = listHandoffs(snoutDir);
+    const text = "Verdict: fail. Empty exports lack headers. " + "More detail. ".repeat(140) + "End marker.";
+    rows.push(user("Review the export. Keep it read-only. Do not edit any files."), claude
+      ? { type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text }] } }
+      : { type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text }] } });
+    stop();
+    stop(); // Refresh the session card without changing the two saved packets.
+    const review = listHandoffs(snoutDir).find(p => p.id === work.id + "_review");
+    const explicit = (id) => cli(["handoff", "to", agent, "--id", id, "--json"]).prompt;
+    assert.doesNotMatch(explicit(work.id), /Verdict/);
+    assert.match(explicit(review.id), /Verdict: fail/);
+    const resume = (id) => cli(claude ? ["prompt-submit"] : ["hook", "codex", "UserPromptSubmit"],
+      { cwd: root, session_id: id, prompt: "continue" }).hookSpecificOutput?.additionalContext ?? "";
+    const check = (ctx) => {
+      assert.ok(ctx.includes("id=" + work.id + " "), ctx);
+      assert.match(ctx, /Finish the CSV header/);
+      assert.match(ctx, /Keep the export API stable/);
+      assert.match(ctx, /Verdict: fail\. Empty exports lack headers/);
+      assert.doesNotMatch(ctx, /read-only|do not edit|End marker/i);
+    };
+    check(resume("fresh"));
+    writeFileSync(file, "# changed\n");
+    const drifted = resume("after-drift");
+    check(drifted);
+    assert.match(drifted, /Drift warning: .*export\.py/);
+    const replaceWork = fields => writeFileSync(join(snoutDir, "handoffs", work.id + ".json"), JSON.stringify({ ...work, ...fields }));
+    replaceWork({ sessionId: "unrelated" });
+    assert.doesNotMatch(resume("different"), /Keep the export API stable/);
+    replaceWork({ createdAt: "2000-01-01T00:00:00Z" });
+    assert.doesNotMatch(resume("expired"), /Keep the export API stable/);
+  });
+}
 
 test("UserPromptSubmit compact resume injection preserves decisions and selects decision-only checkpoints", (t) => {
   const { root, snoutDir, cli } = makeRepo(t);

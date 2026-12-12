@@ -9405,6 +9405,9 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
     return new TextDecoder().decode(Buffer.from(text3).subarray(0, width - 3), { stream: true }) + "\u2026";
   };
   const priorityLines = [...decisionLines];
+  if (resume?.review) {
+    priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip2(cleanFinding(resume.review), 240)}\``);
+  }
   if (packet.investigation) {
     const finding = cleanFinding(packet.investigation);
     const label2 = "- Prior agent finding (unverified): ";
@@ -15000,21 +15003,33 @@ function promptNotes(prompt, paths, cfg, state) {
         const ws = workingState(paths.projectDir);
         const now = Date.now();
         const newest = Date.parse(cards[0]?.updated ?? "");
-        const handoff = asksToContinue(prompt) || pathsIn(prompt).length ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
+        const continuing = asksToContinue(prompt);
+        const isReview = (p) => continuing && !!(p.auto && p.sessionId && p.investigation) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
+        const eligible = (packet, paired = false) => {
+          const at = Date.parse(packet.createdAt);
+          const sameWork = (paired || isReview(packet) || packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
+          if (packet.sessionId === state.session || !Number.isFinite(at) || at > now || now - at > LEFT_OFF_DAYS * 864e5 || at < newest && !sameWork) return false;
+          const files = packet.changedFiles.map((f) => f.path);
+          const dirty = files.some((path) => ws.dirty.has(path));
+          const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+          return (branchMatches || dirty) && !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) && continuesWork(prompt, files);
+        };
+        let handoff = continuing || pathsIn(prompt).length ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
           branch: ws.branch,
           cfg,
-          select(packet) {
-            const at = Date.parse(packet.createdAt);
-            const sameWork = (packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
-            if (packet.sessionId === state.session || !Number.isFinite(at) || at > now || now - at > LEFT_OFF_DAYS * 864e5 || at < newest && !sameWork) return false;
-            const files = packet.changedFiles.map((f) => f.path);
-            const dirty = files.some((path) => ws.dirty.has(path));
-            const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
-            return (branchMatches || dirty) && !!(dirty || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) && continuesWork(prompt, files);
-          }
+          select: (packet) => eligible(packet)
         }) : null;
         if (handoff) {
-          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty });
+          let review;
+          const latest = handoff.packet;
+          if (isReview(latest)) {
+            const work = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: latest.id.replace(/_review$/, ""), cfg });
+            if (work?.packet.auto && work.packet.sessionId === latest.sessionId && work.packet.sourceHarness === latest.sourceHarness && work.packet.branch === latest.branch && work.packet.createdAt <= latest.createdAt && eligible(work.packet, true)) {
+              handoff = work;
+              review = latest.investigation;
+            }
+          }
+          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty, review, utf8: !!review });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;

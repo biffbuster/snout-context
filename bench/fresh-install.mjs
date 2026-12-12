@@ -236,6 +236,8 @@ result.packedSuites = {};
 for (const [suite, pattern] of [
   ["catch-up"], ["compaction"], ["agents", "codex plugin: its hooks stand down"],
   ["v06-send", "explicitly selected older checkpoint"],
+  ["handoff-compact-decision"], ["squeeze"], ["mcp-trim"], ["harness"],
+  ["v071-workbench", "workbench page|brand marks|chat turn streams|Auto routes|context inspector classifies"],
 ]) {
   const receipt = packedSuite(suite + ".test.mjs", pattern);
   result.packedSuites[suite] = receipt;

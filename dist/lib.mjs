@@ -9214,6 +9214,9 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
     return new TextDecoder().decode(Buffer.from(text3).subarray(0, width - 3), { stream: true }) + "\u2026";
   };
   const priorityLines = [...decisionLines];
+  if (resume?.review) {
+    priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip2(cleanFinding(resume.review), 240)}\``);
+  }
   if (packet.investigation) {
     const finding = cleanFinding(packet.investigation);
     const label2 = "- Prior agent finding (unverified): ";

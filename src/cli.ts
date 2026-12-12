@@ -69,7 +69,7 @@ import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
-import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff } from "./context/handoff.js";
+import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff, type HandoffPacket } from "./context/handoff.js";
 import { renderRoute, routeInProject } from "./context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "./context/route-ledger.js";
 import { sendTask, type SendRequest } from "./context/send.js";
@@ -847,25 +847,36 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
         const ws = workingState(paths.projectDir);
         const now = Date.now();
         const newest = Date.parse(cards[0]?.updated ?? "");
-        const handoff = (asksToContinue(prompt) || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
-          branch: ws.branch, cfg,
-          select(packet) {
-            const at = Date.parse(packet.createdAt);
-            // These adapters refresh their card at the end of each turn. A byte-identical checkpoint
-            // keeps its original timestamp, so its own card is not evidence of newer work.
-            const sameWork = (packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
-            if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
-                now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
-            const files = packet.changedFiles.map((f) => f.path);
-            const dirty = files.some((path) => ws.dirty.has(path));
-            const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
-            return (branchMatches || dirty) &&
-              !!(dirty || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
-              continuesWork(prompt, files);
-          },
+        const continuing = asksToContinue(prompt);
+        const isReview = (p: HandoffPacket) => continuing && !!(p.auto && p.sessionId && p.investigation) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
+        const eligible = (packet: HandoffPacket, paired = false) => {
+          const at = Date.parse(packet.createdAt);
+          // Repeated Stops refresh a card even when the matching packets haven't changed.
+          const sameWork = (paired || isReview(packet) || packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
+          if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
+              now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
+          const files = packet.changedFiles.map((f) => f.path);
+          const dirty = files.some((path) => ws.dirty.has(path));
+          const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+          return (branchMatches || dirty) &&
+            !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+            continuesWork(prompt, files);
+        };
+        let handoff = (continuing || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
+          branch: ws.branch, cfg, select: packet => eligible(packet),
         }) : null;
         if (handoff) {
-          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty });
+          let review: string | undefined;
+          const latest = handoff.packet;
+          if (isReview(latest)) {
+            const work = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: latest.id.replace(/_review$/, ""), cfg });
+            if (work?.packet.auto && work.packet.sessionId === latest.sessionId && work.packet.sourceHarness === latest.sourceHarness &&
+                work.packet.branch === latest.branch && work.packet.createdAt <= latest.createdAt && eligible(work.packet, true)) {
+              handoff = work;
+              review = latest.investigation;
+            }
+          }
+          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty, review, utf8: !!review });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;

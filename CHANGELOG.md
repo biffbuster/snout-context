@@ -2,11 +2,16 @@
 
 ## 0.7.1 (unreleased)
 
-- Select a saved checkpoint with `snout handoff to <agent> --id <id>`. Invalid or missing IDs fail without silently choosing another packet.
-- Claude Code and Codex now keep separate automatic checkpoints for implementation and an explicit read-only review in the same session. Review instructions stay with that turn. Repeated Stop events reuse the matching checkpoint.
-- Compact previews prioritize decisions and a contiguous excerpt of the finding. Inspect the full stored packet with `snout handoff load --id <id> --json` when the excerpt omits detail.
-- Leave already bounded shell pipelines alone. In enforce mode, group supported native Grep rows by file and pass ambiguous context rows through unchanged.
-- Expand offline installation checks for session recovery, compaction, checkpoint selection and Codex plugin coexistence. The [measurement notes](docs/claims.md) distinguish single examples from repeated evaluations.
+### Changes since 0.7.0
+
+- Claude Code and Codex save implementation and a later read-only review separately. On an ordinary `continue`, eligible pairs show unfinished work, file drift and a review excerpt together. Review-only instructions stay with the original turn. Repeated Stop events reuse the checkpoints.
+- Select either checkpoint with `snout handoff to <agent> --id <id>`. Bad IDs fail without a fallback. Compact previews prioritize decisions and a contiguous excerpt. Inspect the saved finding with `snout handoff load --id <id> --json`.
+- The desktop harness library parses agent events, runs turns and persists thread history. The local workbench adds streaming chat, a thread rail, automatic agent selection, local provider icons and a context inspector.
+- In enforce mode, Snout can condense Git diffs, status and logs, group repeated lint and build messages, and recognize more test and PowerShell commands. Already bounded pipelines pass through. Native Grep results group by file when the rows are unambiguous.
+- Large MCP results can include an index of omitted rows. Snout ranks matches by overlap with prompt terms and surfaces errors and numeric outliers. Use the saved output to inspect omitted detail.
+- Setup automatically excludes a newly created `.snout/` through an existing writable `.git/info/exclude`, leaving tracked ignore rules untouched.
+- The package drops the System-1 provider interface, prompt coach, local embedding model, preference judge, repository map and CI audit modules. Check library imports before upgrading.
+- [Offline installation checks](docs/claims.md) now cover recovery, compaction, exact selection, default resume, Codex hook coexistence and the new workbench and output handling.
 
 ## 0.7.0 (2026-12-08)
 

@@ -543,7 +543,7 @@ export function copyHandoff(prompt: string): boolean {
  * open tasks, test status, errors, pointers) FIRST and live working-tree drift status LAST so
  * prompt-cache prefixes remain byte-identical across edits on disk.
  */
-export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxChars = 4000, resume?: { dirty: Set<string>; utf8?: boolean }): string {
+export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxChars = 4000, resume?: { dirty: Set<string>; utf8?: boolean; review?: string }): string {
   const from = [packet.sourceHarness, packet.sourceModel].filter(Boolean).join("/");
   const meta = [
     `id=${packet.id}`,
@@ -605,6 +605,9 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     return new TextDecoder().decode(Buffer.from(text).subarray(0, width - 3), { stream: true }) + "…";
   };
   const priorityLines = [...decisionLines];
+  if (resume?.review) {
+    priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip(cleanFinding(resume.review), 240)}\``);
+  }
   if (packet.investigation) {
     const finding = cleanFinding(packet.investigation);
     const label = "- Prior agent finding (unverified): ";

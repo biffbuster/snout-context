@@ -6,11 +6,11 @@
 
 **Carry decisions and review findings between coding sessions.** Snout runs locally with Claude Code, Codex, Antigravity and Gemini CLI.
 
-1. **Resume from a checkpoint.** Snout can save decisions, test results and file hashes at Stop. A compact preview can omit details. Use `snout handoff to codex --id <id>` to select a checkpoint and `snout handoff load --id <id> --json` to inspect the stored evidence and file drift.
-2. **Compare cost per solved task.** In one long Claude debugging case both arms passed. The Snout workflow used 75.2% fewer tokens and cost 61.7% less at API-equivalent prices. In a short warm-cache case, native resume cost less. In a separate Claude-to-Codex case, the fresh receiver failed without the checkpoint and passed with it, using more tokens. Each comparison had one attempt per arm.
+1. **Continue unfinished work.** If a read-only review follows implementation in the same session, start a new Claude Code or Codex session and say `continue`. When both checkpoints qualify, Snout shows the work with an excerpt of the review verdict. Review-only instructions stay with the review.
+2. **Choose the evidence.** Run `snout handoff list` and select either checkpoint with `snout handoff to codex --id <id>`. A compact preview is an excerpt. Inspect the saved packet and live drift checks with `snout handoff load --id <id> --json`.
 3. **Control large outputs.** Enforce mode can shorten logs, generated diffs and bulky tool results. Observe mode records activity without trimming.
 
-Compaction recovery works in Claude Code, Codex, and Gemini CLI. Spend & savings reporting uses real session usage records, plus an optional local workbench (`snout ui`) for live spend, handoffs, and one-click setup. See the [integration guide](docs/integrations.md) and [measurements and limitations](docs/claims.md).
+Compaction recovery works in Claude Code, Codex, and Gemini CLI. Use `snout ui` to inspect context and switch agents in a local thread. Usage reports show tokens and estimated API-equivalent costs. See the [integration guide](docs/integrations.md) and [release checks](docs/claims.md).
 
 ## Install
 
@@ -63,15 +63,15 @@ wasn't reliable enough. What has been measured, and what hasn't, is in [memory](
 keeps the gist and drops details. Snout then gives the agent the facts it recorded, taken from the
 session itself rather than summarized: the task as first asked, the latest request, your
 instructions as you typed them, the test command and how it last ended, files changed, open to-dos,
-an unresolved error and tools that were missing. That is about 500 tokens, once per compaction
+an unresolved error and tools that were missing. The note appears once per compaction
 (`snout compact note off` turns it off). `snout compact 300k` makes this project's sessions compact
-at about 300k tokens instead of near the limit (about 967K on 1M-context models); it is off by default, and `snout compact off`
+at about 300k tokens instead of near the limit; it is off by default, and `snout compact off`
 puts back what you had.
 
-**Output control.** Snout starts in observe mode. In separate Claude Code examples with one attempt per arm, enforce mode used 37.4% fewer session tokens on a noisy MCP task and 25.7% fewer on a combined coding task. The small MCP example used one extra token. These examples do not establish typical savings.
-
-Add `.snout/` to your `.gitignore`. It holds this project's session records, including the start of
-your requests ([what is stored](docs/privacy.md)).
+**Local records.** When Snout first creates `.snout/`, it adds that directory to the repository's
+local `.git/info/exclude` if the file exists and is writable. Setup leaves `.gitignore` alone.
+For an existing directory or a linked worktree, check `git check-ignore .snout/` before staging.
+The directory can contain [parts of your requests](docs/privacy.md).
 
 ## Snout in Claude Code
 
@@ -126,7 +126,7 @@ Records live in `.snout/` in each project; delete the folder to remove them. In 
 ## Docs
 
 [Quickstart](docs/quickstart.md) · [Memory](docs/memory.md) · [Integrations](docs/integrations.md) ·
-[Configuration](docs/configuration.md) · [Benchmark](docs/claims.md) ·
+[Configuration](docs/configuration.md) · [Release checks](docs/claims.md) ·
 [Privacy](docs/privacy.md) · [Troubleshooting](docs/troubleshooting.md) ·
 [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
