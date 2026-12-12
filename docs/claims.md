@@ -1,6 +1,6 @@
 # Snout 0.7.1 release claims
 
-The install check below used the clean 0.7.1 bundle at `36dab97`. The strict claims check verifies its build stamp and bundle hash.
+The install check below used the clean 0.7.1 bundle at `af2c07c`. The strict claims check verifies its build stamp and bundle hash.
 
 Compact previews are excerpts. Use `snout handoff load --id <id> --json` for the saved packet and drift checks. A saved finding can include details omitted from the preview.
 
@@ -13,11 +13,11 @@ Offline fixtures cover ordinary `continue` after implementation and review. Neit
 
 ## Fresh install
 
-All 21 checks passed with Node 24 on Windows. The test packs `usesnout@0.7.1`, installs it offline in an empty home, verifies the installed CLI version, plugin manifests, Codex MCP pin, and byte-identical bundle hash, exercises the shipped Claude Code hooks and `snout init codex` with stand-in sessions, and runs both the Antigravity (13/13) and Gemini CLI (10/10) continuity suites against the packed install.
+All 26 checks passed with Node 24 on Windows. The test installed the packed `usesnout@0.7.1` offline in an empty home. It verified the CLI version, plugin manifests, Codex MCP pin and byte-identical CLI bundle, then exercised the shipped Claude Code hooks and `snout init codex` with stand-in sessions.
 
 - The package starts in observe mode. The session-start hint appears and automatic notes stay hidden.
 - With enforce and notes enabled, Claude Code and Codex receive the verified test command and its source.
 - Antigravity (13/13) and Gemini CLI (10/10) pass all packed continuity fixtures with zero failures or skips.
 - No hook failed or wrote to stderr. The local index stayed in the config folder.
 
-Rows are in `fresh-install-1797033683266.json`. Additional packed tests cover session recovery, compaction, exact checkpoint selection and Codex plugin coexistence.
+The [install receipt](../bench/ab-results/fresh-install-1797043008077.json) includes 16 handoff tests. Claude Code and Codex fixtures both recovered the work and review excerpt on `continue`, kept exact-ID previews separate and flagged a changed file. Other packed tests cover recovery, compaction, Codex plugin coexistence, shell and MCP output, local Git exclusion, the harness library and the workbench.
