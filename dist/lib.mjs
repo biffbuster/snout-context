@@ -6086,6 +6086,11 @@ var DECISION_SENTENCE = /^(?:(?:please|also|and|so|note|remember)[,:]?\s+)*(?:we
 var MAX_DECISIONS = 6;
 var REVIEW_REQUEST = /(?:^|[.!?:]\s+)((?:(?:please|independently|now|then|(?:can|could|would) you)\s+)*(?:review|verify|audit)\b)/i;
 var READ_ONLY_REVIEW = /\bread[- ]only\b|\b(?:without (?:editing|modifying|changing)|(?:do not|don['’]t) (?:edit|modify|change))(?: (?:any files|files|anything|the (?:code|workspace|worktree)))?(?=[.!?,;:]|$)/i;
+function readOnlyReview(request) {
+  const review = REVIEW_REQUEST.exec(request);
+  const task = review && request.slice(review.index + review[0].length - review[1].length);
+  return task && READ_ONLY_REVIEW.test(task) ? task : void 0;
+}
 function instructions(request, additionalRule) {
   return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) => x.length >= 15 && x.length <= 300 && !x.endsWith("?") && (INSTRUCTION.test(x) || additionalRule?.test(x)) && !stopsSession(x));
 }
@@ -6129,9 +6134,8 @@ function factsFromClaudeRows(lines, projectDir, first, additionalRule) {
       const request = requestText(text3.replace(/<issue>[\s\S]*?(<\/issue>|$)/g, " "));
       if (request) {
         facts.request = oneLine(request, 400);
-        const review = REVIEW_REQUEST.exec(request);
-        const reviewTask = review && request.slice(review.index + review[0].length - review[1].length);
-        facts.review = reviewTask && READ_ONLY_REVIEW.test(reviewTask) ? { request: reviewTask, rules: instructions(reviewTask, additionalRule), decisions: decisionSentences(reviewTask), changed: [] } : void 0;
+        const reviewTask = readOnlyReview(request);
+        facts.review = reviewTask ? { request: reviewTask, rules: instructions(reviewTask, additionalRule), decisions: decisionSentences(reviewTask), changed: [] } : void 0;
         facts.said = [...facts.said ?? [], oneLine(request, 2e3)].slice(-SAID);
         if (facts.review) continue;
         facts.goal ??= oneLine(request, GOAL_CHARS);
@@ -8741,6 +8745,7 @@ function carryRepoProfile(projectDir, snoutDir, context, cfg, maxTokens = 449, i
     verifiedCommands: profile.verifiedCommands.filter((c) => !context.includes(c.command)),
     gotchas: includeGotchas ? profile.gotchas.filter((g) => {
       if (context.includes(g)) return false;
+      if (/^(?:(?:do not|don['’]t) (?:edit|modify|change)(?: (?:any files|files|anything|the (?:code|workspace|worktree)))?|keep (?:it|the (?:workspace|worktree)) read[- ]only)(?=[.!?,;:]|$)/i.test(g)) return false;
       const recovery = /^(.*?) failed; (.*?) later passed\.$/.exec(g);
       return !(recovery && context.includes(recovery[1]) && context.includes(recovery[2]) && /\b(?:PASS|passed)\b/.test(context));
     }) : []
@@ -9159,6 +9164,67 @@ function prepareHandoff(paths, cfg, request) {
   }, { cfg });
   return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg, snoutDir);
 }
+function evidenceExcerpt(text3, budget, size) {
+  const list = /(?<=[.!?] )[*# ]*(?:how to )?(?:verify|validate|verification|validation|reproduc(?:e|tion)|test plan)\b[^.!?]{0,100}?:[* ]+(?=1[.)] )/i.exec(text3);
+  const split = (s) => s.split(/(?<=[.!?])\s+/);
+  let sentences = split(text3);
+  let firstStep = -1;
+  if (list) {
+    const steps = [];
+    for (const part of text3.slice(list.index + list[0].length).split(/ (?=\d{1,2}[.)] (?!\d{1,2}[.)] ))/)) {
+      if (Number.parseInt(part, 10) === steps.length + 1) steps.push(part);
+      else steps[steps.length - 1] += " " + part;
+    }
+    if (steps.length > 1) {
+      sentences = split(text3.slice(0, list.index).trimEnd());
+      sentences.push(list[0].trimEnd());
+      firstStep = sentences.length;
+      sentences.push(...steps);
+    }
+  }
+  const reference = /\b[\w.-]{1,80}[\\/][\w.-]+|\b[\w-]+\.\w+:\d+/;
+  const cues = [
+    /\b(?:verdict|confirmed|blocker|reproduced|pass(?:ed)?|fail(?:ed)?)\b/i,
+    reference,
+    /\b(?:cause|because|due to|caused by|root cause|reason)\b/i,
+    /\b(?:verify|validate|verification|validation|reproduce|test by|check by|to check)\b/i,
+    /\b(?:expected|expect|must equal|assert)\b/i,
+    /\b(?:too|as well|mismatch\w*|unless|except|otherwise|however)\b/i,
+    /\b(?:edge case|corner case|boundary|contrast|caveat|regression)\b/i,
+    /\b(?:did not|didn't|not run|untested|unverified)\b/i,
+    /\b(?:also|likewise)\b/i,
+    /\bshould\b/i
+  ];
+  const chosen = /* @__PURE__ */ new Set();
+  const gap = " \u2026 ";
+  let remaining = budget - size("\u2026");
+  function take(i) {
+    if (i < 0 || i === firstStep - 1 || chosen.has(i)) return;
+    const cost = size(sentences[i]) + (chosen.size ? size(gap) : 0);
+    if (cost > remaining) return;
+    chosen.add(i);
+    remaining -= cost;
+  }
+  take(0);
+  if (!chosen.size) return;
+  if (firstStep > 0) {
+    take(sentences.findIndex((s) => reference.test(s)));
+    take(1);
+    take(firstStep);
+    if (chosen.has(firstStep)) take(firstStep + 1);
+    for (const heading of [/^[*# ]*(?:root )?cause:/i, /^[*# ]*edge cases?:/i]) {
+      const i = sentences.findIndex((s) => heading.test(s));
+      take(i);
+      if (chosen.has(i) && i + 1 < sentences.length) take(i + 1);
+    }
+  }
+  for (const cue of cues) take(sentences.findIndex((s) => cue.test(s)));
+  if (chosen.size < 2) return;
+  for (const i of [...chosen]) if (i + 1 < sentences.length) take(i + 1);
+  const indices = [...chosen].sort((a, b) => a - b);
+  if (indices.at(-1) === indices.length - 1) return;
+  return indices.map((n, i) => (i === 0 ? "" : n === indices[i - 1] + 1 ? " " : gap) + sentences[n]).join("") + (indices.at(-1) === sentences.length - 1 ? "" : "\u2026");
+}
 function renderHandoff(packet, drift, maxChars = 4e3, resume) {
   const from = [packet.sourceHarness, packet.sourceModel].filter(Boolean).join("/");
   const meta = [
@@ -9180,7 +9246,8 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
     }
   }
   const detailLines = [];
-  const constraints = resume ? packet.hardConstraints.filter((c) => !packet.objective.includes(c)) : packet.hardConstraints;
+  const review = /^ho_auto_[a-f0-9]{32}_review$/.test(packet.id) || packet.investigation && readOnlyReview(packet.objective);
+  const constraints = resume ? packet.hardConstraints.filter((c) => !review && !packet.objective.includes(c)) : packet.hardConstraints;
   if (constraints.length) {
     detailLines.push("- Hard constraints (verbatim):");
     for (const c of constraints) detailLines.push(`  - ${c}`);
@@ -9203,7 +9270,8 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
   if (packet.nextPointers.length) {
     detailLines.push(`- Next pointers: ${packet.nextPointers.join(", ")}`);
   }
-  const reserve = Math.min(250, Math.floor(maxChars / 4));
+  const noDrift = !packet.changedFiles.length && !packet.branch && !packet.baseCommit && !drift?.driftedFiles.length && !drift?.branchChanged && !drift?.commitChanged;
+  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(250, Math.floor(maxChars / 4));
   const bodyBudget = maxChars - reserve;
   const size = (s) => resume?.utf8 ? Buffer.byteLength(s) : s.length;
   const clip2 = (text3, width) => {
@@ -9222,8 +9290,9 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
     const label2 = "- Prior agent finding (unverified): ";
     const fixedSize = size([headLine, ...priorityLines, label2 + "``"].join("\n"));
     const available = resume ? bodyBudget - fixedSize : 240;
-    let excerpt = finding;
-    if (size(finding) > available) {
+    const selected = resume?.utf8 && size(finding) > available ? evidenceExcerpt(finding, available, size) : void 0;
+    let excerpt = selected ?? finding;
+    if (!selected && size(finding) > available) {
       const prefix = clip2(finding, available).slice(0, -1);
       const clauseEnds = [...prefix.matchAll(/[.!?:;,](?=\s)/g)];
       const lastClause = clauseEnds.at(-1);
@@ -9239,7 +9308,7 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
       priorityLines.push(label2 + "`" + excerpt + "`");
     }
   }
-  const objective = /^ho_auto_[a-f0-9]{32}_review$/.test(packet.id) ? "" : `- It was asked: "${packet.objective}"`;
+  const objective = review ? "" : `- It was asked: "${packet.objective}"`;
   const lines = resume ? [headLine, ...priorityLines, ...objective ? [objective] : [], ...detailLines] : [headLine, `- Objective: ${packet.objective}`, ...detailLines, ...priorityLines];
   if (!resume && packet.changedFiles.length) {
     lines.push(`- Changed files: ${packet.changedFiles.map((f) => f.path).join(", ")}`);

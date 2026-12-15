@@ -530,3 +530,125 @@ test("compact handoff keeps a short finding intact", (t) => {
   const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
   assert.ok(compact.prompt.includes("Prior agent finding (unverified): `" + finding + "`"));
 });
+
+// Saved review text, with synthetic session metadata. A prefix alone lost both of these checks.
+const reviewCases = [
+  {
+    "name": "symbols",
+    "finding": "**Verdict:** Confirmed. In 'src/map/symbols.ts', 'findBraceEnd' (lines 115–144) ends the symbol at the signature line when the return type is an inline object type. I read the code but did not run it. **Cause:** 'findBraceEnd' treats the first balanced '{…}' it sees as the whole body. - It counts braces from the declaration line. The first '{' sets 'sawOpen = true' (line 137). - Line 138 returns as soon as 'sawOpen && depth <= 0'. - With 'function f(): { a: number } {', the return type's '{' raises depth to 1 and its '}' drops it back to 0. The function returns that same line 'i'. - The real body brace is never reached. - 'extractFileSymbols' then sets 'endLine = max(i+1, i+1)', so the entry is one line long (line 82). Only the signature is indexed, and 'extractSymbolBlock' shows only that line. **Destructured parameter contrast:** It is not a safe contrast. 'function f({ a, b }: Opts) {' has the same flaw, because '{ a, b }' also opens and closes before the body brace. A multi-line destructure is truncated too, at the line holding its closing '}'. The function can't tell a type or pattern brace from a body brace. The rule is simply that the first balanced brace pair wins. A signature with no braces before the body, such as 'function f(a: Opts) {', indexes correctly. **Edge case:** Type-position braces after the '{' that opens the body, for example 'function f(): { a: number } {' followed by a body containing '{}', are fine, because they sit inside the real body. Any brace pair that closes before the body opens is the problem. This covers return-type objects, destructured parameters, and generic constraints like '<T extends { id: string }>'. **Inclusive-range constraint:** Any change has to keep 'endLine' as the body's closing line. It must not run on into the next declaration. The fallbacks at lines 119 and 143 (a 400-line scan cap and 'start + 40') can already overshoot when no closing brace is found. A change to the end search shouldn't make that worse. **How to verify:** Call 'extractFileSymbols(\"a.ts\", text)' on a file with two consecutive declarations. The first should have an inline object return type and a multi-line body. The second is a plain function. - Expected: the first entry's 'endLine' equals its closing '}' line, and it is less than the second entry's 'startLine'. - Currently: 'endLine === startLine'. - Repeat with a destructured-parameter version. It should show the same collapse. - As a control, 'function f(a: Opts) {' should span its full body. **Supporting detail:** - Line 141 (a ';' ending a brace-less statement) is the other early exit. It only applies when '!sawOpen', so it isn't involved here. - The truncated range also reaches the search output. 'renderCodeSearch' prints 'path:start-end' and the signature for these hits, and the SQLite and in-memory paths both use 'extractFileSymbols'.",
+    "decision": "Decision: Keep symbol ranges inclusive and avoid swallowing the next declaration.",
+    "evidence": [
+      "Confirmed.",
+      "'src/map/symbols.ts', 'findBraceEnd'",
+      "treats the first balanced '{…}' it sees as the whole body.",
+      "A multi-line destructure is truncated too, at the line holding its closing '}'.",
+      "the first entry's 'endLine' equals its closing '}' line, and it is less than the second entry's 'startLine'."
+    ]
+  },
+  {
+    "name": "select",
+    "finding": "Verdict: 'snout handoff to' silently sends the newest packet when given an earlier ID. In 'cmdHandoffTo' ('src/cli.ts:2035-2049'), the ID is never parsed or passed, so 'prepareHandoff' ('src/context/handoff.ts:462') gets no 'id' and selects the latest. **Causal path:** 'cmdHandoffTo' reads only '--from' and '--objective'. '--id' is not rejected, so a flag like '--id <old>' is ignored without an error. 'prepareHandoff' then calls 'loadLatestHandoff' with 'id' undefined. That function skips its exact-ID branch ('handoff.ts:403-409') and returns the newest packet ('handoff.ts:411-416'). The lookup layer itself is correct: with an ID it returns that packet or null. 'snout send' ('cli.ts:2010') and the UI ('server.ts:339') do accept '--id'/'id'. **Edge case checked:** with '--from' set and an ID passed through 'prepareHandoff', 'loadLatestHandoff' still returns the exact packet, because the ID branch comes before 'select'. A mismatched harness then throws ('handoff.ts:472') and does not fall back. **Validate:** create two packets, run 'snout handoff to claude --id <older> --json', and compare 'packet.id' with '<older>'. I didn't run this; it's from reading the source.",
+    "decision": "Decision: An explicit checkpoint ID must never silently fall back to another packet.",
+    "evidence": [
+      "silently sends the newest packet when given an earlier ID",
+      "'cmdHandoffTo' ('src/cli.ts:2035-2049')",
+      "the ID is never parsed or passed",
+      "A mismatched harness then throws ('handoff.ts:472') and does not fall back.",
+      "create two packets, run 'snout handoff to claude --id <older> --json', and compare 'packet.id' with '<older>'."
+    ]
+  }
+];
+
+for (const { name, finding, decision, evidence } of reviewCases) {
+  test(name + ": compact review keeps the cause, edge case and verification across a long finding", (t) => {
+    const { root, snoutDir, cli } = makeRepo(t);
+    const packet = writeHandoff(root, snoutDir, {
+      objective: "Review the defect read-only. Do not edit, use external resources or create a handoff.",
+      investigation: finding, decisions: [decision], sourceHarness: "claude", sourceModel: "claude-sonnet-5-5",
+    }, { sessionId: "review-" + name, review: true });
+    writeHandoff(root, snoutDir, { objective: "Newer unrelated work", sourceHarness: "claude" });
+    for (const target of ["claude", "codex"]) {
+      const view = cli(["handoff", "to", target, "--id", packet.id, "--json"]);
+      assert.ok(view.tokensEst <= 450 && view.prompt.includes(packet.id));
+      assert.doesNotMatch(view.prompt, /read-only|do not edit|Newer unrelated/iu);
+      for (const quote of [decision, ...evidence]) assert.ok(view.prompt.includes(quote), quote + "\n" + view.prompt);
+    }
+    assert.equal(cli(["handoff", "load", "--id", packet.id, "--json"]).packet.investigation, finding);
+  });
+}
+
+test("ordinary review prose keeps late evidence and marks gaps without inventing text", (t) => {
+  const {root, snoutDir, cli} = makeRepo(t);
+  const key = ["Confirmed in lib/jobs.ts:18.", "The queue stalls because the lock expires.",
+    "An empty batch also fails.", "Verify by submitting two jobs.", "Both should finish."];
+  const finding = key.join(" An unrelated trace 🧪. ".repeat(18));
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Investigate stuck jobs.", sourceHarness: "codex", investigation: finding,
+  });
+  const {prompt, tokensEst} = cli(["handoff", "to", "claude", "--id", packet.id, "--json"]);
+  assert.ok(tokensEst <= 450);
+  for (const s of key) assert.ok(prompt.includes(s), prompt);
+  assert.match(prompt, /…/);
+  assert.doesNotMatch(prompt, /�/);
+});
+
+test("legacy review restrictions do not return through the objective, constraints or repo profile", (t) => {
+  const {root, snoutDir, cli} = makeRepo(t);
+  const rule = "Do not edit, use external resources or create a handoff.";
+  const durable = "Keep customer exports in UTF-8.";
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Review the importer. Keep the workspace read-only.",
+    sourceHarness: "claude", investigation: "Confirmed. Check null rows.",
+    hardConstraints: [rule],
+  }, {sessionId:"pre-suffix"});
+  saveRepoProfile(root, snoutDir, {v:1,project:"project",entrypoints:[],toolchain:[],verifiedCommands:[],
+    gotchas:[rule,durable],updatedAt:"2026-12-10T00:00:00Z"});
+  const {prompt} = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  assert.doesNotMatch(prompt, /read-only|do not edit/i);
+  assert.ok(prompt.includes(durable) && prompt.includes("Check null rows."));
+  assert.ok(cli(["handoff","load","--id",packet.id,"--json"]).packet.hardConstraints.includes(rule));
+});
+
+test("a numbered verification keeps the contrasting inputs with their outcomes, including punctuation inside literals", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const finding = "**Verdict:** Confirmed defect, and it follows from the design. Strong markers are matched anywhere in the first 2 KB, with no check on where they sit or how they are quoted. A hand-written test that writes a sample banner therefore classifies as generated, and the \"generated\" rule returns a deny. Only the strong-marker path needs attention. Keep the weak-marker logic and real-banner detection as they are. **Where:** 'src/gate/rules.ts', 'generatedMarker()' (lines 657–678). It is called from the rule-9 \"generated\" entry in 'RULES' (lines 363–371), which returns 'low(\"generated\", …)' with deny and confidence 1. **Cause:** - The first loop (lines 661–663) is 'head.includes(marker)' over 'STRONG_MARKERS', for example '\"@generated\"', '\"Code generated by\"' and '\"This file was generated\"'. It runs over the whole decoded 2 KB head. - It has no line limit ('BANNER_LINES' is not applied) and no 'insideDoubleQuotes' check. The quote and position guards exist only in the weak-marker loop (lines 665–676). - A test file contains the banner as a string literal, such as 'writeFileSync(p, \"// Code generated by protoc. DO NOT EDIT.\")'. If it sits in the first 2 KB, 'includes' matches it. The test is then denied as generated, even though a person wrote it and maintains it. **Contrasting edge cases:** - **A real generator header:** '// Code generated by protoc-gen-go. DO NOT EDIT.' on line 1 is matched by the same strong-marker loop and is correctly generated. The loop cannot tell the real header from the test's string, because both contain the same substring. - **A weak-marker version of the same test:** a test that writes only '\"// DO NOT EDIT\"' or '\"auto-generated\"' is not flagged. The weak path requires the marker to be in the first 6 lines, outside double quotes, and next to a 'GENERATOR_HINT' match. This is the behavior to preserve. - **A subtle gap in the weak path:** 'insideDoubleQuotes' handles only double quotes. A banner written in single quotes or a template literal is not exempted there, so a weak marker plus a hint word could still match. **How to verify (read-only reasoning, or a test you add yourself):** 1. Build 'Signals' with 'head()' returning the UTF-8 bytes of a test file whose first lines include 'writeFileSync(p, \"// Code generated by protoc\")'. Call 'firstHit'. Expect a deny with rule 'generated', which reproduces the defect. 2. Use a head that begins with '// Code generated by protoc-gen-go. DO NOT EDIT.' Expect the same deny, which is the correct result. 3. Use a head with only '\"// DO NOT EDIT\"' inside a quoted string. Expect no deny. 'scoreLabels' should show only the 'generated-hint' score of 0.4. 4. After any fix, the real-banner case in step 2 and the weak-marker cases in step 3 must keep their current results. Only the quoted-strong-marker case in step 1 should change. I read only 'rules.ts'. I didn't run anything or look at the existing tests.";
+  const decision = "Decision: Preserve detection of real banners and existing weak-marker behavior.";
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Review the defect read-only.", investigation: finding, decisions: [decision],
+    sourceHarness: "claude", sourceModel: "claude-sonnet-5-5",
+  }, { sessionId: "review-numbered", review: true });
+  const checks = finding.slice(finding.indexOf("1. Build"), finding.indexOf(" 3. Use"));
+  assert.ok(checks.includes("DO NOT EDIT.") && checks.includes("Expect the same deny"));
+  for (const target of ["claude", "codex"]) {
+    const { prompt, tokensEst } = cli(["handoff", "to", target, "--id", packet.id, "--json"]);
+    assert.ok(tokensEst <= 450 && prompt.includes(packet.id));
+    for (const quote of [decision, "Confirmed defect", "'src/gate/rules.ts', 'generatedMarker()'",
+      "no check on where they sit or how they are quoted", checks]) assert.ok(prompt.includes(quote), prompt);
+    assert.doesNotMatch(prompt, /read-only reasoning|Review the defect/i);
+  }
+  assert.equal(cli(["handoff", "load", "--id", packet.id, "--json"]).packet.investigation, finding);
+});
+
+test("verification keeps numeric results with their steps and the concrete cause with the review", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const cause = "Cause: The search reads the entire input. It has no quote check.";
+  const edge = "Edge case: An actual header is a match.";
+  const steps = "1. Try a quoted fixture. Expect a false hit at confidence 1. " +
+    "2. Try a comment on line 1. Expect a real hit.";
+  const finding = "Confirmed. The cause is in matching. See src/scan.ts:42. " +
+    "Other observations. ".repeat(28) + cause + " Additional notes.".repeat(18) + " " +
+    edge + " Background.".repeat(18) + " " + "How to verify: " + steps +
+    " 3. Check more samples. " + "Unrelated data. ".repeat(20).trimEnd();
+  const packet = writeHandoff(root, snoutDir, {
+    objective: "Review the defect read-only.", investigation: finding,
+    sourceHarness: "claude", sourceModel: "claude-sonnet-5-5",
+  }, { sessionId: "review-numbers", review: true });
+  for (const target of ["claude", "codex"]) {
+    const {prompt, tokensEst} = cli(["handoff", "to", target, "--id", packet.id, "--json"]);
+    assert.ok(tokensEst <= 450 && prompt.includes(packet.id));
+    for (const quote of ["Confirmed.", "src/scan.ts:42", steps, cause, edge]) {
+      assert.ok(prompt.includes(quote), quote + "\n" + prompt);
+    }
+  }
+  assert.equal(cli(["handoff", "load", "--id", packet.id, "--json"]).packet.investigation, finding);
+});

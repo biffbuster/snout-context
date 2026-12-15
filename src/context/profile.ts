@@ -252,7 +252,9 @@ export function carryRepoProfile(projectDir: string, snoutDir: string, context: 
   const missing = { ...profile, toolchain: [], packageManager: undefined, entrypoints: [],
     verifiedCommands: profile.verifiedCommands.filter((c) => !context.includes(c.command)),
     gotchas: includeGotchas ? profile.gotchas.filter((g) => {
+      // Early review captures persisted one-turn workspace restrictions as profile notes.
       if (context.includes(g)) return false;
+      if (/^(?:(?:do not|don['’]t) (?:edit|modify|change)(?: (?:any files|files|anything|the (?:code|workspace|worktree)))?|keep (?:it|the (?:workspace|worktree)) read[- ]only)(?=[.!?,;:]|$)/i.test(g)) return false;
       const recovery = /^(.*?) failed; (.*?) later passed\.$/.exec(g);
       return !(recovery && context.includes(recovery[1]!) && context.includes(recovery[2]!) && /\b(?:PASS|passed)\b/.test(context));
     }) : [] };

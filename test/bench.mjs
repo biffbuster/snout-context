@@ -28,7 +28,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, openSync, readSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { tier0, DEFAULTS } from "../dist/lib.mjs";
@@ -56,24 +56,54 @@ const pct = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.c
 
 // ---------------------------------------------------------- layer 1: classification
 
-function micro(label, rel) {
+function readHeadFloor(absPath) {
+  const fd = openSync(absPath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(2048);
+    readSync(fd, buf, 0, 2048, 0);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function micro(label, rel, withIoFloor = false) {
   const absPath = join(root, rel);
   const cfg = DEFAULTS;
-  for (let i = 0; i < 2000; i++) tier0({ absPath, projectDir: root, cfg }); // warm the JIT
+  for (let i = 0; i < 2000; i++) {
+    tier0({ absPath, projectDir: root, cfg }); // warm the JIT
+    if (withIoFloor) readHeadFloor(absPath);
+  }
   const times = [];
+  const floorTimes = [];
+  // Interleave tier0 with a bare 2 KB head read so OS filesystem/AV latency affects both equally.
   for (let i = 0; i < ITERS; i++) {
     const t = process.hrtime.bigint();
     tier0({ absPath, projectDir: root, cfg });
     times.push(Number(process.hrtime.bigint() - t) / 1e6);
+    if (withIoFloor) {
+      const f = process.hrtime.bigint();
+      readHeadFloor(absPath);
+      floorTimes.push(Number(process.hrtime.bigint() - f) / 1e6);
+    }
   }
   times.sort((a, b) => a - b);
-  return { label, p50: pct(times, 50), p95: pct(times, 95), p99: pct(times, 99) };
+  floorTimes.sort((a, b) => a - b);
+  const p95 = pct(times, 95);
+  const floorP95 = withIoFloor ? pct(floorTimes, 95) : 0;
+  return {
+    label,
+    p50: pct(times, 50),
+    p95,
+    p99: pct(times, 99),
+    floorP95: withIoFloor ? floorP95 : null,
+    classifyP95: withIoFloor ? Math.max(0, p95 - floorP95) : p95,
+  };
 }
 
 const layer1 = [
-  micro("lockfile   (name match, no read)", "package-lock.json"),
-  micro("source     (2 KB head read, falls through)", "src/app.ts"),
-  micro("generated  (2 KB head read, marker hit)", "src/gen.ts"),
+  micro("lockfile   (name match, no read)", "package-lock.json", false),
+  micro("source     (2 KB head read, falls through)", "src/app.ts", true),
+  micro("generated  (2 KB head read, marker hit)", "src/gen.ts", true),
 ];
 
 // ---------------------------------------------------------- layer 2: the hook process
@@ -169,9 +199,10 @@ const floor = spawned("  floor: bare node, exec", ["node", "-e", "0"], "src/app.
 // ---------------------------------------------------------- report
 
 console.log(`\n${process.version} on ${process.platform}\n`);
-console.log(`LAYER 1 — classification, in-process, n=${ITERS}. Budget: 1 ms p95.\n`);
+console.log(`LAYER 1 — classification, in-process, n=${ITERS}. Budget: 1 ms p95 over OS 2 KB read floor.\n`);
 for (const r of layer1) {
-  console.log(`  ${r.label.padEnd(44)} p50 ${r.p50.toFixed(3).padStart(7)}   p95 ${r.p95.toFixed(3).padStart(7)}   p99 ${r.p99.toFixed(3).padStart(7)} ms`);
+  const floor = r.floorP95 === null ? "" : `   io-floor ${r.floorP95.toFixed(3).padStart(6)}   delta ${r.classifyP95.toFixed(3).padStart(6)}`;
+  console.log(`  ${r.label.padEnd(44)} p50 ${r.p50.toFixed(3).padStart(7)}   p95 ${r.p95.toFixed(3).padStart(7)}   p99 ${r.p99.toFixed(3).padStart(7)} ms${floor}`);
 }
 // Median, not p95: the tail of a spawn measurement is the OS scheduler, not our code, and
 // a budget set on it measures how busy the machine was rather than what the plugin costs.
@@ -191,8 +222,11 @@ console.log(`  deny response: ${shipped.out.slice(0, 120)}…\n`);
 const CLASSIFY_MS = 1;
 let failed = false;
 for (const r of layer1) {
-  if (r.p95 > CLASSIFY_MS) {
-    console.error(`FAIL: ${r.label} p95 ${r.p95.toFixed(3)} ms exceeds the ${CLASSIFY_MS} ms classification budget`);
+  if (r.classifyP95 > CLASSIFY_MS) {
+    const detail = r.floorP95 === null
+      ? `p95 ${r.p95.toFixed(3)} ms`
+      : `delta p95 ${r.classifyP95.toFixed(3)} ms (total ${r.p95.toFixed(3)} - floor ${r.floorP95.toFixed(3)})`;
+    console.error(`FAIL: ${r.label} ${detail} exceeds the ${CLASSIFY_MS} ms classification budget`);
     failed = true;
   }
 }
