@@ -67,6 +67,8 @@ export interface Config {
   importGithub?: boolean;
   /** Blocking hooks call a long-running `snout serve` over HTTP instead of starting Node each time. Default on; false keeps command hooks. */
   fastHooks?: boolean;
+  /** Local multiplayer peer sync: inject bounded (<= 150 tokens) peer delta cards across local agents ("all" also includes parallel same-agent sessions). Default on. */
+  peerSync?: boolean | "all";
   /**
    * Phase 1+ keys. They are declared so the shape is stable and a user's file survives an
    * upgrade, but NOTHING reads them yet. They are omitted from the defaults written to
@@ -257,6 +259,9 @@ export function loadConfig(paths: Paths, opts: { readOnly?: boolean; userFile?: 
   if (process.env.SNOUT_MEMORY_RECENT === "1" || process.env.SNOUT_MEMORY_RECENT === "0") cfg.memoryRecent = process.env.SNOUT_MEMORY_RECENT === "1";
   if (process.env.SNOUT_MEMORY_LEFTOFF === "1" || process.env.SNOUT_MEMORY_LEFTOFF === "0") cfg.memoryLeftOff = process.env.SNOUT_MEMORY_LEFTOFF === "1";
   if (process.env.SNOUT_MEMORY_COMPACT === "1" || process.env.SNOUT_MEMORY_COMPACT === "0") cfg.memoryCompact = process.env.SNOUT_MEMORY_COMPACT === "1";
+  if (process.env.SNOUT_PEER_SYNC === "1" || process.env.SNOUT_PEER_SYNC === "0") cfg.peerSync = process.env.SNOUT_PEER_SYNC === "1";
+  else if (process.env.SNOUT_PEER_SYNC === "off") cfg.peerSync = false;
+  else if (process.env.SNOUT_PEER_SYNC === "all") cfg.peerSync = "all";
 
   return cfg;
 }

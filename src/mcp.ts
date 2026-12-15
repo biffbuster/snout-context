@@ -436,6 +436,13 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
       decisions: strArr(args.decisions),
       triedAndFailed: strArr(args.tried_and_failed),
       nextPointers: strArr(args.next_pointers),
+      evidence: {
+        ...(typeof args.verdict === "string" ? { verdict: args.verdict } : {}),
+        ...(strArr(args.locations)?.length ? { locations: strArr(args.locations) } : {}),
+        ...(typeof args.root_cause === "string" ? { rootCause: args.root_cause } : {}),
+        ...(strArr(args.edge_cases)?.length ? { edgeCases: strArr(args.edge_cases) } : {}),
+        ...(typeof args.verify_cmd === "string" ? { verifyCmd: args.verify_cmd } : {}),
+      },
     }, { cfg });
     const hashes = packet.changedFiles.filter((f) => f.sha256).length;
     return `Saved handoff ${packet.id}${packet.branch ? ` (branch ${packet.branch})` : ""} with ${hashes} hashed file ref${hashes === 1 ? "" : "s"}.`;

@@ -39,6 +39,14 @@ export interface HandoffTestStatus {
   passed: boolean;
 }
 
+export interface HandoffEvidence {
+  verdict?: string;
+  locations?: string[];
+  rootCause?: string;
+  edgeCases?: string[];
+  verifyCmd?: string;
+}
+
 export interface HandoffPacket {
   v: 2;
   id: string;
@@ -51,6 +59,7 @@ export interface HandoffPacket {
   sessionId?: string;
   objective: string;
   investigation?: string;
+  evidence?: HandoffEvidence;
   hardConstraints: string[];
   changedFiles: HandoffFileRef[];
   testStatus?: HandoffTestStatus;
@@ -64,6 +73,7 @@ export interface HandoffPacket {
 export interface HandoffInput {
   objective: string;
   investigation?: string;
+  evidence?: HandoffEvidence;
   sourceHarness?: string;
   sourceModel?: string;
   branch?: string;
@@ -218,6 +228,64 @@ function makeId(now = new Date()): string {
   return `ho_${stamp}_${randomBytes(3).toString("hex")}`;
 }
 
+function normalizeEvidence(raw?: HandoffEvidence): HandoffEvidence | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const verdict = typeof raw.verdict === "string" ? cleanText(raw.verdict, 240).trim() : "";
+  const rootCause = typeof raw.rootCause === "string" ? cleanText(raw.rootCause, 360).trim() : "";
+  const verifyCmd = typeof raw.verifyCmd === "string" ? cleanText(raw.verifyCmd, 180).trim() : "";
+  const locations = cleanList(raw.locations, 6, 160);
+  const edgeCases = cleanList(raw.edgeCases, 4, 220);
+  const out: HandoffEvidence = {
+    ...(verdict ? { verdict } : {}),
+    ...(locations.length ? { locations } : {}),
+    ...(rootCause ? { rootCause } : {}),
+    ...(edgeCases.length ? { edgeCases } : {}),
+    ...(verifyCmd ? { verifyCmd } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Deterministically extracts structured evidence fields from a labeled review or diagnosis note.
+ * Keeps `evidence` concise and verifiable without inventing text; returns undefined for plain prose.
+ */
+export function extractStructuredEvidence(text: string): HandoffEvidence | undefined {
+  const clean = cleanFinding(text);
+  if (!clean) return undefined;
+  const section = (heading: RegExp, maxLen: number): string | undefined => {
+    const m = heading.exec(clean);
+    if (!m) return undefined;
+    const after = clean.slice(m.index + m[0].length).trim();
+    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|#{1,4}\s+[A-Z])/);
+    const body = (stop > 0 ? after.slice(0, stop) : after).replace(/^[-*]\s+/, "").trim();
+    if (!body) return undefined;
+    const sentences = body.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+    return cleanText(sentences, maxLen).trim() || undefined;
+  };
+  const verdict = section(/(?:^|\s)\*{0,2}Verdict:?\*{0,2}:?\s+/i, 240);
+  const rootCause = section(/(?:^|\s)\*{0,2}(?:Root cause|Cause|Causal path):?\*{0,2}:?\s+/i, 360);
+  const edgeRaw = section(/(?:^|\s)\*{0,2}(?:Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}):?\*{0,2}:?\s+/i, 220);
+  const verifyRaw = section(/(?:^|\s)\*{0,2}(?:Verify|Verification command|How to verify[^:*]{0,40}):?\*{0,2}:?\s+/i, 180);
+  const locMatches = [...clean.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)]
+    .map((m) => m[1]!)
+    .filter((p) => !/^https?:\/\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const locations = [...new Set(locMatches)].slice(0, 6);
+  const cmdMatch = verifyRaw && (
+    /'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,120})'/.exec(verifyRaw)?.[1] ??
+    /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,120}?)(?=\.\s|[!?\n]|$)/.exec(verifyRaw)?.[1]
+  );
+  const verifyCmd = cmdMatch ? cleanText(cmdMatch, 180) : verifyRaw;
+  const filled = [verdict, rootCause, edgeRaw, verifyCmd, locations.length ? "loc" : ""].filter(Boolean).length;
+  if (filled < 2 || (!verdict && !rootCause)) return undefined;
+  return normalizeEvidence({
+    verdict,
+    locations,
+    rootCause,
+    edgeCases: edgeRaw ? [edgeRaw] : undefined,
+    verifyCmd,
+  });
+}
+
 /** Writes an atomic, versioned HandoffPacket v2 to `<snoutDir>/handoffs/<id>.json`. */
 export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string; review?: boolean } = {}): HandoffPacket {
   const objective = cleanText(input.objective ?? "", 2000).trim();
@@ -257,6 +325,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
   }
 
   const investigation = input.investigation && cleanFinding(input.investigation);
+  const evidence = normalizeEvidence(input.evidence);
   const packet: HandoffPacket = {
     v: 2,
     // Preserve the original work ID. Repeated Stops update only the matching kind of checkpoint.
@@ -269,6 +338,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     ...(opts.sessionId ? { auto: true, sessionId: opts.sessionId } : {}),
     objective,
     ...(investigation ? { investigation } : {}),
+    ...(evidence ? { evidence } : {}),
     hardConstraints: cleanList(input.hardConstraints, 12, 320),
     changedFiles,
     ...(input.testStatus?.command
@@ -316,8 +386,9 @@ export function handoffFromFacts(
     const objective = strip(scrub(request));
     const investigation = scrub(outcome).replace(/\s+/g, " ").trim().slice(0, 8_000);
     if (!objective || !investigation) return null;
+    const evidence = extractStructuredEvidence(investigation);
     return writeHandoff(projectDir, snoutDir, {
-      objective, investigation, sourceHarness: meta.agent, sourceModel: meta.model ?? facts.model, branch: meta.branch,
+      objective, investigation, ...(evidence ? { evidence } : {}), sourceHarness: meta.agent, sourceModel: meta.model ?? facts.model, branch: meta.branch,
       decisions: decisions.map(strip).filter(Boolean),
       changedFiles: changed,
     }, { sessionId: meta.session, cfg: meta.cfg, review: true });
@@ -327,11 +398,13 @@ export function handoffFromFacts(
   // A diagnosis is useful even when the user never mentioned a future session.
   const investigation = !facts.changed.length && /\b(?:investigat(?:e|ion)|diagnos(?:e|is)|inspect)\b/i.test(objective)
     ? facts.outcome?.replace(/^.*?(?:#{1,6}\s+|\*\*)(?:root cause|diagnosis)\b[\s:*–—-]*/i, "") : undefined;
+  const evidence = investigation ? extractStructuredEvidence(investigation) : undefined;
   if (!(investigation || facts.changed.length || facts.todos.length || facts.decisions?.length || facts.error || (facts.test && !PASSED(facts.test.result)))) return null;
   const errorText = (err: { line: string; command: string }) => `${err.line} (from \`${err.command}\`)`;
   return writeHandoff(projectDir, snoutDir, {
     objective,
     investigation,
+    ...(evidence ? { evidence } : {}),
     sourceHarness: meta.agent,
     sourceModel: meta.model ?? facts.model,
     branch: meta.branch,
@@ -365,8 +438,11 @@ function readPacket(snoutDir: string, file: string, cfg?: Config): HandoffPacket
     const local = projectTextFile(realpathSync(snoutDir), relative(snoutDir, target), MAX_PACKET_BYTES, cfg, true);
     if (!local) return null;
     const parsed = JSON.parse(readFileSync(local.abs, "utf8")) as HandoffPacket;
+    const validEvidence = !parsed.evidence || (typeof parsed.evidence === "object" &&
+      [parsed.evidence.verdict, parsed.evidence.rootCause, parsed.evidence.verifyCmd].every((v) => v === undefined || typeof v === "string") &&
+      [parsed.evidence.locations, parsed.evidence.edgeCases].every((v) => v === undefined || (Array.isArray(v) && v.every((s) => typeof s === "string"))));
     if (parsed?.v === 2 && typeof parsed.id === "string" && SAFE_ID.test(parsed.id) && typeof parsed.objective === "string" &&
-          typeof parsed.sourceHarness === "string" &&
+          typeof parsed.sourceHarness === "string" && validEvidence &&
           [parsed.branch, parsed.baseCommit, parsed.sourceModel, parsed.investigation].every((value) => value === undefined || typeof value === "string") &&
           (!parsed.testStatus || (typeof parsed.testStatus.command === "string" && typeof parsed.testStatus.result === "string")) &&
           typeof parsed.createdAt === "string" && Array.isArray(parsed.changedFiles) &&
@@ -685,6 +761,14 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   const priorityLines = [...decisionLines];
   if (resume?.review) {
     priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip(cleanFinding(resume.review), 240)}\``);
+  }
+  if (packet.evidence && (!resume || !packet.investigation)) {
+    const ev = packet.evidence;
+    if (ev.verdict) priorityLines.push(`- Verdict (unverified): ${ev.verdict}`);
+    if (ev.locations?.length) priorityLines.push(`- Locations: ${ev.locations.join(", ")}`);
+    if (ev.rootCause) priorityLines.push(`- Root cause: ${ev.rootCause}`);
+    if (ev.edgeCases?.length) priorityLines.push(`- Edge cases: ${ev.edgeCases.join("; ")}`);
+    if (ev.verifyCmd) priorityLines.push(`- Verify: \`${ev.verifyCmd}\``);
   }
   if (packet.investigation) {
     const finding = cleanFinding(packet.investigation);
