@@ -199,12 +199,11 @@ test("pilot labels: a candidate shares a folder, its parent or a non-root siblin
 
 test("the frozen pilot's labels are what the rule gives on the reference fixes, oldest first", () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const pilot = JSON.parse(readFileSync(join(root, "bench/memory-pilot.json"), "utf8"));
+  const pilot = JSON.parse(readFileSync(join(root, "test/fixtures/memory-pilot.json"), "utf8"));
   const want = {};
-  for (const [tf, ids] of Object.entries(pilot.tasks)) {
-    const spec = JSON.parse(readFileSync(join(root, tf), "utf8"));
-    const tasks = spec.tasks.filter((t) => ids.includes(t.id)).sort((a, b) => a.merged.localeCompare(b.merged));
-    Object.assign(want, labelTasks(tasks.map((t) => ({ id: t.id, files: [...readFileSync(join(root, t.patch), "utf8").matchAll(/^diff --git a\/(\S+)/gm)].map((m) => m[1]) }))));
+  for (const tasks of Object.values(pilot.referenceFiles)) {
+    const sorted = [...tasks].sort((a, b) => a.merged.localeCompare(b.merged));
+    Object.assign(want, labelTasks(sorted.map((t) => ({ id: t.id, files: t.files }))));
   }
   assert.deepEqual(pilot.labels, want);
 });

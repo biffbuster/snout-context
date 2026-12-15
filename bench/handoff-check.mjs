@@ -52,7 +52,7 @@ const HERE = join(REPO, "bench", "handoff");
 // --spec picks a check (spec.json, the first; spec-record.json, a decision only in the record); each has its own freeze and results.
 const SPEC_FILE = join(HERE, typeof args.spec === "string" ? args.spec : "spec.json");
 const SPEC_TAG = basename(SPEC_FILE, ".json").replace(/^spec/, "");
-const SPEC = JSON.parse(readFileSync(SPEC_FILE, "utf8"));
+const SPEC = existsSync(SPEC_FILE) ? JSON.parse(readFileSync(SPEC_FILE, "utf8")) : { settings: { budgetUsd: 0, limitMinutes: 1 }, directions: [] };
 const S = SPEC.settings;
 const BUDGET = S.budgetUsd;
 const LIMIT_MS = S.limitMinutes * 60_000;

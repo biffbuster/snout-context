@@ -94,7 +94,7 @@ that a rebase or amend took off every branch leaves memory on the next import. D
    `UserPromptSubmit` and `SessionStart` hooks). It stays off by default because on fresh test sets,
    choosing a note for a prompt that didn't ask for one was not accurate enough; the 2026-10-30
    frozen lesson delivery preflight showed four wrong injections in 20 negative prompts per agent
-   ([memory gates](memory-gates.md)).
+   (details archived under `bench-archive-2026-12`).
 4. **An index of recent sessions (experiment, off by default).** With `memoryRecent: true`, the
    session-start line is followed by the newest other sessions here, three at most and 150 tokens
    in all: each one's short id (which `snout_memory_fetch` opens), date, agent and what it did (its
@@ -159,13 +159,12 @@ characters) and the ids it showed ([privacy](privacy.md)).
   each). The decision needed was held only in the earlier session's record. Both receivers with
   Snout searched, found the cited record and solved the task. Both receivers without Snout failed.
   That shows the path works. With one pair per direction, it says nothing about cost.
-  [Details](memory-gates.md#cross-agent-handoff-check-2026-10-28).
+  Details are archived under `bench-archive-2026-12`.
 - **The Gate 4 pilot** (2026-10-29; no Snout, trimming only, and trimming plus memory as it
   shipped, on the same 10 real tasks per agent). Memory added no value for either agent. Claude
   Code never searched. Codex searched and opened records but acted on none. Memory as it shipped
   does not go to a larger run. Reviewed lessons and the skill are the changes made in response, and
-  they have not been measured ([result](memory-gates.md#result-2026-10-29-no-go-for-memory-as-it-shipped-for-both-agents),
-  [next test](memory-lessons.md#next-the-billing-handoff-live)).
+  they have not been measured yet ([lessons](memory-lessons.md)).
 - **Where you left off** (2026-11-11; Claude Code, one session per scenario). Eight handoffs where an
   earlier session stopped with work unfinished and a decision the next step needed, then "Pick up where
   we left off." With the session-start line alone, 8 of 8 receivers did the next step and kept the
@@ -183,10 +182,10 @@ characters) and the ids it showed ([privacy](privacy.md)).
   Claude Code and Codex picking up a Claude Code session). With the left-off note, 38 of 40 new Claude
   Code sessions and 36 of 40 new Codex sessions did the next step with both decisions; with trimming only, or
   without Snout, none did. Every miss came from two tasks with ambiguous wording. Setup, limits and
-  rows: [the 0.3.5 claims](archive/0.3.5/claims.md#measured-on-035-picking-up-where-the-last-session-left-off).
+  rows are preserved in the `bench-archive-2026-12` git tag (`docs/archive/0.3.5/claims.md`).
 - **What Snout doesn't claim yet:** that memory saves tokens or money on everyday work, or that it
-  gets better on its own. It won't claim either until results support it. The 0.3.3 cost result in
-  [its archive](archive/0.3.3/claims.md) measures trimming, not memory.
+  gets better on its own. It won't claim either until results support it. Earlier trimming-only
+  results (archived under `bench-archive-2026-12`) do not measure memory. See [release claims](claims.md).
 
 ## Paused
 
