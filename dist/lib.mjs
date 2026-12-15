@@ -1281,8 +1281,8 @@ function splitGrepOutput(text3, cwd, searchPath) {
     isFileCache.set(p, ok);
     return ok;
   };
-  const resolve23 = (p) => isAbsolute4(p) ? p : join3(cwd, p);
-  const single = searchPath && isFile(resolve23(searchPath)) ? resolve23(searchPath) : null;
+  const resolve24 = (p) => isAbsolute4(p) ? p : join3(cwd, p);
+  const single = searchPath && isFile(resolve24(searchPath)) ? resolve24(searchPath) : null;
   const lines = text3.split("\n");
   lines.forEach((line, i) => {
     const bytes = Buffer.byteLength(line) + 1;
@@ -1290,17 +1290,17 @@ function splitGrepOutput(text3, cwd, searchPath) {
       rest += bytes;
       return;
     }
-    const owner = ownerOf(line, resolve23, isFile) ?? single;
+    const owner = ownerOf(line, resolve24, isFile) ?? single;
     if (owner) files.set(owner, (files.get(owner) ?? 0) + bytes);
     else rest += bytes;
   });
   return { files, rest };
 }
-function ownerOf(line, resolve23, isFile) {
+function ownerOf(line, resolve24, isFile) {
   for (let i = 1; i < line.length && i < 1024; i++) {
     const c = line[i];
     if (c !== ":" && c !== "-") continue;
-    const abs = resolve23(line.slice(0, i));
+    const abs = resolve24(line.slice(0, i));
     if (isFile(abs)) return abs;
   }
   return null;
@@ -1535,6 +1535,9 @@ function loadConfig(paths, opts = {}) {
   if (process.env.SNOUT_MEMORY_RECENT === "1" || process.env.SNOUT_MEMORY_RECENT === "0") cfg.memoryRecent = process.env.SNOUT_MEMORY_RECENT === "1";
   if (process.env.SNOUT_MEMORY_LEFTOFF === "1" || process.env.SNOUT_MEMORY_LEFTOFF === "0") cfg.memoryLeftOff = process.env.SNOUT_MEMORY_LEFTOFF === "1";
   if (process.env.SNOUT_MEMORY_COMPACT === "1" || process.env.SNOUT_MEMORY_COMPACT === "0") cfg.memoryCompact = process.env.SNOUT_MEMORY_COMPACT === "1";
+  if (process.env.SNOUT_PEER_SYNC === "1" || process.env.SNOUT_PEER_SYNC === "0") cfg.peerSync = process.env.SNOUT_PEER_SYNC === "1";
+  else if (process.env.SNOUT_PEER_SYNC === "off") cfg.peerSync = false;
+  else if (process.env.SNOUT_PEER_SYNC === "all") cfg.peerSync = "all";
   return cfg;
 }
 function writeConfigKey(file2, key, value) {
@@ -3822,11 +3825,11 @@ function extractPromptTerms(prompt) {
   const secondary = [];
   const seen = /* @__PURE__ */ new Set();
   const add = (bucket, term) => {
-    const clean5 = term.replace(/^[:./-]+|[:./-]+$/g, "");
-    if (clean5.length < 2 || clean5.length > 36) return;
-    if (SECRET_LIKE.test(clean5)) return;
-    if (clean5.length >= 28 && /^[A-Za-z0-9_-]+$/.test(clean5) && !clean5.includes("-")) return;
-    const low2 = clean5.toLowerCase();
+    const clean6 = term.replace(/^[:./-]+|[:./-]+$/g, "");
+    if (clean6.length < 2 || clean6.length > 36) return;
+    if (SECRET_LIKE.test(clean6)) return;
+    if (clean6.length >= 28 && /^[A-Za-z0-9_-]+$/.test(clean6) && !clean6.includes("-")) return;
+    const low2 = clean6.toLowerCase();
     if (seen.has(low2) || PROMPT_STOPWORDS.has(low2)) return;
     if (/^20\d{2}(?:-\d{2}-\d{2})?$/.test(low2)) return;
     seen.add(low2);
@@ -6966,7 +6969,7 @@ function statesClaim(sentence, claim, share = 0.8) {
 var shareFor = (claim, card) => claim.session && claim.session === card.session ? 0.6 : 0.8;
 function withoutStaleClaims(card, claims) {
   if (!claims.length) return card;
-  const clean5 = (text3) => {
+  const clean6 = (text3) => {
     if (!text3) return text3;
     const sentences = text3.split(/(?<=[.!?])\s+/);
     let changed = false;
@@ -6978,8 +6981,8 @@ function withoutStaleClaims(card, claims) {
     });
     return changed ? kept.join(" ") : text3;
   };
-  const rules = card.rules.map((r) => clean5(r)).filter((r) => !r.startsWith("[an out-of-date claim"));
-  return { ...card, task: clean5(card.task), request: clean5(card.request), outcome: clean5(card.outcome), rules };
+  const rules = card.rules.map((r) => clean6(r)).filter((r) => !r.startsWith("[an out-of-date claim"));
+  return { ...card, task: clean6(card.task), request: clean6(card.request), outcome: clean6(card.outcome), rules };
 }
 var staleClaimsIn = (card, claims) => claims.filter((k) => [card.task, card.request, card.outcome, ...card.rules].some((t) => t && t.split(/(?<=[.!?])\s+/).some((s) => statesClaim(s, k.text, shareFor(k, card)))));
 var RECUR = 2;
@@ -7054,7 +7057,7 @@ function leftOff(cards, opts = {}) {
   const ask = asked.text;
   lines.push(`- It was asked: "${clipProse(ask, LEFT_OFF_ASK_CHARS)}"`);
   const sameAsk = !!c.task && !!c.request && clip(c.task, GOAL_CHARS).startsWith(clip(c.request, GOAL_CHARS).replace(/…$/, ""));
-  const last = c.task && c.request && !sameAsk ? withoutStops(c.request) : void 0;
+  const last = c.task && c.request && !sameAsk && !readOnlyReview(c.request) ? withoutStops(c.request) : void 0;
   if (last) lines.push(`- Last thing asked: "${clipProse(last.text, 400)}"`);
   const stopped = asked.stopped || !!last?.stopped;
   if (stopped) lines.push("- Left out above: where that session was told to stop. That limit ended that session's work; it does not apply to this one.");
@@ -7777,11 +7780,11 @@ function normalise(raw) {
 }
 function recordRouteOutcome(projectDir, snoutDir, row) {
   outcomePath(projectDir, snoutDir);
-  const clean5 = normalise(row);
-  if (!clean5) throw new Error("Invalid route outcome.");
+  const clean6 = normalise(row);
+  if (!clean6) throw new Error("Invalid route outcome.");
   mkdirSync10(snoutDir, { recursive: true });
   const file2 = outcomePath(projectDir, snoutDir);
-  appendFileSync4(file2, JSON.stringify(clean5) + "\n");
+  appendFileSync4(file2, JSON.stringify(clean6) + "\n");
   rotateIfLarge(outcomePath(projectDir, snoutDir));
 }
 function readRouteOutcomes(projectDir, snoutDir, limit = 200) {
@@ -8369,23 +8372,23 @@ function proposeSessionLesson(s, user, facts, session2, agent, instructions2 = "
   if (!session2) return null;
   const existing = lessons(s);
   if (existing.some((o) => o.source.session === session2)) return null;
-  const clean5 = (value, max) => safeText(scrub(value).replace(/\s+/g, " ").trim(), max);
+  const clean6 = (value, max) => safeText(scrub(value).replace(/\s+/g, " ").trim(), max);
   let proposal;
   if (facts.recovered && facts.test && PASSED(facts.test.result)) {
-    const command = clean5(facts.test.command, 120);
-    if (existing.some((o) => (o.status === "active" || o.status === "proposed" || o.lesson?.review?.verdict === "rejected") && clean5(o.source.evidence ?? "", 120) === command)) return null;
+    const command = clean6(facts.test.command, 120);
+    if (existing.some((o) => (o.status === "active" || o.status === "proposed" || o.lesson?.review?.verdict === "rejected") && clean6(o.source.evidence ?? "", 120) === command)) return null;
     proposal = {
-      text: `After ${clean5(facts.recovered.command, 65)} failed, ${command} passed. Use this verified test command.`,
+      text: `After ${clean6(facts.recovered.command, 65)} failed, ${command} passed. Use this verified test command.`,
       basis: "test",
       applies: "verifying changes in this repository",
-      evidence: clean5(facts.test.command, 200),
-      session: clean5(session2, 80),
-      agent: clean5(agent, 32),
+      evidence: clean6(facts.test.command, 200),
+      session: clean6(session2, 80),
+      agent: clean6(agent, 32),
       instructions: instructions2
     };
   } else {
     const rule = facts.rules.find((line) => saidByUser(line, facts.said ?? []) && /\b(?:never|must|only|always|do not|don't|avoid|keep|require)\b/i.test(line));
-    if (rule) proposal = { text: clean5(rule, 200), basis: "decision", applies: "changes in this repository", evidence: clean5(rule, 200), session: clean5(session2, 80), agent: clean5(agent, 32), instructions: instructions2 };
+    if (rule) proposal = { text: clean6(rule, 200), basis: "decision", applies: "changes in this repository", evidence: clean6(rule, 200), session: clean6(session2, 80), agent: clean6(agent, 32), instructions: instructions2 };
   }
   if (!proposal) return null;
   try {
@@ -8891,6 +8894,53 @@ function makeId(now = /* @__PURE__ */ new Date()) {
   const stamp = now.toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
   return `ho_${stamp}_${randomBytes2(3).toString("hex")}`;
 }
+function normalizeEvidence(raw) {
+  if (!raw || typeof raw !== "object") return void 0;
+  const verdict = typeof raw.verdict === "string" ? cleanText(raw.verdict, 240).trim() : "";
+  const rootCause = typeof raw.rootCause === "string" ? cleanText(raw.rootCause, 360).trim() : "";
+  const verifyCmd = typeof raw.verifyCmd === "string" ? cleanText(raw.verifyCmd, 180).trim() : "";
+  const locations = cleanList(raw.locations, 6, 160);
+  const edgeCases = cleanList(raw.edgeCases, 4, 220);
+  const out = {
+    ...verdict ? { verdict } : {},
+    ...locations.length ? { locations } : {},
+    ...rootCause ? { rootCause } : {},
+    ...edgeCases.length ? { edgeCases } : {},
+    ...verifyCmd ? { verifyCmd } : {}
+  };
+  return Object.keys(out).length ? out : void 0;
+}
+function extractStructuredEvidence(text3) {
+  const clean6 = cleanFinding(text3);
+  if (!clean6) return void 0;
+  const section = (heading, maxLen) => {
+    const m = heading.exec(clean6);
+    if (!m) return void 0;
+    const after = clean6.slice(m.index + m[0].length).trim();
+    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|#{1,4}\s+[A-Z])/);
+    const body = (stop > 0 ? after.slice(0, stop) : after).replace(/^[-*]\s+/, "").trim();
+    if (!body) return void 0;
+    const sentences = body.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
+    return cleanText(sentences, maxLen).trim() || void 0;
+  };
+  const verdict = section(/(?:^|\s)\*{0,2}Verdict:?\*{0,2}:?\s+/i, 240);
+  const rootCause = section(/(?:^|\s)\*{0,2}(?:Root cause|Cause|Causal path):?\*{0,2}:?\s+/i, 360);
+  const edgeRaw = section(/(?:^|\s)\*{0,2}(?:Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}):?\*{0,2}:?\s+/i, 220);
+  const verifyRaw = section(/(?:^|\s)\*{0,2}(?:Verify|Verification command|How to verify[^:*]{0,40}):?\*{0,2}:?\s+/i, 180);
+  const locMatches = [...clean6.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)].map((m) => m[1]).filter((p) => !/^https?:\/\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const locations = [...new Set(locMatches)].slice(0, 6);
+  const cmdMatch = verifyRaw && (/'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,120})'/.exec(verifyRaw)?.[1] ?? /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,120}?)(?=\.\s|[!?\n]|$)/.exec(verifyRaw)?.[1]);
+  const verifyCmd = cmdMatch ? cleanText(cmdMatch, 180) : verifyRaw;
+  const filled = [verdict, rootCause, edgeRaw, verifyCmd, locations.length ? "loc" : ""].filter(Boolean).length;
+  if (filled < 2 || !verdict && !rootCause) return void 0;
+  return normalizeEvidence({
+    verdict,
+    locations,
+    rootCause,
+    edgeCases: edgeRaw ? [edgeRaw] : void 0,
+    verifyCmd
+  });
+}
 function writeHandoff(projectDir, snoutDir, input, opts = {}) {
   const objective = cleanText(input.objective ?? "", 2e3).trim();
   if (!objective) throw new Error("handoff objective is required");
@@ -8923,6 +8973,7 @@ function writeHandoff(projectDir, snoutDir, input, opts = {}) {
     if (decisions.length >= 12) break;
   }
   const investigation = input.investigation && cleanFinding(input.investigation);
+  const evidence2 = normalizeEvidence(input.evidence);
   const packet = {
     v: 2,
     // Preserve the original work ID. Repeated Stops update only the matching kind of checkpoint.
@@ -8935,6 +8986,7 @@ function writeHandoff(projectDir, snoutDir, input, opts = {}) {
     ...opts.sessionId ? { auto: true, sessionId: opts.sessionId } : {},
     objective,
     ...investigation ? { investigation } : {},
+    ...evidence2 ? { evidence: evidence2 } : {},
     hardConstraints: cleanList(input.hardConstraints, 12, 320),
     changedFiles,
     ...input.testStatus?.command ? {
@@ -8974,9 +9026,11 @@ function handoffFromFacts(projectDir, snoutDir, facts, meta) {
     const objective2 = strip2(scrub(request));
     const investigation2 = scrub(outcome).replace(/\s+/g, " ").trim().slice(0, 8e3);
     if (!objective2 || !investigation2) return null;
+    const evidence3 = extractStructuredEvidence(investigation2);
     return writeHandoff(projectDir, snoutDir, {
       objective: objective2,
       investigation: investigation2,
+      ...evidence3 ? { evidence: evidence3 } : {},
       sourceHarness: meta.agent,
       sourceModel: meta.model ?? facts.model,
       branch: meta.branch,
@@ -8987,11 +9041,13 @@ function handoffFromFacts(projectDir, snoutDir, facts, meta) {
   const objective = strip2(facts.goal ?? "") || strip2(facts.request ?? "");
   if (!objective) return null;
   const investigation = !facts.changed.length && /\b(?:investigat(?:e|ion)|diagnos(?:e|is)|inspect)\b/i.test(objective) ? facts.outcome?.replace(/^.*?(?:#{1,6}\s+|\*\*)(?:root cause|diagnosis)\b[\s:*–—-]*/i, "") : void 0;
+  const evidence2 = investigation ? extractStructuredEvidence(investigation) : void 0;
   if (!(investigation || facts.changed.length || facts.todos.length || facts.decisions?.length || facts.error || facts.test && !PASSED(facts.test.result))) return null;
   const errorText = (err) => `${err.line} (from \`${err.command}\`)`;
   return writeHandoff(projectDir, snoutDir, {
     objective,
     investigation,
+    ...evidence2 ? { evidence: evidence2 } : {},
     sourceHarness: meta.agent,
     sourceModel: meta.model ?? facts.model,
     branch: meta.branch,
@@ -9022,7 +9078,8 @@ function readPacket(snoutDir, file2, cfg) {
     const local = projectTextFile(realpathSync9(snoutDir), relative10(snoutDir, target), MAX_PACKET_BYTES, cfg, true);
     if (!local) return null;
     const parsed = JSON.parse(readFileSync15(local.abs, "utf8"));
-    if (parsed?.v === 2 && typeof parsed.id === "string" && SAFE_ID.test(parsed.id) && typeof parsed.objective === "string" && typeof parsed.sourceHarness === "string" && [parsed.branch, parsed.baseCommit, parsed.sourceModel, parsed.investigation].every((value) => value === void 0 || typeof value === "string") && (!parsed.testStatus || typeof parsed.testStatus.command === "string" && typeof parsed.testStatus.result === "string") && typeof parsed.createdAt === "string" && Array.isArray(parsed.changedFiles) && parsed.changedFiles.every((f) => typeof f?.path === "string" && (f.sha256 === void 0 || typeof f.sha256 === "string")) && Array.isArray(parsed.decisions) && parsed.decisions.every((d) => typeof d?.text === "string" && (!d.files || Array.isArray(d.files) && d.files.every((f) => typeof f === "string"))) && [parsed.hardConstraints, parsed.openTasks, parsed.unresolvedErrors, parsed.triedAndFailed, parsed.nextPointers].every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"))) {
+    const validEvidence = !parsed.evidence || typeof parsed.evidence === "object" && [parsed.evidence.verdict, parsed.evidence.rootCause, parsed.evidence.verifyCmd].every((v) => v === void 0 || typeof v === "string") && [parsed.evidence.locations, parsed.evidence.edgeCases].every((v) => v === void 0 || Array.isArray(v) && v.every((s) => typeof s === "string"));
+    if (parsed?.v === 2 && typeof parsed.id === "string" && SAFE_ID.test(parsed.id) && typeof parsed.objective === "string" && typeof parsed.sourceHarness === "string" && validEvidence && [parsed.branch, parsed.baseCommit, parsed.sourceModel, parsed.investigation].every((value) => value === void 0 || typeof value === "string") && (!parsed.testStatus || typeof parsed.testStatus.command === "string" && typeof parsed.testStatus.result === "string") && typeof parsed.createdAt === "string" && Array.isArray(parsed.changedFiles) && parsed.changedFiles.every((f) => typeof f?.path === "string" && (f.sha256 === void 0 || typeof f.sha256 === "string")) && Array.isArray(parsed.decisions) && parsed.decisions.every((d) => typeof d?.text === "string" && (!d.files || Array.isArray(d.files) && d.files.every((f) => typeof f === "string"))) && [parsed.hardConstraints, parsed.openTasks, parsed.unresolvedErrors, parsed.triedAndFailed, parsed.nextPointers].every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"))) {
       return parsed;
     }
   } catch {
@@ -9284,6 +9341,14 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
   const priorityLines = [...decisionLines];
   if (resume?.review) {
     priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip2(cleanFinding(resume.review), 240)}\``);
+  }
+  if (packet.evidence && (!resume || !packet.investigation)) {
+    const ev = packet.evidence;
+    if (ev.verdict) priorityLines.push(`- Verdict (unverified): ${ev.verdict}`);
+    if (ev.locations?.length) priorityLines.push(`- Locations: ${ev.locations.join(", ")}`);
+    if (ev.rootCause) priorityLines.push(`- Root cause: ${ev.rootCause}`);
+    if (ev.edgeCases?.length) priorityLines.push(`- Edge cases: ${ev.edgeCases.join("; ")}`);
+    if (ev.verifyCmd) priorityLines.push(`- Verify: \`${ev.verifyCmd}\``);
   }
   if (packet.investigation) {
     const finding = cleanFinding(packet.investigation);
@@ -11401,20 +11466,20 @@ function projectApi(root, opts) {
       const action = text2(body, "action", 24);
       const entry2 = ID.test(id) ? listObservations(s).find((o) => o.id === id && canSee(o)) : void 0;
       if (!entry2) throw new HttpError(404, "No such project memory entry.");
-      const clean5 = (key, max, required = true) => {
+      const clean6 = (key, max, required = true) => {
         const value = text2(body, key, max, required);
         return value === void 0 ? void 0 : safeText(display(value), max);
       };
       if (action === "approve") return expose(approveLesson(s, id));
-      if (action === "reject") return expose(rejectLesson(s, id, clean5("note", 200, false)));
+      if (action === "reject") return expose(rejectLesson(s, id, clean6("note", 200, false)));
       if (action === "edit") {
-        if (entry2.status === "proposed") return expose(editLesson(s, id, { text: clean5("text", 240, false), applies: clean5("applies", 200, false) }));
-        if (entry2.lesson) return expose(replaceLesson(s, user, id, clean5("text", 240), clean5("applies", 200, false)));
-        return expose(supersedeObservation(s, user, id, clean5("text", MAX_TEXT)));
+        if (entry2.status === "proposed") return expose(editLesson(s, id, { text: clean6("text", 240, false), applies: clean6("applies", 200, false) }));
+        if (entry2.lesson) return expose(replaceLesson(s, user, id, clean6("text", 240), clean6("applies", 200, false)));
+        return expose(supersedeObservation(s, user, id, clean6("text", MAX_TEXT)));
       }
       if (action === "supersede") {
         if (entry2.status !== "active") throw new HttpError(400, "Choose an active memory entry.");
-        return expose(entry2.lesson ? replaceLesson(s, user, id, clean5("text", 240)) : supersedeObservation(s, user, id, clean5("text", MAX_TEXT)));
+        return expose(entry2.lesson ? replaceLesson(s, user, id, clean6("text", 240)) : supersedeObservation(s, user, id, clean6("text", MAX_TEXT)));
       }
       if (action === "delete" || action === "archive") {
         confirmed(body);
@@ -13325,8 +13390,230 @@ function renderContextPacket(packet, maxChars = 6e3) {
 [truncated at ${maxChars} characters]` : out;
 }
 
+// src/memory/peer-bus.ts
+import { createHash as createHash13 } from "node:crypto";
+import { existsSync as existsSync24, mkdirSync as mkdirSync22, readFileSync as readFileSync28, realpathSync as realpathSync15 } from "node:fs";
+import { join as join38, relative as relative15, resolve as resolve23 } from "node:path";
+var PEER_ACTIVITY_FILE = "peer-activity.jsonl";
+var MAX_PEER_EVENTS = 64;
+var MAX_PEER_DELTA_TOKENS = 150;
+var MAX_STORE_BYTES = 256 * 1024;
+var MAX_HASH_BYTES2 = 2 * 1024 * 1024;
+var PEER_WINDOW_MS = 24 * 60 * 60 * 1e3;
+var normRel2 = (p) => p.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+var safeRel2 = (p) => !!p && !/^(?:[A-Za-z]:|\/)/.test(p) && !p.split("/").includes("..") && !looksCrafted(p) && scrub(p) === p;
+var clean5 = (s, max) => safeText(scrub(s), max).trim();
+var GREETING = /^(?:hi|hey|hello|yo|sup|thanks|thank you|ok|okay|yes|no|sure|cool|great)[.!?\s]*$/i;
+var ACTIONABLE = /\b(?:implement|fix|update|refactor|debug|test|review|continue|check|add|wire|edit|change|build|migrate|resolve|patch|finish|complete)\b/i;
+function hashFile(root, rel, cfg) {
+  const local = projectTextFile(root, rel, MAX_HASH_BYTES2, cfg, true);
+  if (!local) return { exists: false };
+  try {
+    const data = readFileSync28(local.abs);
+    if (data.length > MAX_HASH_BYTES2) return { exists: true };
+    return { exists: true, sha256: createHash13("sha256").update(data).digest("hex").slice(0, 16) };
+  } catch {
+    return { exists: false };
+  }
+}
+function storeFile(projectDir, snoutDir) {
+  if (inside2(projectDir, snoutDir)) containedPath(projectDir, snoutDir);
+  return containedPath(snoutDir, join38(snoutDir, PEER_ACTIVITY_FILE));
+}
+function validEvent(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  const e = raw;
+  return e.v === 1 && typeof e.id === "string" && typeof e.ts === "string" && typeof e.agent === "string" && typeof e.session === "string" && Array.isArray(e.touchedFiles) && e.touchedFiles.every((f) => typeof f?.path === "string" && (f.sha256 === void 0 || typeof f.sha256 === "string"));
+}
+function readPeerActivity(snoutDir, opts = {}) {
+  try {
+    const file2 = containedPath(snoutDir, join38(snoutDir, PEER_ACTIVITY_FILE));
+    if (!existsSync24(file2)) return [];
+    const local = projectTextFile(realpathSync15(snoutDir), relative15(realpathSync15(snoutDir), file2), MAX_STORE_BYTES, opts.cfg, true);
+    if (!local) return [];
+    const now = opts.now ?? Date.now();
+    const minTs = opts.sinceMs !== void 0 ? now - opts.sinceMs : 0;
+    const out = [];
+    for (const line of readFileSync28(local.abs, "utf8").split("\n")) {
+      if (!line.trim()) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!validEvent(parsed)) continue;
+      if (opts.excludeSession && parsed.session === opts.excludeSession) continue;
+      if (opts.branch && parsed.branch && parsed.branch !== opts.branch) continue;
+      if (minTs && Date.parse(parsed.ts) < minTs) continue;
+      out.push(parsed);
+    }
+    out.sort((a, b) => b.ts.localeCompare(a.ts) || b.id.localeCompare(a.id));
+    return opts.limit ? out.slice(0, Math.max(1, opts.limit)) : out;
+  } catch {
+    return [];
+  }
+}
+function recordPeerActivity(projectDir, snoutDir, input, opts = {}) {
+  if (!input.session?.trim()) return null;
+  const root = existsSync24(projectDir) ? realpathSync15(projectDir) : resolve23(projectDir);
+  const seen = /* @__PURE__ */ new Set();
+  const touchedFiles = [];
+  for (const raw of input.touchedFiles ?? []) {
+    if (typeof raw !== "string") continue;
+    const rel = normRel2(raw);
+    if (!safeRel2(rel) || seen.has(rel.toLowerCase())) continue;
+    seen.add(rel.toLowerCase());
+    const h = hashFile(root, rel, opts.cfg);
+    if (!h.exists) continue;
+    touchedFiles.push(h.sha256 ? { path: rel, sha256: h.sha256 } : { path: rel });
+    if (touchedFiles.length >= 16) break;
+  }
+  const verifiedTest = input.verifiedTest?.command ? {
+    command: clean5(input.verifiedTest.command, 140),
+    result: clean5(input.verifiedTest.result ?? "", 100),
+    passed: Boolean(input.verifiedTest.passed)
+  } : void 0;
+  const decisions = (input.decisions ?? []).map((d) => clean5(d, 160)).filter(Boolean).slice(0, 3);
+  const verdict = input.verdict ? clean5(input.verdict, 140) : void 0;
+  const summary = input.summary ? clean5(input.summary, 160) : void 0;
+  const findingId = input.findingId && /^ho_[A-Za-z0-9_-]{6,64}$/.test(input.findingId) ? input.findingId : void 0;
+  if (!touchedFiles.length && !verifiedTest && !findingId && !decisions.length && !verdict) return null;
+  const file2 = storeFile(projectDir, snoutDir);
+  mkdirSync22(snoutDir, { recursive: true });
+  const existing = readPeerActivity(snoutDir, { cfg: opts.cfg }).reverse();
+  const signature = JSON.stringify({
+    agent: input.agent,
+    session: input.session,
+    branch: input.branch ? clean5(input.branch, 80) : void 0,
+    touchedFiles,
+    verifiedTest,
+    findingId,
+    verdict,
+    decisions
+  });
+  const id = `pa_${createHash13("sha256").update(signature).digest("hex").slice(0, 16)}`;
+  const prevSame = existing.find((e) => e.id === id);
+  if (prevSame) return prevSame;
+  const event = {
+    v: 1,
+    id,
+    ts: (opts.now ?? /* @__PURE__ */ new Date()).toISOString(),
+    agent: input.agent,
+    session: clean5(input.session, 120),
+    ...input.branch ? { branch: clean5(input.branch, 80) } : {},
+    touchedFiles,
+    ...verifiedTest ? { verifiedTest } : {},
+    ...findingId ? { findingId } : {},
+    ...verdict ? { verdict } : {},
+    ...decisions.length ? { decisions } : {},
+    ...summary ? { summary } : {}
+  };
+  const next = [...existing.filter((e) => !(e.session === event.session && e.findingId === event.findingId)), event].slice(-MAX_PEER_EVENTS);
+  writeAtomic(file2, next.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  return event;
+}
+function agoLabel(ts, now) {
+  const mins = Math.max(0, Math.round((now - Date.parse(ts)) / 6e4));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  return `${hrs}h ago`;
+}
+function renderPeerDelta(projectDir, snoutDir, opts) {
+  const empty = { text: "", tokensEst: 0, eventIds: [], overlappedFiles: [], driftedFiles: [] };
+  const prompt = (opts.prompt ?? "").trim();
+  if (prompt.length < 6 || GREETING.test(prompt)) return empty;
+  const now = opts.now ?? Date.now();
+  const maxTokens = Math.min(opts.maxTokens ?? MAX_PEER_DELTA_TOKENS, MAX_PEER_DELTA_TOKENS);
+  if (maxTokens < 35) return empty;
+  const events = readPeerActivity(snoutDir, {
+    branch: opts.branch,
+    excludeSession: opts.currentSession,
+    sinceMs: PEER_WINDOW_MS,
+    now,
+    cfg: opts.cfg
+  }).filter((e) => !opts.alreadyShown?.has(e.id));
+  if (!events.length) return empty;
+  const promptFiles = new Set(pathsIn(prompt).map((p) => normRel2(p).toLowerCase()));
+  const dirtyLower = new Set([...opts.dirty ?? []].map((p) => normRel2(p).toLowerCase()));
+  const isActionable = ACTIONABLE.test(prompt);
+  const root = existsSync24(projectDir) ? realpathSync15(projectDir) : resolve23(projectDir);
+  const bySession = /* @__PURE__ */ new Map();
+  for (const e of events) if (!bySession.has(e.session)) bySession.set(e.session, e);
+  const candidates2 = [];
+  for (const event of bySession.values()) {
+    const overlaps = event.touchedFiles.map((f) => f.path).filter((p) => {
+      const lower = normRel2(p).toLowerCase();
+      if (promptFiles.has(lower)) return true;
+      for (const pf of promptFiles) if (lower.endsWith(`/${pf}`) || pf.endsWith(`/${lower}`)) return true;
+      return false;
+    });
+    const dirtyHits = event.touchedFiles.map((f) => f.path).filter((p) => dirtyLower.has(normRel2(p).toLowerCase()));
+    const crossAgent = !!opts.currentAgent && event.agent !== opts.currentAgent;
+    const sameAgentAllowed = opts.includeSameAgent === true;
+    const admitted = overlaps.length > 0 && (crossAgent || sameAgentAllowed) || crossAgent && dirtyHits.length > 0 && isActionable;
+    if (!admitted) continue;
+    const score = overlaps.length * 10 + (crossAgent ? 3 : 0) + dirtyHits.length * 2 + (event.findingId ? 2 : 0) + (event.verifiedTest ? 1 : 0);
+    candidates2.push({ event, overlaps, dirtyHits, score });
+  }
+  if (!candidates2.length) return empty;
+  candidates2.sort((a, b) => b.score - a.score || b.event.ts.localeCompare(a.event.ts));
+  const header = "Snout peer sync (local workspace; unverified peer records \u2014 verify live files):";
+  const lines = [header];
+  const eventIds = [];
+  const overlappedFiles = /* @__PURE__ */ new Set();
+  const driftedFiles = /* @__PURE__ */ new Set();
+  for (const { event, overlaps, dirtyHits } of candidates2.slice(0, 2)) {
+    for (const f of overlaps) overlappedFiles.add(f);
+    const focus = (overlaps.length ? overlaps : dirtyHits.length ? dirtyHits : event.touchedFiles.map((f) => f.path)).slice(0, 3);
+    const fileLabels = focus.map((p) => {
+      const ref = event.touchedFiles.find((f) => f.path === p);
+      if (!ref?.sha256) return p;
+      const live = hashFile(root, p, opts.cfg);
+      if (!live.exists) {
+        driftedFiles.add(p);
+        return `${p} [missing]`;
+      }
+      if (live.sha256 && live.sha256 !== ref.sha256) {
+        driftedFiles.add(p);
+        return `${p} [modified since]`;
+      }
+      return p;
+    });
+    const details = [];
+    if (fileLabels.length) details.push(`touched ${fileLabels.join(", ")}`);
+    if (event.verifiedTest) {
+      details.push(`test ${event.verifiedTest.passed ? "PASS" : "FAIL"} \`${safeText(event.verifiedTest.command, 45)}\``);
+    }
+    if (event.verdict) details.push(`verdict: ${safeText(event.verdict, 70)}`);
+    else if (event.decisions?.[0]) details.push(`decision: ${safeText(event.decisions[0], 70)}`);
+    if (event.findingId) details.push(`ref: \`snout handoff load --id ${event.findingId}\``);
+    const line = `- ${event.agent} (${agoLabel(event.ts, now)}): ${details.join(" \xB7 ")}`;
+    const candidateText = [...lines, line].join("\n");
+    if (estimateTokens(Buffer.byteLength(candidateText), "peer.md") <= maxTokens) {
+      lines.push(line);
+      eventIds.push(event.id);
+    } else if (lines.length === 1) {
+      const budgetChars = Math.max(40, Math.floor(maxTokens * 2.5) - Buffer.byteLength(header) - 4);
+      lines.push(safeText(line, budgetChars));
+      eventIds.push(event.id);
+      break;
+    }
+  }
+  if (lines.length === 1) return empty;
+  const text3 = lines.join("\n");
+  return {
+    text: text3,
+    tokensEst: estimateTokens(Buffer.byteLength(text3), "peer.md"),
+    eventIds,
+    overlappedFiles: [...overlappedFiles],
+    driftedFiles: [...driftedFiles]
+  };
+}
+
 // src/ledger/economics.ts
-import { readFileSync as readFileSync28 } from "node:fs";
+import { readFileSync as readFileSync29 } from "node:fs";
 var ALL_ROLES = ["orchestrator", "worker", "reviewer", "verifier", "retrieval", "migration", "infra"];
 var OVERHEAD_ROLES = /* @__PURE__ */ new Set(["orchestrator", "reviewer", "verifier", "retrieval", "migration", "infra"]);
 var num = (v) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
@@ -13461,7 +13748,7 @@ function compareArms(trials, opts = {}) {
   return { baseline: baselineName, arms };
 }
 function readTrialLog(filePath) {
-  const raw = readFileSync28(filePath, "utf8");
+  const raw = readFileSync29(filePath, "utf8");
   const out = [];
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -13523,6 +13810,7 @@ export {
   LESSON_INDEX,
   MAX_LESSONS,
   MAX_LIMIT,
+  MAX_PEER_DELTA_TOKENS,
   MAX_PROMPT_NOTES,
   MAX_RECORDS,
   MAX_TEXT,
@@ -13537,6 +13825,7 @@ export {
   OBS_KIND,
   OVERSIZED_TOKENS,
   PASSED,
+  PEER_ACTIVITY_FILE,
   PINNED_MODEL,
   PRICES,
   PRICES_AS_OF,
@@ -13630,6 +13919,7 @@ export {
   extractDocSections,
   extractFileSymbols,
   extractPromptTerms,
+  extractStructuredEvidence,
   extractSymbolBlock,
   factKey,
   fileHashes,
@@ -13745,6 +14035,7 @@ export {
   readDecisions,
   readHistory,
   readImportState,
+  readPeerActivity,
   readRecallDecisions,
   readRouteOutcomes,
   readRows,
@@ -13758,6 +14049,7 @@ export {
   recallOutcomes,
   recallable,
   recentIndex,
+  recordPeerActivity,
   recordRouteOutcome,
   redundancyOf,
   refreshGate,
@@ -13771,6 +14063,7 @@ export {
   renderEconomicsReport,
   renderHandoff,
   renderMap,
+  renderPeerDelta,
   renderRecall,
   renderReplay,
   renderRepoProfile,

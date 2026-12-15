@@ -141,3 +141,16 @@ test("a long ask and long last words are shortened between words, never inside o
     for (const w of body.split(" ").filter((w) => w !== "…")) assert.ok(whole.has(w), `"${w}" is not a whole word of the record`);
   }
 });
+
+test("leftOff omits a trailing read-only review request so edit prohibitions never leak into the next session", () => {
+  const reviewed = {
+    ...giver,
+    task: "Implement the billing guard in src/pricing.js.",
+    request: "Review src/pricing.js read-only. Do not edit any files. Check zero-price inputs.",
+    rules: [],
+  };
+  const text = leftOff([reviewed], { now: Date.parse(giver.updated) + 600_000, dirty: new Set([FILE]), prompt: "continue" });
+  assert.match(text, /It was asked: "Implement the billing guard in src\/pricing\.js\."/);
+  assert.doesNotMatch(text, /Last thing asked:/);
+  assert.doesNotMatch(text, /Do not edit any files|read-only/i);
+});

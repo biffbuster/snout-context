@@ -147,6 +147,8 @@ export interface SessionState {
   recalled?: string[];
   /** Facts already shown in this session (memory/facts.ts factKey), so each is shown once. */
   notesShown?: string[];
+  /** Peer activity event IDs already surfaced in this session (memory/peer-bus.ts), so each is shown once. */
+  peerShown?: string[];
   /** Repo-map file paths already suggested in this session, so follow-up turns never repeat them. */
   mapShown?: string[];
   /** Distinctive non-secret terms/IDs from the latest user prompt for query-aware MCP trimming. */

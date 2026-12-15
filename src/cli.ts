@@ -41,7 +41,7 @@ import { agentHooksFile, codexHooksBesidePlugin, detectHarnesses, initAgent, nee
 import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
-import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
 import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
@@ -70,6 +70,7 @@ import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/r
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
 import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff, type HandoffPacket } from "./context/handoff.js";
+import { readPeerActivity, recordPeerActivity, renderPeerDelta } from "./memory/peer-bus.js";
 import { renderRoute, routeInProject } from "./context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "./context/route-ledger.js";
 import { sendTask, type SendRequest } from "./context/send.js";
@@ -527,6 +528,7 @@ function dispatch(command: string, input: HookInput, cwd = input.cwd): void {
     case "symbols": return cmdSymbols(paths, cfg, process.argv.slice(3));
     case "docs": return cmdDocs(paths, cfg, process.argv.slice(3));
     case "handoff": return cmdHandoff(paths, process.argv.slice(3));
+    case "peers": return cmdPeers(paths, cfg, process.argv.slice(3));
     case "economics": return cmdEconomics(process.argv.slice(3));
     case "memory": return cmdMemory(paths, cfg, process.argv.slice(3));
     case "recall": return cmdRecall(paths, process.argv.slice(3));
@@ -897,29 +899,58 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
     // One budget for everything this prompt gets: where the last session left off comes first, the notes get the rest.
     const leftTokens = left ? estimateTokens(Buffer.byteLength(left), "x.md") : 0;
     if (leftTokens > budget) left = "";
+    // Local multiplayer peer sync: when no full handoff was injected on this turn, surface a bounded
+    // (<= 150 tokens) peer delta card on file overlap or cross-agent uncommitted workspace activity.
+    let peerText = "";
+    if (!left && !alreadyHasHandoff && cfg.peerSync !== false) {
+      try {
+        const ws = workingState(paths.projectDir);
+        const delta = renderPeerDelta(paths.projectDir, paths.snoutDir, {
+          prompt,
+          currentSession: state.session,
+          currentAgent: agentName(),
+          branch: ws.branch,
+          dirty: ws.dirty,
+          alreadyShown: new Set(state.peerShown ?? []),
+          includeSameAgent: cfg.peerSync === "all",
+          maxTokens: Math.min(150, budget),
+          cfg,
+        });
+        if (delta.text) {
+          peerText = delta.text;
+          state.peerShown = [...new Set([...(state.peerShown ?? []), ...delta.eventIds])].slice(-64);
+        }
+      } catch (err) {
+        recordError("peerDelta", err);
+      }
+    }
+    const baseText = left || peerText;
+    const baseTokens = baseText ? estimateTokens(Buffer.byteLength(baseText), "x.md") : 0;
     // Approved lessons and verified notes that fit, a few at most (facts.ts).
     const fit = [...fittingLessons(prompt, admitted), ...rankedFit(prompt, admitted, { scripts: scriptsText(paths.projectDir), left: !!left })]
       .map((f, i) => ({ ...f, i })).sort((a, b) => b.strength - a.strength || a.i - b.i).slice(0, MAX_PROMPT_NOTES);
     const strength = new Map(fit.map((f) => [f.note, f.strength]));
     // Better-supported notes first; at equal strength the block's kind order decides (what prevents a mistake first).
-    const block = memoryBlock(fit.map((f) => f.note), budget - (left ? leftTokens : 0), { head: FACTS_HEAD, cite: noteCite, rank: (o) => strength.get(o) ?? 0 });
+    const block = memoryBlock(fit.map((f) => f.note), Math.max(0, budget - baseTokens), { head: FACTS_HEAD, cite: noteCite, rank: (o) => strength.get(o) ?? 0 });
     // Shown only in enforce, and only with notes turned on (`snout memory notes on`): off by default.
     const injected = cfg.mode !== "observe" && cfg.memoryNotes === true;
     // Where the last session left off has its own switch, on unless false (`snout memory leftoff off`), in either mode.
     const leftShown = !!left && (injected || cfg.memoryLeftOff !== false);
-    if (block.items.length || block.dropped.length || left) {
+    if (block.items.length || block.dropped.length || left || peerText) {
       appendRow(join(paths.snoutDir, "recall.jsonl"), {
         ts: new Date().toISOString(), session: state.session, turn: state.turn, kind: "inject", items: block.items, dropped: block.dropped,
-        tokensEst: block.tokensEst + (left ? estimateTokens(Buffer.byteLength(left), "x.md") : 0), budget, injected,
+        tokensEst: block.tokensEst + baseTokens, budget, injected,
         ...(left ? { leftOff: estimateTokens(Buffer.byteLength(left), "x.md"), leftShown, ...(handoffShown ? { handoff: true } : {}) } : {}),
+        ...(peerText ? { peerDelta: estimateTokens(Buffer.byteLength(peerText), "x.md") } : {}),
       });
     }
-    if (!injected) return leftShown ? left : "";
+    if (!injected) return leftShown ? left : peerText;
     const byId = new Map(admitted.map((o) => [o.id, o]));
     state.notesShown = [...shown, ...block.items.map((id) => factKey(byId.get(id)!))];
     // Asked to continue: where the last session left off comes first. Otherwise a note that fits the task
-    // does, and the left-off text (shown because the prompt names a file with unfinished work) follows.
-    return (asksToContinue(prompt) ? [left, block.text] : [block.text, left]).filter(Boolean).join("\n\n");
+    // does, and the left-off or peer delta text follows.
+    const carried = leftShown ? left : peerText;
+    return (asksToContinue(prompt) ? [carried, block.text] : [block.text, carried]).filter(Boolean).join("\n\n");
   } catch (err) {
     recordError("promptNotes", err);
     return "";
@@ -2155,6 +2186,20 @@ function cmdHandoff(paths: Paths, args: string[]): void {
   say('Usage: snout handoff load [--id <id>] [--branch <branch>] [--json] · snout handoff list [--branch <branch>] · snout handoff export --objective "..."');
 }
 
+function cmdPeers(paths: Paths, cfg: Config, args: string[]): void {
+  const json = args.includes("--json");
+  const events = readPeerActivity(paths.snoutDir, { limit: 20, cfg });
+  if (json) return say(JSON.stringify(events, null, 2));
+  if (!events.length) return say("No recent local peer activity recorded in .snout/peer-activity.jsonl.");
+  const rows = events.map((e) => {
+    const files = e.touchedFiles.map((f) => f.path).slice(0, 4).join(", ") || "-";
+    const test = e.verifiedTest ? ` · test ${e.verifiedTest.passed ? "PASS" : "FAIL"} (${e.verifiedTest.command})` : "";
+    const ref = e.findingId ? ` · ${e.findingId}` : "";
+    return `  ${e.ts.slice(0, 16).replace("T", " ")}Z  ${e.agent.padEnd(11)} ${files}${test}${ref}`;
+  });
+  say([`${events.length} local peer event${events.length === 1 ? "" : "s"}:`, ...rows].join("\n"));
+}
+
 /** `snout economics <trials.jsonl> [--baseline native] [--json]`: full CPST/TPST ablation accounting. */
 function cmdEconomics(args: string[]): void {
   const json = args.includes("--json");
@@ -2781,7 +2826,25 @@ function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: Ho
   try {
     const transcript = input.transcript_path;
     const snapshot = facts ?? readHookFacts(transcript, paths, session, input.cwd);
-    if (snapshot) handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
+    if (!snapshot) return;
+    const packet = handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
+    if (cfg.peerSync !== false) {
+      const touched = [
+        ...(packet?.changedFiles.map((f) => f.path) ?? []),
+        ...(packet?.evidence?.locations?.map((l) => l.replace(/:\d+(?:-\d+)?$/, "")) ?? []),
+        ...snapshot.changed,
+      ];
+      recordPeerActivity(paths.projectDir, paths.snoutDir, {
+        agent: agentName(),
+        session,
+        branch: branch ?? packet?.branch,
+        touchedFiles: touched,
+        verifiedTest: packet?.testStatus ?? (snapshot.test ? { ...snapshot.test, passed: PASSED(snapshot.test.result) } : undefined),
+        findingId: packet?.id,
+        verdict: packet?.evidence?.verdict,
+        decisions: packet?.decisions.map((d) => d.text),
+      }, { cfg });
+    }
   } catch (err) {
     recordError("autoHandoff", err);
   }
