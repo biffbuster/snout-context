@@ -273,6 +273,12 @@ const REVIEW_REQUEST = /(?:^|[.!?:]\s+)((?:(?:please|independently|now|then|(?:c
 // A constraint on one API in an implementation task does not make the turn read-only.
 const READ_ONLY_REVIEW = /\bread[- ]only\b|\b(?:without (?:editing|modifying|changing)|(?:do not|don['’]t) (?:edit|modify|change))(?: (?:any files|files|anything|the (?:code|workspace|worktree)))?(?=[.!?,;:]|$)/i;
 
+export function readOnlyReview(request: string): string | undefined {
+  const review = REVIEW_REQUEST.exec(request);
+  const task = review && request.slice(review.index + review[0].length - review[1]!.length);
+  return task && READ_ONLY_REVIEW.test(task) ? task : undefined;
+}
+
 function instructions(request: string, additionalRule?: RegExp): string[] {
   return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
     x.length >= 15 && x.length <= 300 && !x.endsWith("?") && (INSTRUCTION.test(x) || additionalRule?.test(x)) && !stopsSession(x));
@@ -323,9 +329,8 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
       const request = requestText(text.replace(/<issue>[\s\S]*?(<\/issue>|$)/g, " "));
       if (request) {
         facts.request = oneLine(request, 400);
-        const review = REVIEW_REQUEST.exec(request);
-        const reviewTask = review && request.slice(review.index + review[0].length - review[1]!.length);
-        facts.review = reviewTask && READ_ONLY_REVIEW.test(reviewTask)
+        const reviewTask = readOnlyReview(request);
+        facts.review = reviewTask
           ? { request: reviewTask, rules: instructions(reviewTask, additionalRule), decisions: decisionSentences(reviewTask), changed: [] }
           : undefined;
         facts.said = [...(facts.said ?? []), oneLine(request, 2000)].slice(-SAID);

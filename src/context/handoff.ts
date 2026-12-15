@@ -11,7 +11,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { projectHarness, type ProjectHarness } from "../agents/init.js";
-import { PASSED, withoutStops, type SessionFacts } from "../compact/memory.js";
+import { PASSED, readOnlyReview, withoutStops, type SessionFacts } from "../compact/memory.js";
 import type { Config, Paths } from "../config.js";
 import type { SessionAgent } from "../types.js";
 import { writeAtomic } from "../util/atomic.js";
@@ -537,6 +537,79 @@ export function copyHandoff(prompt: string): boolean {
   return tools.some(([tool, ...args]) => !!tool && spawnSync(tool, args, { input, stdio: ["pipe", "ignore", "ignore"], timeout: 1500, windowsHide: true }).status === 0);
 }
 
+// Select whole, verbatim sentences in source order. Mark omissions so separated
+// observations can't read as a continuous quote. Fall back to the ordinary
+// prefix for prose with no recognizable evidence beyond the opening.
+function evidenceExcerpt(text: string, budget: number, size: (s: string) => number): string | undefined {
+  // A numbered check often spans several sentences. Keep the setup with
+  // its expectation, and the contrasting check with the first one. Skip
+  // the heading (which can include review-only commentary) via a marked gap.
+  const list = /(?<=[.!?] )[*# ]*(?:how to )?(?:verify|validate|verification|validation|reproduc(?:e|tion)|test plan)\b[^.!?]{0,100}?:[* ]+(?=1[.)] )/i.exec(text);
+  const split = (s: string) => s.split(/(?<=[.!?])\s+/);
+  let sentences = split(text);
+  let firstStep = -1;
+  if (list) {
+    // A sentence may end in a number ("confidence 1. 2. Try ...").
+    // Only advance on the next ordinal, leaving numeric results in their step.
+    const steps: string[] = [];
+    for (const part of text.slice(list.index + list[0].length).split(/ (?=\d{1,2}[.)] (?!\d{1,2}[.)] ))/)) {
+      if (Number.parseInt(part, 10) === steps.length + 1) steps.push(part);
+      else steps[steps.length - 1] += " " + part;
+    }
+    if (steps.length > 1) {
+      sentences = split(text.slice(0, list.index).trimEnd());
+      sentences.push(list[0].trimEnd());
+      firstStep = sentences.length;
+      sentences.push(...steps);
+    }
+  }
+  const reference = /\b[\w.-]{1,80}[\\/][\w.-]+|\b[\w-]+\.\w+:\d+/;
+  const cues = [
+    /\b(?:verdict|confirmed|blocker|reproduced|pass(?:ed)?|fail(?:ed)?)\b/i,
+    reference,
+    /\b(?:cause|because|due to|caused by|root cause|reason)\b/i,
+    /\b(?:verify|validate|verification|validation|reproduce|test by|check by|to check)\b/i,
+    /\b(?:expected|expect|must equal|assert)\b/i,
+    /\b(?:too|as well|mismatch\w*|unless|except|otherwise|however)\b/i,
+    /\b(?:edge case|corner case|boundary|contrast|caveat|regression)\b/i,
+    /\b(?:did not|didn't|not run|untested|unverified)\b/i,
+    /\b(?:also|likewise)\b/i,
+    /\bshould\b/i,
+  ];
+  const chosen = new Set<number>();
+  const gap = " … ";
+  let remaining = budget - size("…");
+  function take(i: number) {
+    if (i < 0 || i === firstStep - 1 || chosen.has(i)) return;
+    const cost = size(sentences[i]!) + (chosen.size ? size(gap) : 0);
+    if (cost > remaining) return;
+    chosen.add(i);
+    remaining -= cost;
+  }
+  take(0);
+  if (!chosen.size) return;
+  if (firstStep > 0) {
+    take(sentences.findIndex(s => reference.test(s)));
+    take(1);
+    take(firstStep);
+    if (chosen.has(firstStep)) take(firstStep + 1);
+    // Prefer the explanation under a heading over a passing mention in the summary.
+    for (const heading of [/^[*# ]*(?:root )?cause:/i, /^[*# ]*edge cases?:/i]) {
+      const i = sentences.findIndex(s => heading.test(s));
+      take(i);
+      if (chosen.has(i) && i + 1 < sentences.length) take(i + 1);
+    }
+  }
+  for (const cue of cues) take(sentences.findIndex(s => cue.test(s)));
+  if (chosen.size < 2) return;
+  // Exceptions and validation steps often span two sentences.
+  for (const i of [...chosen]) if (i + 1 < sentences.length) take(i + 1);
+  const indices = [...chosen].sort((a, b) => a - b);
+  if (indices.at(-1)! === indices.length - 1) return;
+  return indices.map((n, i) => (i === 0 ? "" : n === indices[i - 1]! + 1 ? " " : gap) + sentences[n]).join("") +
+    (indices.at(-1) === sentences.length - 1 ? "" : "…");
+}
+
 /**
  * Renders a portable HandoffPacket v2 as bounded Markdown with live drift warnings.
  * Places immutable handoff fields (header, objective, verbatim constraints, negative knowledge,
@@ -569,7 +642,10 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     }
   }
   const detailLines: string[] = [];
-  const constraints = resume ? packet.hardConstraints.filter((c) => !packet.objective.includes(c)) : packet.hardConstraints;
+  // Older automatic reviews used the work ID and kept turn-local rules.
+  const review = /^ho_auto_[a-f0-9]{32}_review$/.test(packet.id) ||
+    (packet.investigation && readOnlyReview(packet.objective));
+  const constraints = resume ? packet.hardConstraints.filter((c) => !review && !packet.objective.includes(c)) : packet.hardConstraints;
   if (constraints.length) {
     detailLines.push("- Hard constraints (verbatim):");
     for (const c of constraints) detailLines.push(`  - ${c}`);
@@ -594,7 +670,9 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   }
 
   // Reserve the same space for drift on every render so the stored prefix stays byte-identical.
-  const reserve = Math.min(250, Math.floor(maxChars / 4));
+  const noDrift = !packet.changedFiles.length && !packet.branch && !packet.baseCommit &&
+    !drift?.driftedFiles.length && !drift?.branchChanged && !drift?.commitChanged;
+  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(250, Math.floor(maxChars / 4));
   const bodyBudget = maxChars - reserve;
   const size = (s: string) => resume?.utf8 ? Buffer.byteLength(s) : s.length;
   const clip = (text: string, width: number) => {
@@ -613,9 +691,10 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     const label = "- Prior agent finding (unverified): ";
     const fixedSize = size([headLine, ...priorityLines, label + "``"].join("\n"));
     const available = resume ? bodyBudget - fixedSize : 240;
-    let excerpt = finding;
-    if (size(finding) > available) {
-      // Use a contiguous prefix. Prefer a sentence or clause that fills most of the space.
+    const selected = resume?.utf8 && size(finding) > available ? evidenceExcerpt(finding, available, size) : undefined;
+    let excerpt = selected ?? finding;
+    if (!selected && size(finding) > available) {
+      // Plain prose without distinct evidence cues keeps its contiguous prefix.
       const prefix = clip(finding, available).slice(0, -1);
       const clauseEnds = [...prefix.matchAll(/[.!?:;,](?=\s)/g)];
       const lastClause = clauseEnds.at(-1);
@@ -632,7 +711,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     }
   }
   // The complete review request remains available by ID. The receiver gets its findings and decisions.
-  const objective = /^ho_auto_[a-f0-9]{32}_review$/.test(packet.id) ? "" : `- It was asked: "${packet.objective}"`;
+  const objective = review ? "" : `- It was asked: "${packet.objective}"`;
   const lines = resume
     ? [headLine, ...priorityLines, ...(objective ? [objective] : []), ...detailLines]
     : [headLine, `- Objective: ${packet.objective}`, ...detailLines, ...priorityLines];
