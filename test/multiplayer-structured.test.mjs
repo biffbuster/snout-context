@@ -142,6 +142,70 @@ describe("Structured Handoff v2 evidence slots", () => {
     assert.deepEqual(latest?.packet.evidence?.locations, ["src/shipping.js:1"]);
     assert.equal(latest?.packet.evidence?.verifyCmd, "npm test");
   });
+
+  test("multi-line bulleted reviews preserve evidence through stop -> handoff to (claude and codex) without prose-word or mid-command corruption", (t) => {
+    const { dir, snoutDir } = makeRepo(t);
+    const review = [
+      "**Verdict:** `server.close()` hangs because pending requests never settle during teardown. This is the most likely cause but not confirmed.",
+      "",
+      "**Where:**",
+      "- `src/pricing.js`: `closeServer()`, lines 10-20.",
+      "- `src/shipping.js`: `drainPending()`, lines 30-45.",
+      "",
+      "**Cause:**",
+      "- `closeServer` runs `Promise.allSettled([env.close(), ws.close()])`.",
+      "- `env.close()` tears down `depsOptimizer` while awaiting `_pendingRequests` until empty.",
+      "- Entries only clear in `request.finally`, so a stalled `depsOptimizer` promise deadlocks `close()`.",
+      "",
+      "**Edge case:**",
+      "- Keep draining already-running requests without leaving unhandled rejections.",
+      "",
+      "**Verify:**",
+      "- Build and test with `pnpm --filter pkg build && pnpm vitest run packages/pkg/src/node/server/__tests__`.",
+    ].join("\n");
+
+    const ev = extractStructuredEvidence(review);
+    assert.ok(ev, "must extract structured evidence from multi-line bulleted review");
+    assert.match(ev.verdict ?? "", /server\.close\(\).*hangs/i);
+    assert.doesNotMatch(ev.verdict ?? "", /…\w/, "verdict must not be mid-sliced with head…tail");
+    assert.match(ev.rootCause ?? "", /depsOptimizer/, "rootCause must match **Cause:** heading and keep multi-bullet causal clue");
+    assert.doesNotMatch(ev.rootCause ?? "", /^but not confirmed/i, "must not match bare word 'cause' inside verdict prose");
+    assert.equal(ev.verifyCmd, "pnpm --filter pkg build && pnpm vitest run packages/pkg/src/node/server/__tests__");
+    assert.ok(ev.locations?.includes("src/pricing.js"));
+    assert.ok(ev.locations?.includes("src/shipping.js"));
+
+    // End-to-end Stop -> handoff to <target> must keep packet.evidence intact and render structured slots (not raw prose fallback)
+    const tr = join(dir, "review-tr.jsonl");
+    const env = { ...process.env, SNOUT_DIR: snoutDir, SNOUT_CONFIG_DIR: join(dir, ".cfg"), SNOUT_IMPORT: "off", CLAUDE_PROJECT_DIR: dir };
+    mkdirSync(env.SNOUT_CONFIG_DIR, { recursive: true });
+    writeFileSync(tr, [
+      JSON.stringify({ type: "user", cwd: dir, message: { role: "user", content: "Review server close hang read-only. Do not edit any files." } }),
+      JSON.stringify({ type: "assistant", cwd: dir, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: review }] } }),
+    ].join("\n") + "\n");
+    const stop = spawnSync(process.execPath, [CLI, "stop"], {
+      cwd: dir, env, encoding: "utf8", windowsHide: true,
+      input: JSON.stringify({ session_id: "structured-rt", cwd: dir, hook_event_name: "Stop", transcript_path: tr }),
+    });
+    assert.equal(stop.status, 0, stop.stderr);
+    const list = JSON.parse(spawnSync(process.execPath, [CLI, "handoff", "list", "--json"], { cwd: dir, env, encoding: "utf8", windowsHide: true }).stdout);
+    const pkt = list[0];
+    assert.ok(pkt?.evidence?.rootCause?.includes("depsOptimizer"));
+
+    for (const target of ["claude", "codex"]) {
+      const out = spawnSync(process.execPath, [CLI, "handoff", "to", target, "--id", pkt.id, "--json"], {
+        cwd: dir, env, encoding: "utf8", windowsHide: true,
+      });
+      assert.equal(out.status, 0, out.stderr);
+      const rendered = JSON.parse(out.stdout);
+      assert.ok(rendered.packet.evidence, `${target}: rendered.packet must preserve evidence`);
+      assert.ok(rendered.tokensEst <= 450, `${target}: tokensEst=${rendered.tokensEst}`);
+      assert.match(rendered.prompt, /- Verdict \(unverified\):/);
+      assert.match(rendered.prompt, /- Root cause:.*depsOptimizer/);
+      assert.match(rendered.prompt, /- Verify: `pnpm --filter pkg build && pnpm vitest run packages\/pkg\/src\/node\/server\/__tests__`/);
+      assert.doesNotMatch(rendered.prompt, /Prior agent finding \(unverified\):/);
+      assert.doesNotMatch(rendered.prompt, /Do not edit any files|read-only/i);
+    }
+  });
 });
 
 describe("Local multiplayer shared memory bus", () => {

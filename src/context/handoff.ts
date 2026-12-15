@@ -114,6 +114,20 @@ const cleanText = (text: string, max: number) => safeText(scrub(text), max);
 // Sanitize the evidence at capture and display. The renderer owns the excerpt budget.
 const cleanFinding = (text: string) => cleanText(text, text.length).trim();
 
+/** Scrub and sanitize text, collapsing prose whitespace and trimming cleanly at a sentence or word end instead of head…tail slicing. */
+function clipEnd(text: string, max: number): string {
+  const clean = cleanFinding(text.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " "));
+  if (!clean || clean.length <= max) return clean;
+  const slice = clean.slice(0, Math.max(1, max - 1));
+  const sentenceEnds = [...slice.matchAll(/[.!?](?=\s|$)/g)];
+  const lastSentence = sentenceEnds.at(-1);
+  if (lastSentence && lastSentence.index + 1 >= max * 0.55) {
+    return slice.slice(0, lastSentence.index + 1).trimEnd();
+  }
+  const wordEnd = slice.search(/\s+\S*$/);
+  return (wordEnd > max * 0.4 ? slice.slice(0, wordEnd) : slice).trimEnd() + "…";
+}
+
 export const handoffsDir = (snoutDir: string): string => join(snoutDir, "handoffs");
 
 function gitValue(projectDir: string, args: string[]): string | undefined {
@@ -228,13 +242,30 @@ function makeId(now = new Date()): string {
   return `ho_${stamp}_${randomBytes(3).toString("hex")}`;
 }
 
+function cleanEndList(items: string[] | undefined, maxItems: number, maxLen: number): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    if (typeof raw !== "string") continue;
+    const text = clipEnd(raw, maxLen);
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 function normalizeEvidence(raw?: HandoffEvidence): HandoffEvidence | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const verdict = typeof raw.verdict === "string" ? cleanText(raw.verdict, 240).trim() : "";
-  const rootCause = typeof raw.rootCause === "string" ? cleanText(raw.rootCause, 360).trim() : "";
-  const verifyCmd = typeof raw.verifyCmd === "string" ? cleanText(raw.verifyCmd, 180).trim() : "";
-  const locations = cleanList(raw.locations, 6, 160);
-  const edgeCases = cleanList(raw.edgeCases, 4, 220);
+  const verdict = typeof raw.verdict === "string" ? clipEnd(raw.verdict, 220) : "";
+  const rootCause = typeof raw.rootCause === "string" ? clipEnd(raw.rootCause, 420) : "";
+  const verifyCmd = typeof raw.verifyCmd === "string" ? clipEnd(raw.verifyCmd, 180) : "";
+  const locations = cleanEndList(raw.locations, 6, 160);
+  const edgeCases = cleanEndList(raw.edgeCases, 4, 200);
   const out: HandoffEvidence = {
     ...(verdict ? { verdict } : {}),
     ...(locations.length ? { locations } : {}),
@@ -250,33 +281,42 @@ function normalizeEvidence(raw?: HandoffEvidence): HandoffEvidence | undefined {
  * Keeps `evidence` concise and verifiable without inventing text; returns undefined for plain prose.
  */
 export function extractStructuredEvidence(text: string): HandoffEvidence | undefined {
-  const clean = cleanFinding(text);
+  const clean = cleanFinding(text.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " "));
   if (!clean) return undefined;
-  const section = (heading: RegExp, maxLen: number): string | undefined => {
+  const headingRx = (names: string) =>
+    new RegExp(`(?:^|\\s)(?:\\*\\*\\s*(?:${names})\\s*:\\*\\*|\\*\\*\\s*(?:${names})\\s*\\*\\*\\s*:|#{1,4}\\s+(?:${names})\\b:?|\\b(?:${names}):)\\s+`, "i");
+  const rawSection = (heading: RegExp): string | undefined => {
     const m = heading.exec(clean);
     if (!m) return undefined;
     const after = clean.slice(m.index + m[0].length).trim();
-    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|#{1,4}\s+[A-Z])/);
+    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|\*\*[A-Z][^*]{1,40}\*\*\s*:|#{1,4}\s+[A-Z])/);
     const body = (stop > 0 ? after.slice(0, stop) : after).replace(/^[-*]\s+/, "").trim();
-    if (!body) return undefined;
-    const sentences = body.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
-    return cleanText(sentences, maxLen).trim() || undefined;
+    return body || undefined;
   };
-  const verdict = section(/(?:^|\s)\*{0,2}Verdict:?\*{0,2}:?\s+/i, 240);
-  const rootCause = section(/(?:^|\s)\*{0,2}(?:Root cause|Cause|Causal path):?\*{0,2}:?\s+/i, 360);
-  const edgeRaw = section(/(?:^|\s)\*{0,2}(?:Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}):?\*{0,2}:?\s+/i, 220);
-  const verifyRaw = section(/(?:^|\s)\*{0,2}(?:Verify|Verification command|How to verify[^:*]{0,40}):?\*{0,2}:?\s+/i, 180);
-  const locMatches = [...clean.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)]
-    .map((m) => m[1]!)
-    .filter((p) => !/^https?:\/\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const compactSection = (body: string | undefined, maxLen: number): string | undefined => {
+    if (!body) return undefined;
+    const bullets = body.split(/\s+-\s+/).map((b) => b.trim()).filter(Boolean);
+    const joined = bullets.length > 1 ? bullets.join(" ") : body;
+    return clipEnd(joined, maxLen) || undefined;
+  };
+  const verdict = compactSection(rawSection(headingRx("Verdict")), 220);
+  const whereBody = rawSection(headingRx("Where|Locations?"));
+  const rootCause = compactSection(rawSection(headingRx("Root cause|Cause|Causal path")), 420);
+  const edgeRaw = compactSection(rawSection(headingRx("Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}")), 200);
+  const verifyBody = rawSection(headingRx("Verify|Verification command|How to verify[^:*]{0,40}|Validate"));
+  const extractPaths = (src: string) =>
+    [...src.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)]
+      .map((m) => m[1]!.replace(/[.,;:]+$/, ""))
+      .filter((p) => !/^https?:\/\//i.test(p) && !/^github\.com\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const locMatches = [...(whereBody ? extractPaths(whereBody) : []), ...extractPaths(clean)];
   const locations = [...new Set(locMatches)].slice(0, 6);
-  const cmdMatch = verifyRaw && (
-    /'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,120})'/.exec(verifyRaw)?.[1] ??
-    /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,120}?)(?=\.\s|[!?\n]|$)/.exec(verifyRaw)?.[1]
+  const cmdMatch = verifyBody && (
+    /'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,170})'/.exec(verifyBody)?.[1] ??
+    /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,170}?)(?=\.\s|[!?\n]|$)/.exec(verifyBody)?.[1]
   );
-  const verifyCmd = cmdMatch ? cleanText(cmdMatch, 180) : verifyRaw;
-  const filled = [verdict, rootCause, edgeRaw, verifyCmd, locations.length ? "loc" : ""].filter(Boolean).length;
-  if (filled < 2 || (!verdict && !rootCause)) return undefined;
+  const verifyCmd = cmdMatch ? clipEnd(cmdMatch, 180) : compactSection(verifyBody, 180);
+  const sectionCount = [verdict, whereBody, rootCause, edgeRaw, verifyBody].filter(Boolean).length;
+  if (sectionCount < 2 || (!verdict && !rootCause)) return undefined;
   return normalizeEvidence({
     verdict,
     locations,
@@ -536,6 +576,7 @@ export function handoffView(loaded: LoadedHandoff, projectDir: string, cfg?: Con
     sourceHarness: cleanText(packet.sourceHarness, 32), sourceModel: packet.sourceModel && cleanText(packet.sourceModel, 60),
     objective: cleanText(packet.objective, compact ? 900 : 2_000),
     ...(packet.investigation ? { investigation: cleanFinding(packet.investigation) } : {}),
+    ...(packet.evidence ? { evidence: normalizeEvidence(packet.evidence) } : {}),
     hardConstraints: cleanList(packet.hardConstraints, compact ? 6 : 12, compact ? 200 : 320),
     changedFiles: packet.changedFiles.filter((file) => allowed.has(file.path)).slice(0, compact ? 8 : 40)
       .map(({ path, sha256 }) => ({ path: cleanText(path, 100), sha256: isHash(sha256) ? sha256 : undefined })),
@@ -748,7 +789,8 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   // Reserve the same space for drift on every render so the stored prefix stays byte-identical.
   const noDrift = !packet.changedFiles.length && !packet.branch && !packet.baseCommit &&
     !drift?.driftedFiles.length && !drift?.branchChanged && !drift?.commitChanged;
-  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(250, Math.floor(maxChars / 4));
+  const maxReserve = !packet.changedFiles.length && !drift?.driftedFiles.length ? 45 : 250;
+  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(maxReserve, Math.floor(maxChars / 4));
   const bodyBudget = maxChars - reserve;
   const size = (s: string) => resume?.utf8 ? Buffer.byteLength(s) : s.length;
   const clip = (text: string, width: number) => {
@@ -762,15 +804,39 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   if (resume?.review) {
     priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip(cleanFinding(resume.review), 240)}\``);
   }
-  if (packet.evidence && (!resume || !packet.investigation)) {
+  let renderedStructured = false;
+  if (packet.evidence && (packet.evidence.verdict || packet.evidence.rootCause)) {
     const ev = packet.evidence;
-    if (ev.verdict) priorityLines.push(`- Verdict (unverified): ${ev.verdict}`);
-    if (ev.locations?.length) priorityLines.push(`- Locations: ${ev.locations.join(", ")}`);
-    if (ev.rootCause) priorityLines.push(`- Root cause: ${ev.rootCause}`);
-    if (ev.edgeCases?.length) priorityLines.push(`- Edge cases: ${ev.edgeCases.join("; ")}`);
-    if (ev.verifyCmd) priorityLines.push(`- Verify: \`${ev.verifyCmd}\``);
+    // Budget structured slots cleanly at word boundaries so Verdict, Locations, Root cause, Verify, and Edge cases fit within bodyBudget.
+    const slot = (line: string, limit: number) => {
+      if (size(line) <= limit) return line;
+      const cut = clip(line, limit);
+      const body = cut.endsWith("…") ? cut.slice(0, -1) : cut;
+      const wb = body.search(/\s+\S*$/);
+      return (wb > body.length * 0.6 ? body.slice(0, wb) : body).trimEnd() + "…";
+    };
+    const fixedSoFar = () => size([headLine, ...priorityLines].join("\n"));
+    const addSlot = (line: string, minRoom = 40, cap = Infinity) => {
+      const room = Math.min(cap, bodyBudget - fixedSoFar() - 1);
+      if (room < minRoom) return;
+      priorityLines.push(slot(line, room));
+    };
+    // Exclude locations already quoted verbatim in verifyCmd so the path budget stays focused on source files.
+    const locs = (ev.locations ?? []).filter((p) => !ev.verifyCmd || !ev.verifyCmd.includes(p)).slice(0, 3);
+    const displayLocs = locs.length ? locs : (ev.locations ?? []).slice(0, 3);
+    // Priority order: Verdict -> Locations -> Root cause -> Verify -> Edge cases
+    if (ev.verdict) addSlot(`- Verdict (unverified): ${ev.verdict}`, 32, 145);
+    if (displayLocs.length) addSlot(`- Locations: ${displayLocs.join(", ")}`, 24, 160);
+    if (ev.rootCause) {
+      const verifyReserve = ev.verifyCmd ? Math.min(size(`- Verify: \`${ev.verifyCmd}\``) + 1, 130) : 0;
+      const room = bodyBudget - fixedSoFar() - 1 - verifyReserve;
+      if (room >= 48) priorityLines.push(slot(`- Root cause: ${ev.rootCause}`, room));
+    }
+    if (ev.verifyCmd) addSlot(`- Verify: \`${ev.verifyCmd}\``, 24);
+    if (ev.edgeCases?.length) addSlot(`- Edge cases: ${ev.edgeCases.join("; ")}`, 36);
+    renderedStructured = true;
   }
-  if (packet.investigation) {
+  if (!renderedStructured && packet.investigation) {
     const finding = cleanFinding(packet.investigation);
     const label = "- Prior agent finding (unverified): ";
     const fixedSize = size([headLine, ...priorityLines, label + "``"].join("\n"));

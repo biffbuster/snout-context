@@ -8957,6 +8957,18 @@ var safeRel = (path) => !!path && !/^(?:[A-Za-z]:|\/)/.test(path) && !path.split
 var isHash = (value) => typeof value === "string" && /^(?:[a-f0-9]{16}|[a-f0-9]{64})$/i.test(value);
 var cleanText = (text3, max) => safeText(scrub(text3), max);
 var cleanFinding = (text3) => cleanText(text3, text3.length).trim();
+function clipEnd(text3, max) {
+  const clean6 = cleanFinding(text3.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " "));
+  if (!clean6 || clean6.length <= max) return clean6;
+  const slice = clean6.slice(0, Math.max(1, max - 1));
+  const sentenceEnds = [...slice.matchAll(/[.!?](?=\s|$)/g)];
+  const lastSentence = sentenceEnds.at(-1);
+  if (lastSentence && lastSentence.index + 1 >= max * 0.55) {
+    return slice.slice(0, lastSentence.index + 1).trimEnd();
+  }
+  const wordEnd = slice.search(/\s+\S*$/);
+  return (wordEnd > max * 0.4 ? slice.slice(0, wordEnd) : slice).trimEnd() + "\u2026";
+}
 var handoffsDir = (snoutDir) => join27(snoutDir, "handoffs");
 function gitValue(projectDir, args) {
   try {
@@ -9076,13 +9088,29 @@ function makeId(now = /* @__PURE__ */ new Date()) {
   const stamp = now.toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
   return `ho_${stamp}_${randomBytes2(3).toString("hex")}`;
 }
+function cleanEndList(items, maxItems, maxLen) {
+  if (!Array.isArray(items)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const raw of items) {
+    if (typeof raw !== "string") continue;
+    const text3 = clipEnd(raw, maxLen);
+    if (!text3) continue;
+    const key = text3.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text3);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
 function normalizeEvidence(raw) {
   if (!raw || typeof raw !== "object") return void 0;
-  const verdict = typeof raw.verdict === "string" ? cleanText(raw.verdict, 240).trim() : "";
-  const rootCause = typeof raw.rootCause === "string" ? cleanText(raw.rootCause, 360).trim() : "";
-  const verifyCmd = typeof raw.verifyCmd === "string" ? cleanText(raw.verifyCmd, 180).trim() : "";
-  const locations = cleanList(raw.locations, 6, 160);
-  const edgeCases = cleanList(raw.edgeCases, 4, 220);
+  const verdict = typeof raw.verdict === "string" ? clipEnd(raw.verdict, 220) : "";
+  const rootCause = typeof raw.rootCause === "string" ? clipEnd(raw.rootCause, 420) : "";
+  const verifyCmd = typeof raw.verifyCmd === "string" ? clipEnd(raw.verifyCmd, 180) : "";
+  const locations = cleanEndList(raw.locations, 6, 160);
+  const edgeCases = cleanEndList(raw.edgeCases, 4, 200);
   const out = {
     ...verdict ? { verdict } : {},
     ...locations.length ? { locations } : {},
@@ -9093,28 +9121,35 @@ function normalizeEvidence(raw) {
   return Object.keys(out).length ? out : void 0;
 }
 function extractStructuredEvidence(text3) {
-  const clean6 = cleanFinding(text3);
+  const clean6 = cleanFinding(text3.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " "));
   if (!clean6) return void 0;
-  const section = (heading, maxLen) => {
+  const headingRx = (names) => new RegExp(`(?:^|\\s)(?:\\*\\*\\s*(?:${names})\\s*:\\*\\*|\\*\\*\\s*(?:${names})\\s*\\*\\*\\s*:|#{1,4}\\s+(?:${names})\\b:?|\\b(?:${names}):)\\s+`, "i");
+  const rawSection = (heading) => {
     const m = heading.exec(clean6);
     if (!m) return void 0;
     const after = clean6.slice(m.index + m[0].length).trim();
-    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|#{1,4}\s+[A-Z])/);
+    const stop = after.search(/\s+(?:\*\*[A-Z][^*]{1,40}:\*\*|\*\*[A-Z][^*]{1,40}\*\*\s*:|#{1,4}\s+[A-Z])/);
     const body = (stop > 0 ? after.slice(0, stop) : after).replace(/^[-*]\s+/, "").trim();
-    if (!body) return void 0;
-    const sentences = body.split(/(?<=[.!?])\s+/).slice(0, 2).join(" ");
-    return cleanText(sentences, maxLen).trim() || void 0;
+    return body || void 0;
   };
-  const verdict = section(/(?:^|\s)\*{0,2}Verdict:?\*{0,2}:?\s+/i, 240);
-  const rootCause = section(/(?:^|\s)\*{0,2}(?:Root cause|Cause|Causal path):?\*{0,2}:?\s+/i, 360);
-  const edgeRaw = section(/(?:^|\s)\*{0,2}(?:Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}):?\*{0,2}:?\s+/i, 220);
-  const verifyRaw = section(/(?:^|\s)\*{0,2}(?:Verify|Verification command|How to verify[^:*]{0,40}):?\*{0,2}:?\s+/i, 180);
-  const locMatches = [...clean6.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)].map((m) => m[1]).filter((p) => !/^https?:\/\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const compactSection = (body, maxLen) => {
+    if (!body) return void 0;
+    const bullets = body.split(/\s+-\s+/).map((b) => b.trim()).filter(Boolean);
+    const joined = bullets.length > 1 ? bullets.join(" ") : body;
+    return clipEnd(joined, maxLen) || void 0;
+  };
+  const verdict = compactSection(rawSection(headingRx("Verdict")), 220);
+  const whereBody = rawSection(headingRx("Where|Locations?"));
+  const rootCause = compactSection(rawSection(headingRx("Root cause|Cause|Causal path")), 420);
+  const edgeRaw = compactSection(rawSection(headingRx("Contrasting edge cases?|Edge cases?|Contrast[^:*]{0,40}")), 200);
+  const verifyBody = rawSection(headingRx("Verify|Verification command|How to verify[^:*]{0,40}|Validate"));
+  const extractPaths = (src) => [...src.matchAll(/(?:^|[\s(`'"])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+(?::\d+(?:-\d+)?)?)/g)].map((m) => m[1].replace(/[.,;:]+$/, "")).filter((p) => !/^https?:\/\//i.test(p) && !/^github\.com\//i.test(p) && safeRel(p.replace(/:\d+(?:-\d+)?$/, "")));
+  const locMatches = [...whereBody ? extractPaths(whereBody) : [], ...extractPaths(clean6)];
   const locations = [...new Set(locMatches)].slice(0, 6);
-  const cmdMatch = verifyRaw && (/'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,120})'/.exec(verifyRaw)?.[1] ?? /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,120}?)(?=\.\s|[!?\n]|$)/.exec(verifyRaw)?.[1]);
-  const verifyCmd = cmdMatch ? cleanText(cmdMatch, 180) : verifyRaw;
-  const filled = [verdict, rootCause, edgeRaw, verifyCmd, locations.length ? "loc" : ""].filter(Boolean).length;
-  if (filled < 2 || !verdict && !rootCause) return void 0;
+  const cmdMatch = verifyBody && (/'((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^'\n]{1,170})'/.exec(verifyBody)?.[1] ?? /((?:npm|pnpm|yarn|node|pytest|python3?|go|cargo|vitest|jest)\s+[^\n!?]{1,170}?)(?=\.\s|[!?\n]|$)/.exec(verifyBody)?.[1]);
+  const verifyCmd = cmdMatch ? clipEnd(cmdMatch, 180) : compactSection(verifyBody, 180);
+  const sectionCount = [verdict, whereBody, rootCause, edgeRaw, verifyBody].filter(Boolean).length;
+  if (sectionCount < 2 || !verdict && !rootCause) return void 0;
   return normalizeEvidence({
     verdict,
     locations,
@@ -9337,6 +9372,7 @@ function handoffView(loaded2, projectDir, cfg, compact = false) {
     sourceModel: packet.sourceModel && cleanText(packet.sourceModel, 60),
     objective: cleanText(packet.objective, compact ? 900 : 2e3),
     ...packet.investigation ? { investigation: cleanFinding(packet.investigation) } : {},
+    ...packet.evidence ? { evidence: normalizeEvidence(packet.evidence) } : {},
     hardConstraints: cleanList(packet.hardConstraints, compact ? 6 : 12, compact ? 200 : 320),
     changedFiles: packet.changedFiles.filter((file2) => allowed.has(file2.path)).slice(0, compact ? 8 : 40).map(({ path, sha256 }) => ({ path: cleanText(path, 100), sha256: isHash(sha256) ? sha256 : void 0 })),
     testStatus: packet.testStatus && { command: cleanText(packet.testStatus.command, 100), result: cleanText(packet.testStatus.result, 100), passed: !!packet.testStatus.passed },
@@ -9519,7 +9555,8 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
     detailLines.push(`- Next pointers: ${packet.nextPointers.join(", ")}`);
   }
   const noDrift = !packet.changedFiles.length && !packet.branch && !packet.baseCommit && !drift?.driftedFiles.length && !drift?.branchChanged && !drift?.commitChanged;
-  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(250, Math.floor(maxChars / 4));
+  const maxReserve = !packet.changedFiles.length && !drift?.driftedFiles.length ? 45 : 250;
+  const reserve = resume?.utf8 && packet.investigation && noDrift ? 0 : Math.min(maxReserve, Math.floor(maxChars / 4));
   const bodyBudget = maxChars - reserve;
   const size = (s) => resume?.utf8 ? Buffer.byteLength(s) : s.length;
   const clip2 = (text3, width) => {
@@ -9533,15 +9570,36 @@ function renderHandoff(packet, drift, maxChars = 4e3, resume) {
   if (resume?.review) {
     priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip2(cleanFinding(resume.review), 240)}\``);
   }
-  if (packet.evidence && (!resume || !packet.investigation)) {
+  let renderedStructured = false;
+  if (packet.evidence && (packet.evidence.verdict || packet.evidence.rootCause)) {
     const ev = packet.evidence;
-    if (ev.verdict) priorityLines.push(`- Verdict (unverified): ${ev.verdict}`);
-    if (ev.locations?.length) priorityLines.push(`- Locations: ${ev.locations.join(", ")}`);
-    if (ev.rootCause) priorityLines.push(`- Root cause: ${ev.rootCause}`);
-    if (ev.edgeCases?.length) priorityLines.push(`- Edge cases: ${ev.edgeCases.join("; ")}`);
-    if (ev.verifyCmd) priorityLines.push(`- Verify: \`${ev.verifyCmd}\``);
+    const slot = (line, limit) => {
+      if (size(line) <= limit) return line;
+      const cut = clip2(line, limit);
+      const body2 = cut.endsWith("\u2026") ? cut.slice(0, -1) : cut;
+      const wb = body2.search(/\s+\S*$/);
+      return (wb > body2.length * 0.6 ? body2.slice(0, wb) : body2).trimEnd() + "\u2026";
+    };
+    const fixedSoFar = () => size([headLine, ...priorityLines].join("\n"));
+    const addSlot = (line, minRoom = 40, cap3 = Infinity) => {
+      const room = Math.min(cap3, bodyBudget - fixedSoFar() - 1);
+      if (room < minRoom) return;
+      priorityLines.push(slot(line, room));
+    };
+    const locs = (ev.locations ?? []).filter((p) => !ev.verifyCmd || !ev.verifyCmd.includes(p)).slice(0, 3);
+    const displayLocs = locs.length ? locs : (ev.locations ?? []).slice(0, 3);
+    if (ev.verdict) addSlot(`- Verdict (unverified): ${ev.verdict}`, 32, 145);
+    if (displayLocs.length) addSlot(`- Locations: ${displayLocs.join(", ")}`, 24, 160);
+    if (ev.rootCause) {
+      const verifyReserve = ev.verifyCmd ? Math.min(size(`- Verify: \`${ev.verifyCmd}\``) + 1, 130) : 0;
+      const room = bodyBudget - fixedSoFar() - 1 - verifyReserve;
+      if (room >= 48) priorityLines.push(slot(`- Root cause: ${ev.rootCause}`, room));
+    }
+    if (ev.verifyCmd) addSlot(`- Verify: \`${ev.verifyCmd}\``, 24);
+    if (ev.edgeCases?.length) addSlot(`- Edge cases: ${ev.edgeCases.join("; ")}`, 36);
+    renderedStructured = true;
   }
-  if (packet.investigation) {
+  if (!renderedStructured && packet.investigation) {
     const finding = cleanFinding(packet.investigation);
     const label2 = "- Prior agent finding (unverified): ";
     const fixedSize = size([headLine, ...priorityLines, label2 + "``"].join("\n"));
