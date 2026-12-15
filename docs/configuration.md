@@ -89,7 +89,7 @@ branch), the line gives that session's id so the agent can fetch it. Nothing fro
 it. It exists because the MCP
 server's own guidance doesn't reach every model: Codex leaves server instructions out, and Claude
 Code defers MCP tools behind ToolSearch, so in a live check neither agent searched a record it was
-never told about (docs/memory-gates.md, "Cross-agent handoff check").
+never told about (archived under `bench-archive-2026-12`).
 
 `memoryRecent` (default off; `SNOUT_MEMORY_RECENT=0|1`): an experiment. Under the session-start line,
 an index of the newest other sessions here: three at most, 150 tokens in all, each with a short id
@@ -121,7 +121,7 @@ command, not by hand: the agents read their own files, not this key.
 `memoryNotes` (default off; `snout memory notes on|off`, or `SNOUT_MEMORY_NOTES=0|1`): in enforce mode,
 add the saved notes that fit a prompt to it, each with where it came from, once per session. It is off
 because choosing a note for a prompt that didn't ask for one was not accurate enough on fresh test
-sets ([memory gates](memory-gates.md)).
+sets (archived under `bench-archive-2026-12`).
 
 Notes (since 0.3.2, not measured): short observations, such as a convention, a gotcha or the
 test command, that agents find with `snout_memory_search`, in Claude Code and Codex alike. `snout memory add

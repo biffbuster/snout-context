@@ -12,10 +12,10 @@ Thanks for helping. Bug reports, small fixes and measured improvements are all w
 1. Fork the repo and create a branch.
 2. Install with `npm ci`. The source is in `src/`; `dist/` is the built bundle and is committed.
 3. Make the change with a test in `test/`. Tests make no network calls.
-4. Run `npm run verify` from the repo root.
+4. Run `npm run verify` from the repo root (use PowerShell on Windows).
 5. Include the rebuilt `dist/` in the pull request against `main`.
 
-[Development](docs/development.md) links to the evaluation and release evidence.
+See [Architecture](docs/architecture.md) for the module map, [Release claims](docs/claims.md) for verified checks, and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Changes to Snout's behavior
 

@@ -100,7 +100,7 @@ test("Claude Code's memory folder for the session's workspace is its own; its tr
 });
 
 test("a decision pattern must name the decision: matching the receiver's prompt (its topic) is a problem", () => {
-  const spec = JSON.parse(readFileSync(new URL("../bench/handoff/spec-record.json", import.meta.url), "utf8"));
+  const spec = JSON.parse(readFileSync(new URL("./fixtures/spec-record.json", import.meta.url), "utf8"));
   for (const d of spec.directions) assert.deepEqual(decisionPatternProblems(d), [], d.id);
   // The patterns frozen for the first record-only run: each names its direction's topic.
   const [fuel, payroll] = spec.directions;
@@ -110,7 +110,7 @@ test("a decision pattern must name the decision: matching the receiver's prompt 
 });
 
 test("the giver's test that pins the old rule does not count as the decision in the project; a line stating it does, by line", () => {
-  const payroll = JSON.parse(readFileSync(new URL("../bench/handoff/spec-record.json", import.meta.url), "utf8")).directions[1];
+  const payroll = JSON.parse(readFileSync(new URL("./fixtures/spec-record.json", import.meta.url), "utf8")).directions[1];
   const dir = mkdtempSync(join(tmpdir(), "snout-decision-"));
   try {
     mkdirSync(join(dir, "test"));

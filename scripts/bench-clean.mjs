@@ -25,7 +25,6 @@ const REPO = fileURLToPath(new URL("..", import.meta.url));
 const RESULTS = join(REPO, "bench/ab-results");
 const RESULT_DIRS = [
   RESULTS,
-  join(REPO, "docs/archive/pre-0.3.1/ab-results"),
   join(REPO, ".snout/archive/pre-0.3.1/ab-results"),
 ];
 const DAY = 86_400_000;
