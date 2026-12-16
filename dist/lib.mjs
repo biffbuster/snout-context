@@ -7119,7 +7119,7 @@ function afterCompaction(facts, opts = {}) {
   const text3 = render(kept);
   return text3.length + pointer.length > MAX_AFTER_COMPACT_CHARS ? `${text3.slice(0, MAX_AFTER_COMPACT_CHARS - pointer.length - 1)}\u2026${pointer}` : text3 + pointer;
 }
-var asksToContinue = (prompt) => /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b/i.test(proseOf(prompt));
+var asksToContinue = (prompt) => /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on|take over|hand ?off|handover)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b|\bfrom (?:claude(?: code)?|codex|antigravity|gemini(?: cli)?|cursor|the (?:other|prior|previous|last) (?:agent|session|model))\b|\bwhat (?:claude|codex|antigravity|gemini|cursor|we|you) (?:just )?(?:found|reviewed|investigated|diagnosed|flagged|recommended|left)\b|\b(?:apply|implement|fix|address) (?:the |those |that )?(?:review(?: findings?)?|findings?|diagnosis|prior findings?)\b/i.test(proseOf(prompt));
 var proseOf = (prompt) => prompt.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/`[^`\n]*`/g, " ").replace(/^(?:\t| {4,}(?![-*+] |\d+[.)] )).*$/gm, " ");
 function continuesWork(prompt, files) {
   if (asksToContinue(prompt)) return true;

@@ -682,9 +682,9 @@ export function afterCompaction(facts: SessionFacts, opts: { session?: string } 
   return text.length + pointer.length > MAX_AFTER_COMPACT_CHARS ? `${text.slice(0, MAX_AFTER_COMPACT_CHARS - pointer.length - 1)}…${pointer}` : text + pointer;
 }
 
-/** Whether a prompt asks to pick up earlier work. "Finish the checkout work" does; "run the tests before you finish" doesn't. */
+/** Whether a prompt asks to pick up earlier work or take over from another agent. "Finish the checkout work" does; "run the tests before you finish" doesn't. */
 export const asksToContinue = (prompt: string): boolean =>
-  /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b/i.test(proseOf(prompt));
+  /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on|take over|hand ?off|handover)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b|\bfrom (?:claude(?: code)?|codex|antigravity|gemini(?: cli)?|cursor|the (?:other|prior|previous|last) (?:agent|session|model))\b|\bwhat (?:claude|codex|antigravity|gemini|cursor|we|you) (?:just )?(?:found|reviewed|investigated|diagnosed|flagged|recommended|left)\b|\b(?:apply|implement|fix|address) (?:the |those |that )?(?:review(?: findings?)?|findings?|diagnosis|prior findings?)\b/i.test(proseOf(prompt));
 
 /**
  * A prompt without the code it quotes: fenced blocks, inline code and lines indented as code (a tab,

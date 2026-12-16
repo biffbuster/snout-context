@@ -27,7 +27,7 @@ import { outline } from "./gate/outline.js";
 import { splitGrepOutput } from "./gate/grep.js";
 import { outputSavedAside, responseBytes, responseText } from "./gate/response.js";
 import { appendRow, loadState, readDecisions, readRows, readTurns, recordedSession, rotateIfLarge, saveState, type SessionState } from "./ledger/store.js";
-import { estimateTokens, fmtTokens, readTranscriptUsage } from "./ledger/tokens.js";
+import { estimateTokens, fmtTokens, ratioFor, readTranscriptUsage } from "./ledger/tokens.js";
 import { percentile, renderReport, totalsOf, JEV_USD_PER_MTOK } from "./ledger/report.js";
 import { claudeMdLine, tipsOf, type Tip } from "./ledger/tips.js";
 import { renderStatusline } from "./ledger/statusline.js";
@@ -850,15 +850,18 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
         const now = Date.now();
         const newest = Date.parse(cards[0]?.updated ?? "");
         const continuing = asksToContinue(prompt);
-        const isReview = (p: HandoffPacket) => continuing && !!(p.auto && p.sessionId && p.investigation) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
+        const isReview = (p: HandoffPacket) => !!(p.auto && p.sessionId && (p.investigation || p.evidence)) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
         const eligible = (packet: HandoffPacket, paired = false) => {
           const at = Date.parse(packet.createdAt);
           // Repeated Stops refresh a card even when the matching packets haven't changed.
           const sameWork = (paired || isReview(packet) || packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
           if (packet.sessionId === state.session || !Number.isFinite(at) || at > now ||
               now - at > LEFT_OFF_DAYS * 86_400_000 || (at < newest && !sameWork)) return false;
-          const files = packet.changedFiles.map((f) => f.path);
-          const dirty = files.some((path) => ws.dirty.has(path));
+          const files = [...new Set([
+            ...packet.changedFiles.map((f) => f.path),
+            ...(packet.evidence?.locations ?? []).map((loc) => loc.replace(/:\d+(?:-\d+)?$/, "")),
+          ])];
+          const dirty = packet.changedFiles.some((f) => ws.dirty.has(f.path));
           const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
           return (branchMatches || dirty) &&
             !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
@@ -875,10 +878,13 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
             if (work?.packet.auto && work.packet.sessionId === latest.sessionId && work.packet.sourceHarness === latest.sourceHarness &&
                 work.packet.branch === latest.branch && work.packet.createdAt <= latest.createdAt && eligible(work.packet, true)) {
               handoff = work;
-              review = latest.investigation;
+              review = latest.evidence
+                ? [latest.evidence.verdict, latest.evidence.rootCause, latest.evidence.verifyCmd ? `Verify: ${latest.evidence.verifyCmd}` : ""].filter(Boolean).join(" ")
+                : latest.investigation;
             }
           }
-          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty, review, utf8: !!review });
+          const byteBudget = Math.min(1550, Math.floor(budget * ratioFor("x.md")));
+          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;
