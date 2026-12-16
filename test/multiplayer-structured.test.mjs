@@ -206,6 +206,74 @@ describe("Structured Handoff v2 evidence slots", () => {
       assert.doesNotMatch(rendered.prompt, /Do not edit any files|read-only/i);
     }
   });
+
+  test("zero-copy-paste UserPromptSubmit auto-injects structured read-only review on file mention or natural cross-agent switch phrases (Claude <-> Codex) and stays silent on unrelated prompts", (t) => {
+    const { dir, snoutDir } = makeRepo(t);
+    const review = [
+      "**Verdict:** `total()` overflows precision on large integer cents.",
+      "",
+      "**Where:**",
+      "- `src/pricing.js`: `total()`, line 1.",
+      "",
+      "**Cause:**",
+      "- Direct floating-point addition without cent normalization causes rounding drift.",
+      "",
+      "**Verify:**",
+      "- `node --test pricing.test.js`",
+    ].join("\n");
+
+    const env = { ...process.env, SNOUT_DIR: snoutDir, SNOUT_CONFIG_DIR: join(dir, ".cfg"), SNOUT_IMPORT: "off", CLAUDE_PROJECT_DIR: dir };
+    mkdirSync(env.SNOUT_CONFIG_DIR, { recursive: true });
+    writeFileSync(join(snoutDir, "config.json"), JSON.stringify({ memory: true, mode: "observe", fastHooks: false }));
+
+    const tr = join(dir, "claude-review.jsonl");
+    writeFileSync(tr, [
+      JSON.stringify({ type: "user", cwd: dir, message: { role: "user", content: "Review src/pricing.js read-only. Do not edit any files." } }),
+      JSON.stringify({ type: "assistant", cwd: dir, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: review }] } }),
+    ].join("\n") + "\n");
+    const stop = spawnSync(process.execPath, [CLI, "stop"], {
+      cwd: dir, env, encoding: "utf8", windowsHide: true,
+      input: JSON.stringify({ session_id: "claude-ro-1", cwd: dir, hook_event_name: "Stop", transcript_path: tr }),
+    });
+    assert.equal(stop.status, 0, stop.stderr);
+
+    const submit = (target, sessionId, prompt) => {
+      const args = target === "codex" ? ["hook", "codex", "UserPromptSubmit"] : ["prompt-submit"];
+      const r = spawnSync(process.execPath, [CLI, ...args], {
+        cwd: dir, env, encoding: "utf8", windowsHide: true,
+        input: JSON.stringify({ session_id: sessionId, cwd: dir, hook_event_name: "UserPromptSubmit", prompt }),
+      });
+      assert.equal(r.status, 0, r.stderr);
+      const out = r.stdout.trim();
+      return out ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? "") : "";
+    };
+
+    // 1. Naming the reviewed file in Codex (no "continue" keyword) auto-injects Structured Handoff v2
+    const byFile = submit("codex", "codex-by-file", "Fix the precision overflow in src/pricing.js.");
+    assert.match(byFile, /- Verdict \(unverified\):.*overflows precision/);
+    assert.match(byFile, /- Locations: src\/pricing\.js/);
+    assert.match(byFile, /- Root cause:.*rounding drift/);
+    assert.match(byFile, /- Verify: `node --test pricing\.test\.js`/);
+    assert.ok(estimateTokens(Buffer.byteLength(byFile), "x.md") <= 450);
+    assert.doesNotMatch(byFile, /Do not edit any files|read-only/i);
+
+    // 2. Natural cross-agent switch phrases auto-inject in both Claude and Codex without saying "continue"
+    for (const [idx, [target, prompt]] of [
+      ["codex", "Implement what Claude just found."],
+      ["codex", "Apply the review findings."],
+      ["claude", "Take over from the previous agent."],
+    ].entries()) {
+      const ctx = submit(target, `switch-${idx}`, prompt);
+      assert.match(ctx, /- Root cause:.*rounding drift/, `${target} (${prompt}) must auto-inject structured review`);
+      assert.ok(estimateTokens(Buffer.byteLength(ctx), "x.md") <= 450);
+    }
+
+    // 3. Unrelated prompts and greetings stay strictly silent (0 tokens)
+    for (const [idx, quiet] of ["hi", "Explain how JavaScript closures work.", "Add a contributing section to README."].entries()) {
+      const ctx = submit("codex", `quiet-${idx}`, quiet);
+      assert.equal(ctx, "", `unrelated prompt "${quiet}" must stay silent`);
+    }
+  });
 });
 
 describe("Local multiplayer shared memory bus", () => {

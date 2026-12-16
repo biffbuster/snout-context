@@ -5691,7 +5691,7 @@ function afterCompaction(facts, opts = {}) {
   const text3 = render(kept);
   return text3.length + pointer.length > MAX_AFTER_COMPACT_CHARS ? `${text3.slice(0, MAX_AFTER_COMPACT_CHARS - pointer.length - 1)}\u2026${pointer}` : text3 + pointer;
 }
-var asksToContinue = (prompt) => /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b/i.test(proseOf(prompt));
+var asksToContinue = (prompt) => /\b(?:continue|resume|pick (?:it )?up|left off|last session|where (?:we|you) (?:were|stopped)|unfinished|carry on|take over|hand ?off|handover)\b|\bfinish(?:ing)? (?:the|this|that|it|up|off|what|where|your|our|my)\b|\bfrom (?:claude(?: code)?|codex|antigravity|gemini(?: cli)?|cursor|the (?:other|prior|previous|last) (?:agent|session|model))\b|\bwhat (?:claude|codex|antigravity|gemini|cursor|we|you) (?:just )?(?:found|reviewed|investigated|diagnosed|flagged|recommended|left)\b|\b(?:apply|implement|fix|address) (?:the |those |that )?(?:review(?: findings?)?|findings?|diagnosis|prior findings?)\b/i.test(proseOf(prompt));
 var proseOf = (prompt) => prompt.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/`[^`\n]*`/g, " ").replace(/^(?:\t| {4,}(?![-*+] |\d+[.)] )).*$/gm, " ");
 function continuesWork(prompt, files) {
   if (asksToContinue(prompt)) return true;
@@ -15427,13 +15427,16 @@ function promptNotes(prompt, paths, cfg, state) {
         const now = Date.now();
         const newest = Date.parse(cards[0]?.updated ?? "");
         const continuing = asksToContinue(prompt);
-        const isReview = (p) => continuing && !!(p.auto && p.sessionId && p.investigation) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
+        const isReview = (p) => !!(p.auto && p.sessionId && (p.investigation || p.evidence)) && /^ho_auto_[a-f0-9]{32}_review$/.test(p.id);
         const eligible = (packet, paired = false) => {
           const at = Date.parse(packet.createdAt);
           const sameWork = (paired || isReview(packet) || packet.sourceHarness === "gemini" || packet.sourceHarness === "antigravity") && packet.sessionId === cards[0]?.session;
           if (packet.sessionId === state.session || !Number.isFinite(at) || at > now || now - at > LEFT_OFF_DAYS * 864e5 || at < newest && !sameWork) return false;
-          const files = packet.changedFiles.map((f) => f.path);
-          const dirty = files.some((path) => ws.dirty.has(path));
+          const files = [.../* @__PURE__ */ new Set([
+            ...packet.changedFiles.map((f) => f.path),
+            ...(packet.evidence?.locations ?? []).map((loc) => loc.replace(/:\d+(?:-\d+)?$/, ""))
+          ])];
+          const dirty = packet.changedFiles.some((f) => ws.dirty.has(f.path));
           const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
           return (branchMatches || dirty) && !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) && continuesWork(prompt, files);
         };
@@ -15449,10 +15452,11 @@ function promptNotes(prompt, paths, cfg, state) {
             const work = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id: latest.id.replace(/_review$/, ""), cfg });
             if (work?.packet.auto && work.packet.sessionId === latest.sessionId && work.packet.sourceHarness === latest.sourceHarness && work.packet.branch === latest.branch && work.packet.createdAt <= latest.createdAt && eligible(work.packet, true)) {
               handoff = work;
-              review = latest.investigation;
+              review = latest.evidence ? [latest.evidence.verdict, latest.evidence.rootCause, latest.evidence.verifyCmd ? `Verify: ${latest.evidence.verifyCmd}` : ""].filter(Boolean).join(" ") : latest.investigation;
             }
           }
-          const rendered = renderHandoff(handoff.packet, handoff.drift, 1550, { dirty: ws.dirty, review, utf8: !!review });
+          const byteBudget = Math.min(1550, Math.floor(budget * ratioFor("x.md")));
+          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;
