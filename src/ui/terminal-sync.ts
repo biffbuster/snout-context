@@ -1,0 +1,536 @@
+/**
+ * Strictly read-only real-time reader for local CLI terminal sessions
+ * (Claude Code, Codex CLI, and Antigravity CLI) scoped to the active project
+ * and its sibling linked git worktrees.
+ *
+ * Security invariants:
+ * - Never follows symlinks when scanning external CLI directories.
+ * - Never exposes raw filesystem paths; every session is referenced by an opaque `ts_<hash>` key.
+ * - Every title, message, tool argument, and handoff brief is scrubbed for secrets and local paths.
+ * - Never writes into external CLI directories or auto-imports into private display history.
+ */
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, type Dirent } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { estimateTokens } from "../ledger/tokens.js";
+import { scrub } from "../memory/history.js";
+import { claudeRoot, claudeSlug, codexRoot, type SpendRow } from "../spend/usage.js";
+import { priceOf } from "../spend/prices.js";
+import { safeText } from "../util/safe.js";
+
+export type TerminalAgent = "claude" | "codex" | "antigravity";
+
+export interface TerminalRoots {
+  claude: string;
+  codex: string;
+  antigravity: string;
+}
+
+export interface TerminalEvent {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  text: string;
+  tool?: string;
+  model?: string;
+  ts: string;
+}
+
+export interface TerminalSessionSummary {
+  key: string;
+  agent: TerminalAgent;
+  title: string;
+  model: string | null;
+  worktree: string | null;
+  active: boolean;
+  updatedAt: string;
+  messageCount: number;
+  tokens: { input: number; cacheRead: number; output: number };
+}
+
+export interface TerminalSessionDetail extends TerminalSessionSummary {
+  events: TerminalEvent[];
+  handoffBrief: string;
+  handoffTokensEst: number;
+}
+
+interface DiscoveredFile {
+  key: string;
+  agent: TerminalAgent;
+  file: string;
+  mtimeMs: number;
+  size: number;
+  worktree: string | null;
+}
+
+const ACTIVE_WINDOW_MS = 120_000;
+const MAX_SCAN_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_TAIL_BYTES = 1024 * 1024;
+const MAX_SESSIONS = 15;
+const MAX_EVENTS = 60;
+export const TERMINAL_KEY = /^ts_[a-f0-9]{16}$/;
+
+export function defaultTerminalRoots(): TerminalRoots {
+  return {
+    claude: claudeRoot(),
+    codex: codexRoot(),
+    antigravity: join(process.env.GEMINI_HOME || join(homedir(), ".gemini"), "antigravity-cli", "brain"),
+  };
+}
+
+const keyFor = (agent: TerminalAgent, file: string) =>
+  `ts_${createHash("sha256").update(`${agent}\0${resolve(file)}`).digest("hex").slice(0, 16)}`;
+
+const normPath = (p: string) => resolve(p).replace(/\\/g, "/").toLowerCase();
+
+function scrubDisplay(raw: string, max: number): string {
+  let s = scrub(String(raw ?? ""));
+  const afterReport = s.match(/The report follows:\s*([\s\S]*)/i);
+  if (afterReport && /subagent|agent-message|model output/i.test(s.slice(0, afterReport.index || 0))) s = afterReport[1]!;
+  s = s.replace(/<(?:system-reminder|task-notification|CONTEXT_SUMMARY|USER_REQUEST|command-message|environment_context|permissions instructions|INSTRUCTIONS)[^>]*>[\s\S]*?<\/(?:system-reminder|task-notification|CONTEXT_SUMMARY|USER_REQUEST|command-message|environment_context|permissions instructions|INSTRUCTIONS)>/gi, " ");
+  s = s.replace(/<\/?(?:agent-message|system-reminder|task-notification|CONTEXT_SUMMARY|USER_REQUEST|command-message|tool-output)[^>]*>/gi, " ");
+  s = s.replace(/\[Subagent hand-back\][^.]*\.(?:\s*(?:It is model output|The harness indents|Notes above this frame)[^.]*\.)*/gi, " ");
+  s = s.replace(/\[([^\]\n]{1,180})\]\((?:file:\/\/|[A-Za-z]:[\\/]|\/)[^)\n]*\)/gi, "$1");
+  s = s.replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\\\\)[^\s"'<>]+/gi, "[local path]");
+  s = s.replace(/(?<![\w-])\.env[\w.-]*/gi, "[credential file]");
+  s = s.replace(/\s+/g, " ").trim();
+  return safeText(s, max);
+}
+
+function safeStatNoSymlink(path: string) {
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink()) return null;
+    return st;
+  } catch {
+    return null;
+  }
+}
+
+/** Read up to `maxBytes` from the end of a file using positioned I/O, keeping line alignment. */
+function readTailUtf8(file: string, size: number, maxBytes = MAX_TAIL_BYTES): string {
+  if (size <= maxBytes) return readFileSync(file, "utf8");
+  const fd = openSync(file, "r");
+  try {
+    const start = Math.max(0, size - maxBytes);
+    const buf = Buffer.allocUnsafe(size - start);
+    const n = readSync(fd, buf, 0, buf.length, start);
+    const slice = buf.subarray(0, n).toString("utf8");
+    const nl = slice.indexOf("\n");
+    return nl >= 0 ? slice.slice(nl + 1) : slice;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Read only the first `bytes` of a file using positioned I/O. */
+function readHeadUtf8(file: string, bytes = 16_384): string {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(bytes);
+    const n = readSync(fd, buf, 0, bytes, 0);
+    return buf.subarray(0, n).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function pathMatchesProject(candidatePath: string | null | undefined, normDirs: string[]): { matched: boolean; worktree: string | null } {
+  if (!candidatePath) return { matched: false, worktree: null };
+  const norm = candidatePath.replace(/\\/g, "/").toLowerCase();
+  for (let i = 0; i < normDirs.length; i++) {
+    const dir = normDirs[i]!;
+    if (norm === dir || norm.startsWith(`${dir}/`)) {
+      return { matched: true, worktree: i === 0 ? null : basename(dir) };
+    }
+  }
+  return { matched: false, worktree: null };
+}
+
+function textMentionsProject(text: string, normDirs: string[]): { matched: boolean; worktree: string | null } {
+  const lower = text.replace(/\\+/g, "/").toLowerCase();
+  for (let i = 0; i < normDirs.length; i++) {
+    const dir = normDirs[i]!;
+    if (lower.includes(dir)) return { matched: true, worktree: i === 0 ? null : basename(dir) };
+  }
+  return { matched: false, worktree: null };
+}
+
+function scanJsonlFiles(dir: string, depth: number, out: { file: string; mtimeMs: number; size: number }[]): void {
+  if (depth < 0) return;
+  const st = safeStatNoSymlink(dir);
+  if (!st || !st.isDirectory()) return;
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.isSymbolicLink()) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) scanJsonlFiles(p, depth - 1, out);
+    else if (e.isFile() && e.name.endsWith(".jsonl")) {
+      const fst = safeStatNoSymlink(p);
+      if (fst && fst.isFile() && fst.size > 0 && fst.size <= MAX_SCAN_FILE_BYTES) {
+        out.push({ file: p, mtimeMs: fst.mtimeMs, size: fst.size });
+      }
+    }
+  }
+}
+
+function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredFile[] {
+  const normDirs = projectDirs.map(normPath);
+  const found: DiscoveredFile[] = [];
+
+  // 1. Claude Code: ~/.claude/projects/<slug>/*.jsonl
+  if (roots.claude && existsSync(roots.claude)) {
+    for (let i = 0; i < projectDirs.length; i++) {
+      const dir = join(roots.claude, claudeSlug(projectDirs[i]!));
+      const files: { file: string; mtimeMs: number; size: number }[] = [];
+      scanJsonlFiles(dir, 2, files);
+      for (const f of files) {
+        found.push({
+          key: keyFor("claude", f.file),
+          agent: "claude",
+          file: f.file,
+          mtimeMs: f.mtimeMs,
+          size: f.size,
+          worktree: i === 0 ? null : basename(projectDirs[i]!),
+        });
+      }
+    }
+  }
+
+  // 2. Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (scan recent files first)
+  if (roots.codex && existsSync(roots.codex)) {
+    const files: { file: string; mtimeMs: number; size: number }[] = [];
+    scanJsonlFiles(roots.codex, 3, files);
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const f of files.slice(0, 60)) {
+      let cwd: string | null = null;
+      try {
+        for (const line of readHeadUtf8(f.file, 24_576).split("\n")) {
+          if (!line || line[0] !== "{") continue;
+          const o = JSON.parse(line);
+          if (o.type === "session_meta" && typeof o.payload?.cwd === "string") { cwd = o.payload.cwd; break; }
+          if (o.type === "turn_context" && typeof o.payload?.cwd === "string") { cwd = o.payload.cwd; break; }
+        }
+      } catch { /* skip unreadable file */ }
+      const hit = pathMatchesProject(cwd, normDirs);
+      if (hit.matched) {
+        found.push({
+          key: keyFor("codex", f.file),
+          agent: "codex",
+          file: f.file,
+          mtimeMs: f.mtimeMs,
+          size: f.size,
+          worktree: hit.worktree,
+        });
+      }
+    }
+  }
+
+  // 3. Antigravity CLI: ~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
+  if (roots.antigravity && existsSync(roots.antigravity)) {
+    const bst = safeStatNoSymlink(roots.antigravity);
+    if (bst && bst.isDirectory()) {
+      let entries: Dirent[] = [];
+      try { entries = readdirSync(roots.antigravity, { withFileTypes: true }); } catch { entries = []; }
+      const agyFiles: { file: string; mtimeMs: number; size: number }[] = [];
+      for (const e of entries) {
+        if (!e.isDirectory() || e.isSymbolicLink()) continue;
+        const tr = join(roots.antigravity, e.name, ".system_generated", "logs", "transcript.jsonl");
+        const tst = safeStatNoSymlink(tr);
+        if (tst && tst.isFile() && tst.size > 0 && tst.size <= MAX_SCAN_FILE_BYTES) {
+          agyFiles.push({ file: tr, mtimeMs: tst.mtimeMs, size: tst.size });
+        }
+      }
+      agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const f of agyFiles.slice(0, 30)) {
+        try {
+          const sample = readHeadUtf8(f.file, 32_768) + "\n" + readTailUtf8(f.file, f.size, 65_536);
+          const hit = textMentionsProject(sample, normDirs);
+          if (hit.matched) {
+            found.push({
+              key: keyFor("antigravity", f.file),
+              agent: "antigravity",
+              file: f.file,
+              mtimeMs: f.mtimeMs,
+              size: f.size,
+              worktree: hit.worktree,
+            });
+          }
+        } catch { /* skip unreadable transcript */ }
+      }
+    }
+  }
+
+  return found.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SESSIONS);
+}
+
+function parseSessionFile(meta: DiscoveredFile, nowMs = Date.now()): TerminalSessionDetail {
+  const text = readTailUtf8(meta.file, meta.size);
+  const events: TerminalEvent[] = [];
+  let model: string | null = null;
+  let lastTs = new Date(meta.mtimeMs).toISOString();
+  const tokens = { input: 0, cacheRead: 0, output: 0 };
+
+  const pushEvent = (role: TerminalEvent["role"], rawText: string, ts: string, extra?: { tool?: string; model?: string }) => {
+    const cleaned = scrubDisplay(rawText, role === "tool" ? 180 : 1200);
+    if (!cleaned) return;
+    if (ts && !Number.isNaN(Date.parse(ts))) lastTs = ts;
+    events.push({
+      id: `${events.length + 1}`,
+      role,
+      text: cleaned,
+      ...(extra?.tool ? { tool: safeText(extra.tool, 48) } : {}),
+      ...(extra?.model ? { model: safeText(extra.model, 64) } : {}),
+      ts: ts || lastTs,
+    });
+  };
+
+  for (const line of text.split("\n")) {
+    if (!line || line[0] !== "{") continue;
+    let o: any;
+    try { o = JSON.parse(line); } catch { continue; }
+    const ts = typeof o.timestamp === "string" ? o.timestamp : typeof o.created_at === "string" ? o.created_at : lastTs;
+
+    if (meta.agent === "claude") {
+      if (o.type === "user" && o.message?.content) {
+        const c = o.message.content;
+        const msgText = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b: any) => b?.type === "text").map((b: any) => b.text).join("\n") : "";
+        if (msgText && !/^<(?:system-reminder|local-command|command-name)/i.test(msgText.trim())) {
+          pushEvent("user", msgText, ts);
+        }
+      } else if (o.type === "assistant" && o.message) {
+        if (typeof o.message.model === "string") model = o.message.model;
+        const u = o.message.usage;
+        if (u) {
+          tokens.input += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+          tokens.cacheRead += u.cache_read_input_tokens || 0;
+          tokens.output += u.output_tokens || 0;
+        }
+        const blocks = Array.isArray(o.message.content) ? o.message.content : [];
+        for (const b of blocks) {
+          if (b?.type === "text" && typeof b.text === "string") pushEvent("assistant", b.text, ts, { model: model ?? undefined });
+          else if (b?.type === "tool_use" && typeof b.name === "string") {
+            const detail = typeof b.input?.file_path === "string" ? basename(b.input.file_path)
+              : typeof b.input?.command === "string" ? b.input.command.slice(0, 100)
+              : typeof b.input?.pattern === "string" ? b.input.pattern : "";
+            pushEvent("tool", detail || b.name, ts, { tool: b.name });
+          }
+        }
+      }
+    } else if (meta.agent === "codex") {
+      const p = o.payload ?? {};
+      if (o.type === "turn_context" && typeof p.model === "string") model = p.model;
+      else if (o.type === "token_usage_record" && p.usage) {
+        const cached = p.usage.cached_input_tokens || 0;
+        tokens.input += Math.max(0, (p.usage.input_tokens || 0) - cached);
+        tokens.cacheRead += cached;
+        tokens.output += p.usage.output_tokens || 0;
+      } else if (o.type === "response_item" && p.type === "message") {
+        const role = p.role === "user" ? "user" : p.role === "assistant" ? "assistant" : null;
+        if (role && Array.isArray(p.content)) {
+          const msgText = p.content.filter((b: any) => typeof b?.text === "string").map((b: any) => b.text).join("\n");
+          // Skip Codex system/developer bootstrap messages wrapped in AGENTS / environment_context tags
+          if (msgText && !/^\s*<(?:environment_context|permissions instructions|INSTRUCTIONS|AGENTS)/i.test(msgText) && !msgText.startsWith("# AGENTS.md instructions")) {
+            pushEvent(role, msgText, ts, role === "assistant" ? { model: model ?? undefined } : undefined);
+          }
+        }
+      } else if (o.type === "response_item" && (p.type === "function_call" || p.type === "custom_tool_call") && typeof p.name === "string") {
+        pushEvent("tool", typeof p.arguments === "string" ? p.arguments.slice(0, 120) : p.name, ts, { tool: p.name });
+      }
+    } else if (meta.agent === "antigravity") {
+      if (o.type === "USER_INPUT" && typeof o.content === "string") {
+        const req = o.content.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i)?.[1] ?? o.content;
+        pushEvent("user", req, ts);
+      } else if (o.type === "PLANNER_RESPONSE") {
+        if (typeof o.model === "string" && o.model) model = o.model;
+        tokens.input += Number(o.input_tokens || 0);
+        tokens.cacheRead += Number(o.cache_read_tokens || 0);
+        tokens.output += Number(o.output_tokens || 0);
+        if (Array.isArray(o.tool_calls)) {
+          for (const tc of o.tool_calls) {
+            if (typeof tc?.name === "string") {
+              const argSummary = typeof tc.args?.CommandLine === "string" ? tc.args.CommandLine.slice(0, 100)
+                : typeof tc.args?.Path === "string" ? basename(tc.args.Path)
+                : typeof tc.args?.toolSummary === "string" ? tc.args.toolSummary : tc.name;
+              pushEvent("tool", argSummary, ts, { tool: tc.name });
+            }
+          }
+        }
+        if (typeof o.content === "string" && o.content.trim()) {
+          pushEvent("assistant", o.content, ts, { model: model ?? undefined });
+        }
+      }
+    }
+  }
+
+  const recentEvents = events.slice(-MAX_EVENTS);
+  const firstUser = events.find((e) => e.role === "user")?.text;
+  const lastAssistant = [...events].reverse().find((e) => e.role === "assistant")?.text;
+  const lastUser = [...events].reverse().find((e) => e.role === "user")?.text;
+  const title = safeText(firstUser || lastAssistant || `${meta.agent} terminal session`, 90);
+
+  // Build compact scrubbed handoff brief (<= ~450 tokens) for 1-click "Continue in Snout"
+  const briefLines = [
+    `Terminal session handoff (${meta.agent}${model ? ` / ${model}` : ""}${meta.worktree ? ` · worktree ${meta.worktree}` : ""}):`,
+    firstUser ? `- Goal: ${safeText(firstUser, 220)}` : "",
+    lastUser && lastUser !== firstUser ? `- Latest user ask: ${safeText(lastUser, 240)}` : "",
+    lastAssistant ? `- Latest assistant summary: ${safeText(lastAssistant, 520)}` : "",
+  ].filter(Boolean);
+  const recentTools = [...new Set(recentEvents.filter((e) => e.role === "tool").map((e) => `${e.tool ?? "tool"}: ${safeText(e.text, 60)}`))].slice(-4);
+  if (recentTools.length) briefLines.push(`- Recent tools: ${recentTools.join(" | ")}`);
+  const handoffBrief = briefLines.join("\n");
+
+  return {
+    key: meta.key,
+    agent: meta.agent,
+    title,
+    model,
+    worktree: meta.worktree,
+    active: nowMs - meta.mtimeMs < ACTIVE_WINDOW_MS,
+    updatedAt: lastTs,
+    messageCount: events.length,
+    tokens,
+    events: recentEvents,
+    handoffBrief,
+    handoffTokensEst: estimateTokens(Buffer.byteLength(handoffBrief), "handoff.md"),
+  };
+}
+
+export function listTerminalSessions(projectDirs: string[], opts: { roots?: TerminalRoots; nowMs?: number } = {}): TerminalSessionSummary[] {
+  const roots = opts.roots ?? defaultTerminalRoots();
+  const nowMs = opts.nowMs ?? Date.now();
+  return discoverFiles(projectDirs, roots).map((meta) => {
+    const full = parseSessionFile(meta, nowMs);
+    const { events: _events, handoffBrief: _brief, handoffTokensEst: _tok, ...summary } = full;
+    return summary;
+  });
+}
+
+export function readTerminalSession(projectDirs: string[], key: string, opts: { roots?: TerminalRoots; nowMs?: number } = {}): { meta: DiscoveredFile; detail: TerminalSessionDetail } | null {
+  if (!TERMINAL_KEY.test(key)) return null;
+  const roots = opts.roots ?? defaultTerminalRoots();
+  const meta = discoverFiles(projectDirs, roots).find((f) => f.key === key);
+  if (!meta) return null;
+  return { meta, detail: parseSessionFile(meta, opts.nowMs ?? Date.now()) };
+}
+
+/** Read-only Antigravity CLI terminal usage rows for the bottom-left Usage rail. */
+export function antigravitySpendRows(projectDirs: string[], sinceDay: string, configDir?: string, opts: { roots?: TerminalRoots } = {}): SpendRow[] {
+  const roots = opts.roots ?? defaultTerminalRoots();
+  const agyFiles = discoverFiles(projectDirs, { claude: "", codex: "", antigravity: roots.antigravity });
+  const byKey = new Map<string, SpendRow>();
+  for (const meta of agyFiles) {
+    let text: string;
+    try { text = readFileSync(meta.file, "utf8"); } catch { continue; }
+    for (const line of text.split("\n")) {
+      if (!line || line[0] !== "{") continue;
+      let o: any;
+      try { o = JSON.parse(line); } catch { continue; }
+      if (o.type !== "PLANNER_RESPONSE") continue;
+      const day = typeof o.created_at === "string" && o.created_at.length >= 10 ? o.created_at.slice(0, 10) : new Date(meta.mtimeMs).toISOString().slice(0, 10);
+      if (day < sinceDay) continue;
+      const model = typeof o.model === "string" && o.model ? o.model : "antigravity";
+      const input = Number(o.input_tokens || 0);
+      const cacheRead = Number(o.cache_read_tokens || 0);
+      const output = Number(o.output_tokens || 0);
+      if (!input && !cacheRead && !output) continue;
+      const k = `${day}\0${model}`;
+      const existing = byKey.get(k) ?? { day, client: "antigravity", model, requests: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0, costUsd: 0 };
+      existing.requests += 1;
+      existing.input += input;
+      existing.cacheRead += cacheRead;
+      existing.output += output;
+      const p = priceOf(model, configDir);
+      if (!p) existing.costUsd = null;
+      else if (existing.costUsd !== null) {
+        existing.costUsd += (input * p.input + cacheRead * p.cacheRead + output * p.output) / 1_000_000;
+      }
+      byKey.set(k, existing);
+    }
+  }
+  return [...byKey.values()];
+}
+
+export interface QuotaWindow {
+  remainingPct: number;
+  usedPct: number;
+  windowMinutes: number;
+  resetsAt: string | null;
+  resetPassed: boolean;
+}
+
+export interface ProviderQuota {
+  agent: TerminalAgent;
+  planType: string | null;
+  primary: QuotaWindow | null;
+  secondary: QuotaWindow | null;
+  observedAt: string;
+}
+
+export type ProviderQuotas = Partial<Record<TerminalAgent, ProviderQuota>>;
+
+function normalizeQuotaWindow(raw: any, nowMs: number): QuotaWindow | null {
+  if (!raw || typeof raw.used_percent !== "number" || !Number.isFinite(raw.used_percent)) return null;
+  const resetsSec = typeof raw.resets_at === "number" && Number.isFinite(raw.resets_at) ? raw.resets_at : null;
+  const resetPassed = resetsSec !== null && resetsSec * 1000 <= nowMs;
+  const usedPct = resetPassed ? 0 : Math.max(0, Math.min(100, Math.round(raw.used_percent)));
+  return {
+    remainingPct: 100 - usedPct,
+    usedPct,
+    windowMinutes: typeof raw.window_minutes === "number" && raw.window_minutes > 0 ? Math.round(raw.window_minutes) : 300,
+    resetsAt: resetsSec !== null ? new Date(resetsSec * 1000).toISOString() : null,
+    resetPassed,
+  };
+}
+
+/**
+ * Read account-wide local plan rate-limit telemetry where the CLI records it on disk (e.g. Codex
+ * `event_msg:token_count` `rate_limits`). Strictly read-only, zero network calls, zero fake estimates.
+ */
+export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number } = {}): ProviderQuotas {
+  const roots = opts.roots ?? defaultTerminalRoots();
+  const nowMs = opts.nowMs ?? Date.now();
+  const out: ProviderQuotas = {};
+  if (roots.codex && existsSync(roots.codex)) {
+    const files: { file: string; mtimeMs: number; size: number }[] = [];
+    scanJsonlFiles(roots.codex, 3, files);
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const f of files.slice(0, 12)) {
+      let tail: string;
+      try { tail = readTailUtf8(f.file, f.size, 256 * 1024); } catch { continue; }
+      let latestRl: any = null;
+      let latestTs = new Date(f.mtimeMs).toISOString();
+      for (const line of tail.split("\n")) {
+        if (!line || line[0] !== "{" || !line.includes('"rate_limits"')) continue;
+        let o: any;
+        try { o = JSON.parse(line); } catch { continue; }
+        const rl = o?.payload?.rate_limits;
+        if (rl && (rl.primary || rl.secondary)) {
+          latestRl = rl;
+          if (typeof o.timestamp === "string" && !Number.isNaN(Date.parse(o.timestamp))) latestTs = o.timestamp;
+        }
+      }
+      if (latestRl) {
+        out.codex = {
+          agent: "codex",
+          planType: typeof latestRl.plan_type === "string" ? safeText(latestRl.plan_type, 24) : null,
+          primary: normalizeQuotaWindow(latestRl.primary, nowMs),
+          secondary: normalizeQuotaWindow(latestRl.secondary, nowMs),
+          observedAt: latestTs,
+        };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+export function fileStamp(file: string): string {
+  try {
+    const st = statSync(file);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return "missing";
+  }
+}

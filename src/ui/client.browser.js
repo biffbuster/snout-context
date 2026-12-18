@@ -853,7 +853,7 @@ function showAudit(data) {
 // Chat: one thread per task, any mix of agents. Turns stream as JSON lines from the local harness.
 const compactLayout = typeof matchMedia === "function" ? matchMedia("(max-width: 1040px)") : null;
 // Only repository state is shared. Each tab owns its stream, draft and permissions.
-const shared = {threads:[],agents:[],profiles:null,peers:[],peersErr:false,repo:null,agentFilter:"",usageWindow:"today",panelOpen:false,panelTab:"repo",history:new Map()};
+const shared = {threads:[],agents:[],profiles:null,peers:[],peersErr:false,terminals:[],terminalStream:null,repo:null,agentFilter:"",usageWindow:"7d",panelOpen:false,panelTab:"repo",history:new Map()};
 const panes = [
   {key:"primary",title:"Coordinator",host:content,tabs:[]},
   {key:"upper",title:"Agent 1",host:$("upper-body"),tabs:[]},
@@ -1325,7 +1325,7 @@ $("check-neon")?.addEventListener("click",() => {
 });
 async function loadChat(run) {
   const [list,profiles] = await Promise.all([api("/api/threads"),shared.profiles ? null : api("/api/profiles").catch(() => null),
-    overview ? null : loadOverview().catch(() => null),hub ? null : loadHub().catch(() => null),loadPeers(),loadRepo()]);
+    overview ? null : loadOverview().catch(() => null),hub ? null : loadHub().catch(() => null),loadPeers(),loadRepo(),loadTerminals()]);
   if (run !== ticket) return;
   shared.threads = list.threads; shared.agents = list.agents;
   if (profiles) shared.profiles = profiles;
@@ -1342,6 +1342,89 @@ async function loadChat(run) {
   if (run !== ticket) return;
   head(); renderAgentRail(); renderThreadRail(); renderUsageRail(); renderChat();
 }
+async function loadTerminals() {
+  try {
+    const r = await api("/api/terminal/sessions");
+    shared.terminals = r.sessions || [];
+  } catch { shared.terminals = []; }
+}
+function stopTerminalStream() {
+  if (shared.terminalStream) { try { shared.terminalStream.abort(); } catch {} shared.terminalStream = null; }
+}
+function terminalSessionButton(t) {
+  const tot = (t.tokens?.input || 0) + (t.tokens?.cacheRead || 0) + (t.tokens?.output || 0);
+  const item = el("button","thread-item",
+    el("span","thread-title",cleanDisplayText(t.title,72)),
+    el("span","thread-meta",
+      t.active ? el("span","term-dot live") : null,
+      el("span","thread-logos",aiIcon(t.agent)),
+      el("span","grow",(t.model || name(t.agent)) + (t.worktree ? " · " + t.worktree : "")),
+      el("span","mono",t.active ? "live" : tot ? short(tot) : relTime(t.updatedAt))));
+  item.type = "button";
+  item.title = name(t.agent) + " · click to watch live or continue in Snout";
+  item.addEventListener("click",() => { void openTerminalMirror(t.key); });
+  return item;
+}
+async function openTerminalMirror(key) {
+  stopTerminalStream();
+  const controller = new AbortController();
+  shared.terminalStream = controller;
+  const headRow = el("div","term-mirror-head",el("span","muted","Connecting to live terminal…"));
+  const streamBox = el("div","term-mirror-log",el("p","note","Loading terminal stream…"));
+  const actionsRow = el("div","actions");
+  const wrap = el("div","stack term-mirror",headRow,streamBox,actionsRow);
+  const paint = (session) => {
+    const tot = (session.tokens?.input || 0) + (session.tokens?.cacheRead || 0) + (session.tokens?.output || 0);
+    headRow.replaceChildren(...[
+      aiBadge(session.agent),
+      session.model ? badge(session.model) : null,
+      session.active ? badge("Live","good") : badge("Idle · " + relTime(session.updatedAt)),
+      tot ? badge(short(tot) + " tok") : null,
+      session.worktree ? badge(session.worktree,"pink") : null].filter(Boolean));
+    const nodes = (session.events || []).map((ev) => {
+      if (ev.role === "user") return el("div","msg-user",el("div","bubble text",ev.text),el("span","msg-meta",clock(ev.ts)));
+      if (ev.role === "tool") return el("div","tool-pill",el("span","tool-name",ev.tool || "tool"),el("span","mono tool-detail",ev.text));
+      return el("div","term-reply text",el("p","",ev.text),el("span","msg-meta",clock(ev.ts)));
+    });
+    streamBox.replaceChildren(...(nodes.length ? nodes : [empty("No messages recorded in this terminal yet.")]));
+    streamBox.scrollTop = streamBox.scrollHeight || 0;
+    const nextAgent = shared.agents.find((a) => a !== session.agent) || shared.agents[0] || "auto";
+    actionsRow.replaceChildren(
+      button("Continue in Snout (" + agentName(nextAgent) + ") →",() => {
+        stopTerminalStream();
+        dialog.close();
+        const pane = panes[0];
+        const s = (!pane.active.id && !pane.active.controller && !pane.active.draft && !pane.active.live.length) ? pane.active : addSession(pane,nextAgent);
+        s.agent = nextAgent; s.model = ""; s.attach = ""; s.brief = ""; s.focusCp = null;
+        s.terminalKey = session.key; s.terminalTitle = session.title; s.terminalTokens = session.handoffTokensEst;
+        if (!s.draft) s.draft = "Continue from the terminal session and handle the next step.";
+        activate(s); s.paint(); s.input?.focus?.();
+      },"primary"),
+      button("Copy handoff brief",() => copy(session.handoffBrief,"Terminal brief copied."),"ghost"));
+  };
+  editDialog("Live terminal mirror",wrap);
+  const onClose = () => { stopTerminalStream(); dialog.removeEventListener?.("close",onClose); };
+  dialog.addEventListener?.("close",onClose);
+  try {
+    const r = await fetch("/api/terminal/live?key=" + encodeURIComponent(key),{headers:{"X-Snout-Token":token},cache:"no-store",signal:controller.signal});
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "Could not open terminal stream."); }
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value,{stream:true});
+      for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
+        const line = buffer.slice(0,at); buffer = buffer.slice(at + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        if (msg.session) paint(msg.session);
+      }
+    }
+  } catch (e) {
+    if (!controller.signal.aborted) streamBox.replaceChildren(empty(e.message));
+  }
+}
 function renderUsageRail() {
   const rail = $("usage-rail");
   if (!rail) return;
@@ -1350,7 +1433,7 @@ function renderUsageRail() {
     rail.replaceChildren(el("div","usage-head",el("span","usage-title","Usage"),el("span","mono muted","Loading…")));
     return;
   }
-  const win = shared.usageWindow || "today";
+  const win = shared.usageWindow || "7d";
   const pickCost = (slice) => win === "today" ? (slice.today?.costUsd || 0) : win === "7d" ? (slice.weekCostUsd || 0) : (slice.costUsd || 0);
   const pickTok = (slice) => win === "today" ? (slice.today?.tokens || 0) : (slice.tokens || 0);
   const totalCost = win === "today" ? (sp.todayCostUsd ?? 0) : win === "7d" ? (sp.weekCostUsd ?? 0) : (sp.costUsd ?? 0);
@@ -1387,6 +1470,31 @@ function renderUsageRail() {
     });
     return row;
   }) : [el("p","usage-empty","Token usage appears as local AIs run.")];
+  const resetIn = (iso) => {
+    const ms = Date.parse(iso || "") - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return "reset";
+    const m = Math.ceil(ms / 60000);
+    if (m < 60) return m + "m";
+    const h = Math.floor(m / 60);
+    return h < 24 ? h + "h " + (m % 60) + "m" : Math.floor(h / 24) + "d " + (h % 24) + "h";
+  };
+  const quotaRows = [];
+  for (const q of Object.values(overview?.quotas || {})) {
+    if (!q) continue;
+    for (const [label, w] of [[q.primary?.windowMinutes >= 1440 ? "7d" : Math.round((q.primary?.windowMinutes || 300) / 60) + "h", q.primary],
+      [q.secondary?.windowMinutes >= 1440 ? "Weekly" : Math.round((q.secondary?.windowMinutes || 10080) / 60) + "h", q.secondary]]) {
+      if (!w) continue;
+      const tone = w.remainingPct <= 15 ? "bad" : w.remainingPct <= 30 ? "warn" : "good";
+      const bar = el("meter","usage-bar quota-bar " + tone);
+      bar.min = 0; bar.max = 100; bar.value = w.remainingPct;
+      bar.setAttribute("aria-label",agentName(q.agent) + " " + label + " remaining");
+      quotaRows.push(el("div","quota-row",
+        el("div","usage-agent-top",aiIcon(q.agent),el("span","usage-agent-name",agentName(q.agent) + " · " + label),
+          w.resetsAt && !w.resetPassed ? el("span","mono muted",resetIn(w.resetsAt)) : null,
+          el("span","mono quota-pct " + tone,w.remainingPct + "% left")),
+        bar));
+    }
+  }
   const models = (sp.byModel || []).slice(0,5);
   const held = overview?.heldBack || 0;
   const more = el("details","usage-more",
@@ -1398,11 +1506,12 @@ function renderUsageRail() {
     el("div","usage-links",
       button("Model tiers",() => openTab("handoffs"),"plain-link"),
       button("Spend report",() => openTab("overview"),"plain-link")));
-  rail.replaceChildren(
+  rail.replaceChildren(...[
     el("div","usage-head",el("span","usage-title","Usage"),tabs,
       el("span","mono usage-total",totalCost > 0 ? money(totalCost) : totalTok > 0 ? short(totalTok) : "$0.00")),
+    quotaRows.length ? el("div","quota-list",...quotaRows) : null,
     el("div","usage-agents",...agentNodes),
-    more);
+    more].filter(Boolean));
 }
 function renderAgentRail() {
   const rail = $("agent-rail");
@@ -1414,8 +1523,9 @@ function renderAgentRail() {
   rail.replaceChildren(...known.map((agent) => {
     const peerItems = shared.peers.filter((p) => p.agent === agent);
     const cpItems = sessions.filter((s) => s.sourceHarness === agent);
+    const activeTerm = shared.terminals.find((t) => t.agent === agent && t.active);
     const recentPeer = peerItems.find((p) => Date.now() - Date.parse(p.ts) < 600000);
-    const isRunning = running.includes(agent);
+    const isRunning = running.includes(agent) || !!activeTerm;
     const hasDrift = cpItems.some((s) => s.status === "attention") || peerItems.some((p) => p.driftedFiles?.length);
     const statusText = isRunning ? "live" : recentPeer ? "active" : installed.has(agent) ? "installed" : cpItems.length ? num(cpItems.length) : "";
     const statusCls = isRunning || recentPeer ? "agent-status live" : hasDrift ? "agent-status warn" : "agent-status";
@@ -1452,9 +1562,13 @@ function renderAgentRail() {
 function renderThreadRail() {
   const rail = $("thread-rail");
   if (!rail) return;
-  const list = shared.agentFilter ? shared.threads.filter((t) => t.agents.includes(shared.agentFilter)) : shared.threads;
-  if (!list.length) { rail.replaceChildren(el("p","rail-empty",shared.agentFilter ? "No threads for " + name(shared.agentFilter) + " yet." : "Chats started in Snout appear here. Open Agents to run several at once.")); return; }
-  rail.replaceChildren(...list.map(threadButton));
+  const threads = (shared.agentFilter ? shared.threads.filter((t) => t.agents.includes(shared.agentFilter)) : shared.threads)
+    .map((t) => ({ kind:"thread", updatedAt:t.updatedAt, node:threadButton(t) }));
+  const terminals = (shared.agentFilter ? shared.terminals.filter((t) => t.agent === shared.agentFilter) : shared.terminals)
+    .slice(0,8).map((t) => ({ kind:"terminal", updatedAt:t.updatedAt, active:t.active, node:terminalSessionButton(t) }));
+  const combined = [...threads,...terminals].sort((a,b) => Number(!!b.active) - Number(!!a.active) || Date.parse(b.updatedAt || "") - Date.parse(a.updatedAt || ""));
+  if (!combined.length) { rail.replaceChildren(el("p","rail-empty",shared.agentFilter ? "No sessions for " + name(shared.agentFilter) + " yet." : "Recent chats across Snout and local CLIs appear here.")); return; }
+  rail.replaceChildren(...combined.map((x) => x.node));
 }
 function threadButton(t) {
   const item = el("button","thread-item",el("span","thread-title",t.title),
@@ -1488,9 +1602,7 @@ function bindSession(chat) {
     return el("span","turn-status " + state,{working:"Working",done:"Done",failed:"Failed",stopped:"Stopped"}[state]);
   }
   function agentHead(agent, model, tier, state, at) {
-    const main=chat.pane===panes[0];
-    return el("div","msg-head",main ? [snoutMark(),el("strong","","Snout"),el("span","agent-byline",aiIcon(agent),agentName(agent))] :
-      [aiIcon(agent),el("strong","",agentName(agent))],model ? el("span","muted mono",model) : null,state === "working" || state === "failed" ? statusBadge(state) : null,at ? el("span","msg-time",clock(at)) : null);
+    return el("div","msg-head",aiIcon(agent),el("strong","",agentName(agent)),model ? el("span","muted mono",model) : null,state === "working" || state === "failed" ? statusBadge(state) : null,at ? el("span","msg-time",clock(at)) : null);
   }
   function turnMeta(t) {
     const parts = [];
@@ -1503,10 +1615,13 @@ function bindSession(chat) {
   function handoffCard(turn, prev) {
     const from = prev ? agentName(prev.agent) : "previous session";
     const tok = turn.handoffTokensEst ? num(turn.handoffTokensEst) + " tok" : "";
-    return el("div","inline-event",
-      el("span","inline-event-icons",prev ? aiIcon(prev.agent) : null,el("span","chain-sep","→"),aiIcon(turn.agent)),
+    const saved = prev?.contextTokens && turn.handoffTokensEst ? Math.max(0,prev.contextTokens - turn.handoffTokensEst) : 0;
+    const mark = el("img","snout-event-mark"); mark.src = "/brand/snout.png"; mark.alt = ""; mark.width = 16; mark.height = 14;
+    return el("div","inline-event snout-action-row",
+      mark,
       el("span","inline-event-copy",turn.rejoined ? "Resumed " + agentName(turn.agent) + " with context from " + from : "Switched from " + from + " to " + agentName(turn.agent)),
       tok ? el("span","mono muted",tok) : null,
+      saved ? el("span","mono saving","−" + short(saved) + " tok saved") : null,
       button("Details",() => showInspector("handoff"),"plain-link inline-detail"));
   }
   const toolPill = (t) => el("span","tool-pill",el("span","tool-name",t.name),t.detail ? el("span","mono tool-detail",t.detail) : null);
@@ -1669,8 +1784,13 @@ function bindSession(chat) {
     const agent = live.turn?.agent || live.agent || "auto";
     const blocks = [userBubble(live)];
     if (live.returned) blocks.push(el("div","inline-event","Reviewed checkpoint from "+live.returned));
-    if (live.route) blocks.push(el("div","inline-event muted-event",aiIcon(live.route.agent),
-      el("span","inline-event-copy","Started " + agentName(live.route.agent) + (live.route.model ? " · " + live.route.model : ""))));
+    if (live.route?.quotaReason) {
+      const mark = el("img","snout-event-mark"); mark.src = "/brand/snout.png"; mark.alt = ""; mark.width = 16; mark.height = 14;
+      blocks.push(el("div","inline-event snout-action-row",mark,el("span","inline-event-copy",live.route.quotaReason)));
+    } else if (live.route) {
+      blocks.push(el("div","inline-event muted-event",aiIcon(live.route.agent),
+        el("span","inline-event-copy","Started " + agentName(live.route.agent) + (live.route.model ? " · " + live.route.model : ""))));
+    }
     if (live.turn?.handoffId) blocks.push(handoffCard(live.turn,chat.view?.thread.turns[live.index - 1]));
     const tools = el("div","tool-pills",...live.tools.map(toolPill)), text = el("div","msg-text",...live.texts.flatMap(replyContent));
     live.nodes = {tools,text};
@@ -2015,8 +2135,12 @@ function bindSession(chat) {
     });
     const selectedCount = chat.contextIds?.length || 0;
     const contextChip = el("div","context-chip-bar");
-    contextChip.hidden = !selectedCount;
-    if (selectedCount) {
+    contextChip.hidden = !selectedCount && !chat.terminalKey;
+    if (chat.terminalKey) {
+      contextChip.replaceChildren(
+        el("span","grow","Continuing terminal: " + cleanDisplayText(chat.terminalTitle || "session",48) + (chat.terminalTokens ? " · ~" + num(chat.terminalTokens) + " tok" : "")),
+        button("×",() => { chat.terminalKey = ""; chat.terminalTitle = ""; chat.terminalTokens = 0; renderChat(); },"icon-btn compact-close"));
+    } else if (selectedCount) {
       contextChip.replaceChildren(
         el("span","grow","Sending " + selectedCount + (selectedCount === 1 ? " approved memory" : " approved memories") + (chat.contextTokens ? " · ~" + num(chat.contextTokens) + " tok" : "")),
         button("Edit",() => openContextPicker(),"plain-link"),
@@ -2111,7 +2235,7 @@ function bindSession(chat) {
       chat.agent = chat.incoming.target;
       chat.write = false;
     }
-    const attachBody = chat.incoming?.request || (!chat.id && chat.attach ? (chat.attach === "brief" ? {brief:chat.brief.trim()} : {handoffId:chat.attach}) : {});
+    const attachBody = chat.incoming?.request || (!chat.id && chat.terminalKey ? {terminalKey:chat.terminalKey} : !chat.id && chat.attach ? (chat.attach === "brief" ? {brief:chat.brief.trim()} : {handoffId:chat.attach}) : {});
     if (attachBody.brief === "") { say("Enter a project-relative brief path (.md, .txt, .rst).",true); return; }
     if (detected?.draft && (chat.agent === "antigravity" || chat.agent === "auto")) {
       return say("Choose Codex or Claude to draft for Neon. Nothing was sent.",true);
@@ -2126,7 +2250,7 @@ function bindSession(chat) {
       ...(!chat.id && chat.parent?.id ? {parentId:chat.parent.id} : {}),
       ...(chosenContextIds.length ? {contextIds:chosenContextIds} : {}),
       ...(live.forNeon ? {draftFor:"antigravity"} : {}),...(chat.model ? {model:chat.model} : {}),...(chat.effort !== "auto" ? {effort:chat.effort} : {}),...(chat.id ? {threadId:chat.id} : {}),...attachBody,...(chat.write ? {write:true,confirmed:true} : {})};
-    chat.write = false; chat.contextIds = []; chat.contextTokens = 0;
+    chat.write = false; chat.contextIds = []; chat.contextTokens = 0; chat.terminalKey = ""; chat.terminalTitle = ""; chat.terminalTokens = 0;
     say(""); renderAgentRail(); renderChat();
     let started = false;
     try {
@@ -2649,7 +2773,7 @@ function setupLayout() {
 }
 setupLayout();
 $("refresh").addEventListener("click",() => {
-  if (tab !== "overview") void Promise.all([loadOverview(),loadHub(),loadRepo(),loadPeers()]).then(renderPanel).catch((e) => say(e.message,true));
+  if (tab !== "overview") void Promise.all([loadOverview(),loadHub(),loadRepo(),loadPeers(),loadTerminals()]).then(() => { renderThreadRail(); renderAgentRail(); renderPanel(); }).catch((e) => say(e.message,true));
   void load();
 });
 $("return-session")?.addEventListener("click",() => activate(panes[0].active));
@@ -2676,9 +2800,10 @@ if (document.addEventListener && $("session-rail")) {
     if (document.visibilityState !== "visible" || refreshing) return;
     refreshing = true;
     try {
-      await Promise.all([loadHub(),loadRepo(),loadPeers()]); renderStatus();
+      await Promise.all([loadHub(),loadRepo(),loadPeers(),loadTerminals()]); renderStatus();
       if (tab === "overview") renderSession();
       if (!$("agent-rail")?.contains?.(document.activeElement)) renderAgentRail();
+      if (!$("thread-rail")?.contains?.(document.activeElement)) renderThreadRail();
       const panel = $("panel");
       if (shared.panelTab === "sessions" && panel && !panel.contains?.(document.activeElement)) renderPanel();
     } catch (e) { say(e.message,true); }

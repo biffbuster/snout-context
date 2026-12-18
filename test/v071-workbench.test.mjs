@@ -199,7 +199,7 @@ function client(s) {
     get options() { return this.children; }
     async emit(type, extra = {}) { for (const fn of this.events[type] ?? []) await fn({ preventDefault() {}, currentTarget: this, ...extra }); }
   }
-  const ids = Object.fromEntries(["primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
+  const ids = Object.fromEntries(["primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "terminal-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
     .map((id) => [id, new Element("div")]));
   const nav = ["chat", "overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
   const context = createContext({ Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
