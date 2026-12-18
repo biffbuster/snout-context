@@ -116,7 +116,7 @@ snout init codex --remove                     # per-project hooks (codex, cursor
 npm uninstall -g usesnout
 ```
 
-Delete `.snout/` in a repository to remove its local records. In Claude Code, run `/snout pink off` before uninstalling to restore your previous theme.
+Project records live in `.snout/`. [Workbench conversations](docs/configuration.md#workbench-conversations) are saved separately in your local Snout configuration folder. In Claude Code, run `/snout pink off` before uninstalling to restore your previous theme.
 
 ---
 

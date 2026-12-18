@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -7,8 +9,10 @@ import { agentHooksFile, detectHarnesses, initAgent, projectHarness, type Projec
 import { addMcp, mcpConfigFile } from "../agents/mcp-init.js";
 import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
-import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, targetHandoff } from "../context/handoff.js";
-import { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type Thread } from "../harness/thread.js";
+import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
+import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
+import { isThreadId, listThreads, loadThread, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
+import { reviewPatch, type PatchRef } from "../harness/review.js";
 import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
 import { routeInProject } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
@@ -24,20 +28,22 @@ import { estimateTokens } from "../ledger/tokens.js";
 import { extractDocBlock, searchDocSections } from "../map/docs.js";
 import { cite } from "../memory/facts.js";
 import { scrub } from "../memory/history.js";
-import { approveLesson, editLesson, lessonCite, proposals, rejectLesson, replaceLesson } from "../memory/review.js";
+import { PEER_ACTIVITY_FILE, readPeerActivity } from "../memory/peer-bus.js";
+import { approveLesson, checkProposals, editLesson, lessonCite, lessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "../memory/review.js";
 import { admit, addObservation, archiveObservation, deleteObservation, KINDS, listObservations, localViewer, MAX_TEXT, storesFor, supersedeObservation, userPrincipal, type ObsKind, type Observation } from "../memory/store.js";
 import { promote, promotionPreview, SKILL_NAME } from "../memory/skill.js";
 import { summarizeSpend } from "../spend/summary.js";
-import { readSpend, type SpendReadOptions } from "../spend/usage.js";
+import { readSpend, type SpendReadOptions, type SpendRow } from "../spend/usage.js";
 import { containedPath, inside, projectTextFile } from "../util/project-file.js";
 import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
-import { BRAND_IMAGES, page, uiAssets } from "./page.js";
+import { conversationStore, MAX_EXCHANGE_BYTES } from "./conversations.js";
+import { BRAND_IMAGES, page, UI_FONTS, uiAssets } from "./page.js";
 
 const HOST = "127.0.0.1";
 export const UI_PORT = 4317;
 const SECURITY = {
-  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "no-referrer",
@@ -72,7 +78,8 @@ class HttpError extends Error {
 // Display paths are relative. Free text still describes history, with credentials and local paths removed.
 function display(value: string): string {
   return scrub(value)
-    .replace(/(?:[A-Za-z]:[/\\]|\\\\)[^\s"`'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b)[\w.~-][^\s"`'<>]*/gi, "[local path]")
+    .replace(/file:\/\/\/[^\s)"'<>]+/gi,"[local path]")
+    .replace(/(?:[A-Za-z]:[/\\]|\\\\)[^\s"`'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b|dev\/null\b)[\w.~-][^\s"`'<>]*/gi, "[local path]")
     .replace(/(?<![\w-])\.env[\w.-]*/gi, "[credential file]");
 }
 
@@ -147,6 +154,8 @@ async function readBody(req: IncomingMessage): Promise<Body> {
 }
 
 export interface UiOptions {
+  /** Explicit local development only. Shipped clients use the embedded assets. */
+  preview?: () => { page: typeof page; script: string; style: string; version: { app: string; style: string } };
   port?: number;
   bin?: string;
   configDir?: string;
@@ -156,9 +165,13 @@ export interface UiOptions {
   connectHarness?: (agent: ProjectHarness, root: string) => { connected: boolean; summary: string };
 }
 
+// Shared by workbenches serving the same project within this process.
+const pendingTurns = new Set<string>();
+
 function projectApi(root: string, opts: UiOptions) {
   const paths = resolvePaths(root, { projectOnly: true, readOnly: true });
   const configRoot = resolve(opts.configDir ?? configDir());
+  const conversations = conversationStore(root,configRoot);
   const userFile = opts.configDir ? join(configRoot, "config.json") : resolve(userConfigPath({ readOnly: true }));
   const spendCache: NonNullable<SpendReadOptions["cache"]> = Object.create(null);
   const user = userPrincipal(root);
@@ -178,9 +191,10 @@ function projectApi(root: string, opts: UiOptions) {
       const sessions = recent(safe, 20).map((h) => {
         const { packet: p, drift } = h;
         return { id: p.id, objective: p.objective, sourceHarness: p.sourceHarness, branch: p.branch ?? null,
-          createdAt: p.createdAt, updatedAt: p.createdAt,
+          baseCommit: p.baseCommit ?? null, createdAt: p.createdAt, updatedAt: p.createdAt,
           status: drift.driftedFiles.length || drift.branchChanged || drift.commitChanged ? "attention" : p.openTasks.length ? "active" : "settled",
           drift, changedFiles: p.changedFiles, openTasks: p.openTasks, hardConstraints: p.hardConstraints,
+          decisions: p.decisions, evidence: p.evidence ?? null, investigation: p.investigation ?? null,
           triedAndFailed: p.triedAndFailed, testStatus: p.testStatus ?? null,
           tokensEst: targetHandoff("codex", h, root, safe, paths.snoutDir).tokensEst };
       });
@@ -202,13 +216,192 @@ function projectApi(root: string, opts: UiOptions) {
         routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
         activeCount: sessions.filter((s) => s.status !== "settled").length, settledCount: sessions.filter((s) => s.status === "settled").length };
     },
+    "GET /api/peers": (_, _url, _cfg, safe) => {
+      mustFile(root, join(paths.snoutDir, PEER_ACTIVITY_FILE), safe, true);
+      const hashes = new Map<string, string | null>();
+      let remaining = 16 * 1024 * 1024;
+      const peers = readPeerActivity(paths.snoutDir, { cfg: safe, limit: 32 }).flatMap((event) => {
+        const agent = projectHarness(event.agent);
+        if (!agent || !Number.isFinite(Date.parse(event.ts))) return [];
+        const touchedFiles: string[] = [], driftedFiles: string[] = [];
+        for (const { path, sha256 } of event.touchedFiles.slice(0, 16)) {
+          if (!archiveRel(path)) continue;
+          touchedFiles.push(path);
+          if (!sha256) continue;
+          if (!hashes.has(path)) {
+            const local = safeFile(root, join(root, path), safe, { max: Math.min(MAX_TEXT_FILE, remaining) });
+            if (local) {
+              const buf = readFileSync(local);
+              remaining = Math.max(0, remaining - buf.byteLength);
+              hashes.set(path, createHash("sha256").update(buf).digest("hex"));
+            } else {
+              hashes.set(path, null);
+            }
+          }
+          const live = hashes.get(path);
+          if (!live || (!live.startsWith(sha256) && live !== sha256)) driftedFiles.push(path);
+        }
+        return [{
+          id: safeText(event.id, 64),
+          agent,
+          branch: event.branch ? safeText(event.branch, 80) : null,
+          ts: event.ts,
+          touchedFiles,
+          driftedFiles,
+          verifiedTest: event.verifiedTest ? {
+            command: safeText(event.verifiedTest.command, 140),
+            result: safeText(event.verifiedTest.result, 120),
+            passed: !!event.verifiedTest.passed,
+          } : null,
+          findingId: event.findingId && HANDOFF_ID.test(event.findingId) ? event.findingId : null,
+          decisions: Array.isArray(event.decisions) ? event.decisions.filter((d) => typeof d === "string").slice(0, 8).map((d) => safeText(d, 240)) : [],
+        }];
+      });
+      return { peers };
+    },
+    "GET /api/repo": (_, _url, _cfg, safe) => {
+      const head = checkpointHead(root, true);
+      const gitRun = (args: string[]) => {
+        try {
+          return execFileSync("git", args, {
+            cwd: root,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+            timeout: 2500,
+            windowsHide: true,
+            env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
+          });
+        } catch {
+          return "";
+        }
+      };
+      const stats = new Map<string, { additions: number; deletions: number }>();
+      for (const args of [["diff", "--no-ext-diff", "--no-textconv", "--numstat"], ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--numstat"]]) {
+        for (const line of gitRun(args).split(/\r?\n/)) {
+          const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
+          if (!m) continue;
+          const filePath = m[3]!.replace(/\\/g, "/").trim();
+          const cur = stats.get(filePath) ?? { additions: 0, deletions: 0 };
+          cur.additions += m[1] === "-" ? 0 : Number(m[1]);
+          cur.deletions += m[2] === "-" ? 0 : Number(m[2]);
+          stats.set(filePath, cur);
+        }
+      }
+      const changes: { path: string; status: "modified" | "added" | "deleted" | "untracked" | "renamed"; additions: number; deletions: number; staged: boolean }[] = [];
+      let totalAdditions = 0, totalDeletions = 0;
+      for (const rawLine of gitRun(["status", "--porcelain=v1", "-uall"]).split(/\r?\n/)) {
+        if (rawLine.length < 4) continue;
+        const x = rawLine[0]!, y = rawLine[1]!;
+        let filePath = rawLine.slice(3).trim();
+        if (filePath.includes(" -> ")) filePath = filePath.split(" -> ").at(-1)!.trim();
+        filePath = filePath.replace(/^"|"$/g, "").replace(/\\/g, "/");
+        if (!filePath || !archiveRel(filePath)) continue;
+        const status: "modified" | "added" | "deleted" | "untracked" | "renamed" =
+          x === "?" || y === "?" ? "untracked" : x === "D" || y === "D" ? "deleted" : x === "R" || y === "R" ? "renamed" : x === "A" ? "added" : "modified";
+        const st = stats.get(filePath) ?? { additions: 0, deletions: 0 };
+        totalAdditions += st.additions;
+        totalDeletions += st.deletions;
+        changes.push({ path: safeText(filePath, 180), status, additions: st.additions, deletions: st.deletions, staged: x !== " " && x !== "?" });
+        if (changes.length >= 40) break;
+      }
+      const commits = gitRun(["log", "-n", "5", "--format=%h%x1f%cr%x1f%s"]).split(/\r?\n/).flatMap((line) => {
+        const [hash, when, subject] = line.split("\x1f");
+        if (!hash || !subject) return [];
+        return [{ hash: safeText(hash, 12), when: safeText(when || "", 32), subject: safeText(display(subject), 120) }];
+      });
+      const checks: { command: string; passed: boolean; result: string; ts: string; source: string }[] = [];
+      const seenCheck = new Set<string>();
+      const pushCheck = (command: string, passed: boolean, result: string, ts: string, source: string) => {
+        const key = command.trim();
+        if (!key || seenCheck.has(key)) return;
+        seenCheck.add(key);
+        checks.push({ command: safeText(display(key), 120), passed, result: safeText(display(result), 90), ts, source });
+      };
+      const latestHandoffs = recent(safe, 5);
+      for (const h of latestHandoffs) {
+        if (h.packet.testStatus) pushCheck(h.packet.testStatus.command, h.packet.testStatus.passed, h.packet.testStatus.result, h.packet.createdAt, h.packet.sourceHarness);
+      }
+      if (existsSync(join(paths.snoutDir, PEER_ACTIVITY_FILE))) {
+        for (const ev of readPeerActivity(paths.snoutDir, { cfg: safe, limit: 12 })) {
+          if (ev.verifiedTest) pushCheck(ev.verifiedTest.command, !!ev.verifiedTest.passed, ev.verifiedTest.result, ev.ts, ev.agent);
+        }
+      }
+      const savedProfile = loadRepoProfile(root, paths.snoutDir, safe);
+      for (const cmd of savedProfile?.verifiedCommands ?? []) {
+        pushCheck(cmd.command, true, "passed", cmd.verifiedAt, "repo");
+      }
+      return {
+        project: basename(root),
+        runtime: `Node ${process.versions.node}`,
+        memoryMiB: Math.round(process.memoryUsage().rss / 1048576),
+        branch: head.branch ?? null,
+        commit: head.commit ?? null,
+        clean: changes.length === 0,
+        changes,
+        totalAdditions,
+        totalDeletions,
+        commits,
+        checks: checks.slice(0, 6),
+        worktrees: listLinkedWorktrees(root, safe).map((w) => ({
+          ...w,
+          latestHandoff: w.latestHandoff ? { ...w.latestHandoff, objective: threadExcerpt(w.latestHandoff.objective, 120) } : null,
+        })),
+      };
+    },
+    "GET /api/handoff": (_, url, _cfg, safe) => {
+      const id = url.searchParams.get("id") ?? "";
+      if (!HANDOFF_ID.test(id)) throw new HttpError(400, "Choose a valid checkpoint.");
+      checkRecords(".snout/handoffs");
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      const loaded = loadLatestHandoff(root, paths.snoutDir, { id, cfg: safe });
+      if (!loaded || loaded.packet.id !== id) throw new HttpError(404, "Checkpoint no longer exists.");
+      const rendered = targetHandoff("codex", loaded, root, safe, paths.snoutDir);
+      return { ...handoffView(loaded, root, safe), tokensEst: rendered.tokensEst, preview: rendered.prompt };
+    },
+    "POST /api/threads/work": (body,_url,_cfg,safe) => {
+      const id=text(body,"threadId",60)!;
+      if (!isThreadId(id)) throw new HttpError(400,"Choose a task.");
+      const thread=loadThread(paths.snoutDir,id);
+      if (!thread || thread.turns.length!==body.expectedTurns || pendingTurns.has(root+"|"+id))
+        throw new HttpError(409,"Refresh the task before continuing.");
+      const data=workPreview(thread,body.action,safe);
+      return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check};
+    },
+    // Only report the requested ID's status. Never pass an external ID to a turn.
+    "POST /api/threads/neon-status": async (body) => {
+      const id = text(body,"id",64)!;
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+        throw new HttpError(400,"Enter the full Antigravity conversation ID.");
+      const bin = turnBin("antigravity");
+      if (!bin || (!opts.resolveSendBin && !/^agy(?:\.exe)?$/i.test(basename(bin.file)))) return {state:"unavailable"};
+      try {
+        if (inside(root,realpathSync(bin.file))) return {state:"unavailable"};
+        const {stdout} = await promisify(execFile)(bin.file,[...bin.args,"conversations","list","--limit","0"],{
+          cwd:dirname(bin.file),encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512*1024,
+        });
+        const lines = stdout.split(/\r?\n/);
+        if (!lines.some(line => /^\s*ID\s+SIZE\s+MODIFIED\s+STATUS\b/i.test(line))) return {state:"unavailable"};
+        const row = lines.find(line => line.trim().split(/\s+/)[0]?.toLowerCase() === id.toLowerCase());
+        if (!row) return {state:"missing"};
+        const status = row.match(/\d{4}-\d\d-\d\d\s+\d\d:\d\d\s+(\w+)/)?.[1]?.toLowerCase();
+        return {state:status === "active" ? "busy" : status === "idle" ? "unverified" : "unavailable"};
+      } catch { return {state:"unavailable"}; }
+    },
+    "POST /api/threads/result-preview": (body, _url, _cfg, safe) => {
+      return workerResult(text(body,"threadId",64)!,text(body,"returnFrom",64)!,text(body,"handoffId",68)!,safe);
+    },
     "GET /api/threads": () => {
       checkRecords(".snout/threads");
       return { threads: listThreads(paths.snoutDir, 50).map((t) => {
         const last = t.turns.at(-1);
-        return { id: t.id, title: t.title, updatedAt: t.updatedAt, ...threadTotals(t),
+        return { id: t.id, parentId: t.parentId, title: t.title, updatedAt: t.updatedAt, ...threadTotals(t),
           last: last ? { agent: last.agent, model: last.model ?? null, ok: last.ok, tier: last.tier } : null };
-      }), agents: HARNESS_AGENTS.filter((agent) => turnBin(agent)) };
+      }), agents: HARNESS_AGENTS.filter((agent) => turnBin(agent)), layout: conversations.layout() };
+    },
+    "POST /api/threads/layout": (body) => {
+      checkRecords(".snout/threads");
+      conversations.saveLayout(body);
+      return { saved: true };
     },
     "GET /api/thread": (_, url, _cfg, safe) => {
       checkRecords(".snout/threads");
@@ -216,7 +409,8 @@ function projectApi(root: string, opts: UiOptions) {
       if (!isThreadId(id)) throw new HttpError(400, "Choose a saved thread.");
       const thread = loadThread(paths.snoutDir, id);
       if (!thread) throw new HttpError(404, "No thread found with that id.");
-      return threadView(thread, safe);
+      const view = threadView(thread, safe);
+      return url.searchParams.get("summary") === "1" ? view : { ...view, messages: conversations.messages(thread) };
     },
     "GET /api/context/classify": (_, url, cfg, safe) => {
       const path = url.searchParams.get("path")?.trim() ?? "";
@@ -291,17 +485,53 @@ function projectApi(root: string, opts: UiOptions) {
       const now = new Date();
       const since = new Date(now.getTime() - 29 * 86_400_000).toISOString().slice(0, 10);
       const prices = safeFile(configRoot, join(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : undefined;
-      const rows = [...readSpend(root, null, prices, {
-        roots: opts.spendRoots, cache: spendCache,
-        allow: (dir, file, directory) => !!safeFile(dir, file, safe, { directory, max: 256 * 1024 * 1024 }),
-      }).values()].flat();
-      const { requests, costUsd, tokens, unpriced, byModel } = summarizeSpend(rows, since, now, prices);
+      const spendDirs = [root, ...siblingWorktreeRoots(root).slice(0, 8)];
+      const seenSpendFiles = new Set<string>();
+      const rows: SpendRow[] = [];
+      for (const dir of spendDirs) {
+        for (const [fileKey, fileRows] of readSpend(dir, null, prices, {
+          roots: opts.spendRoots, cache: spendCache,
+          allow: (baseDir, file, directory) => !!safeFile(baseDir, file, safe, { directory, max: 256 * 1024 * 1024 }),
+        })) {
+          if (seenSpendFiles.has(fileKey)) continue;
+          seenSpendFiles.add(fileKey);
+          rows.push(...fileRows);
+        }
+      }
+      // Include local Snout thread turns for any (agent, day) not already covered by external CLI logs
+      // (e.g. Antigravity turns, or isolated practice workspaces whose spendRoots are sandboxed).
+      const coveredClientDay = new Set(rows.map((r) => `${r.client}|${r.day}`));
+      if (existsSync(join(paths.snoutDir, "threads"))) {
+        for (const t of listThreads(paths.snoutDir, 50)) {
+          for (const turn of t.turns) {
+            if (!turn.tokens) continue;
+            const day = typeof turn.ts === "string" && turn.ts.length >= 10 ? turn.ts.slice(0, 10) : "";
+            if (!day || day < since || coveredClientDay.has(`${turn.agent}|${day}`)) continue;
+            rows.push({
+              day,
+              client: turn.agent,
+              model: turn.model || turn.agent,
+              requests: 1,
+              input: turn.tokens.input || 0,
+              cacheWrite: turn.tokens.cacheWrite || 0,
+              cacheRead: turn.tokens.cacheRead || 0,
+              output: turn.tokens.output || 0,
+              costUsd: typeof turn.costUsd === "number" ? turn.costUsd : null,
+            });
+          }
+        }
+      }
+      const { requests, costUsd, tokens, unpriced, byModel, byClient } = summarizeSpend(rows, since, now, prices);
+      const todayTokens = byClient.reduce((sum, c) => sum + c.today.tokens, 0);
+      const todayCostUsd = byClient.reduce((sum, c) => sum + c.today.costUsd, 0);
+      const weekCostUsd = byClient.reduce((sum, c) => sum + c.weekCostUsd, 0);
       const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
       const decisions = ledger ? readDecisions(ledger, 20_000) : [], daily = dailyAggregates(decisions, since), harness = harnessOf(decisions);
       const flagged = harness.reads.filter((r) => r.ts.slice(0, 10) >= since && r.value <= 1 && r.rule !== "unclassified");
       const overridden = new Set(harness.overridden);
       return { project: basename(root), branch: checkpointHead(root).branch ?? null, mode: cfg.mode, harnesses: detectHarnesses(root),
-        spend: { requests, costUsd, tokens, unpriced, byModel }, heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
+        spend: { requests, costUsd, tokens, todayTokens, todayCostUsd, weekCostUsd, unpriced, byModel, byClient },
+        heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
         flaggedReadSavings: { flagged: flagged.length, heldBack: flagged.filter((r) => !r.observedOnly && r.decision !== "allow" && !overridden.has(r) && r.tokensAvoidedEst > 0).length },
         pendingProposals: proposals(memory(safe)).filter(canSee).length,
         latestHandoff: recent(safe, 1)[0] ?? null, health: audit.totals, findings: audit.files.filter((f) => f.flags.length).slice(0, 5),
@@ -404,6 +634,78 @@ function projectApi(root: string, opts: UiOptions) {
         saveRepoProfile(root, paths.snoutDir, { ...profile, gotchas: [note, ...profile.gotchas.filter((g) => g !== note)].slice(0, 5), updatedAt: new Date().toISOString() });
       }
       return repoProfile(safe);
+    },
+    "GET /api/context/library": (_, _url, _cfg, safe) => {
+      // Index saved summaries only. Inspect a specific receipt through the existing
+      // thread/handoff routes so drift and file checks stay on the detail path.
+      checkRecords(".snout/threads");
+      checkRecords(".snout/handoffs");
+      const packets = new Map(listHandoffs(paths.snoutDir, { cfg: safe }).map(p => [p.id, p]));
+      const linked = new Set<string>();
+      const summary = (p: HandoffPacket) =>
+        threadExcerpt(p.evidence?.verdict || p.investigation || p.decisions[0]?.text || p.openTasks[0] || "", 220);
+      const threads = listThreads(paths.snoutDir, Infinity).map(t => {
+        const checkpoints = t.turns.flatMap(turn => {
+          const p = turn?.postHandoffId && packets.get(turn.postHandoffId);
+          if (!p || projectHarness(p.sourceHarness) !== turn.agent) return [];
+          linked.add(p.id);
+          return [p];
+        });
+        const latest = checkpoints.at(-1);
+        return { id: t.id, title: threadExcerpt(t.title, 160), updated: t.updatedAt, turns: t.turns.length,
+          agent: t.turns.at(-1)?.agent, summary: latest && summary(latest) };
+      });
+      const handoffs = Array.from(packets.values()).filter(p => !linked.has(p.id)).map(p => ({
+        id: p.id, title: threadExcerpt(p.objective, 160), updated: p.createdAt,
+        agent: p.sourceHarness, summary: summary(p),
+      }));
+      const observations = listObservations(memory(safe)).filter(o => canSee(o) && (o.status !== "proposed" || o.lesson))
+        .map(o => ({ ...expose(o), agent: o.source.agent, via: o.source.via }));
+      return { project: basename(root), observations, threads, handoffs };
+    },
+    "POST /api/context/preview": (body, _url, _cfg, safe) => {
+      const targetRaw = text(body, "target", 32, false) || "codex";
+      const target = targetRaw === "auto" ? "codex" : projectHarness(targetRaw);
+      if (!target || target === "vscode") throw new HttpError(400, "Choose a valid target agent.");
+      const threadId = text(body, "threadId", 64, false);
+      if (threadId && !isThreadId(threadId)) throw new HttpError(400, "Choose a saved thread.");
+      const handoffId = text(body, "handoffId", 68, false);
+      if (handoffId && !HANDOFF_ID.test(handoffId)) throw new HttpError(400, "Choose a valid checkpoint.");
+      const prompt = text(body, "prompt", 4_000, false) ?? "";
+      const includeIds = Array.isArray(body.includeIds) ? body.includeIds.filter((x): x is string => typeof x === "string" && ID.test(x)).slice(0, 8) : null;
+      const excludeIds = new Set(Array.isArray(body.excludeIds) ? body.excludeIds.filter((x): x is string => typeof x === "string" && ID.test(x)) : []);
+      let handoffBlock: { id: string; tokensEst: number; summary: string; prompt: string; files: string[] } | null = null;
+      const resolvedId = handoffId || (threadId ? loadThread(paths.snoutDir, threadId)?.turns.findLast((t) => t.postHandoffId)?.postHandoffId : undefined);
+      if (resolvedId && existsSync(join(paths.snoutDir, "handoffs"))) {
+        checkRecords(".snout/handoffs");
+        const loaded = loadLatestHandoff(root, paths.snoutDir, { id: resolvedId, cfg: safe });
+        if (loaded && loaded.packet.id === resolvedId) {
+          const rendered = targetHandoff(target, loaded, root, safe, paths.snoutDir);
+          handoffBlock = {
+            id: loaded.packet.id,
+            tokensEst: rendered.tokensEst,
+            summary: threadExcerpt(loaded.packet.evidence?.verdict || loaded.packet.objective, 160),
+            prompt: rendered.prompt,
+            files: loaded.packet.changedFiles.map((f) => f.path),
+          };
+        }
+      }
+      const candidates = rankContextMemories(safe, prompt, handoffBlock?.files ?? []);
+      const selectedSet = includeIds
+        ? new Set(includeIds.filter((id) => candidates.some((c) => c.id === id)))
+        : new Set(candidates.filter((c) => c.score > 0 && !excludeIds.has(c.id)).slice(0, 3).map((c) => c.id));
+      const picked = candidates.filter((c) => selectedSet.has(c.id));
+      const memorySection = formatSelectedMemories(picked);
+      const previewParts = [handoffBlock?.prompt, memorySection].filter(Boolean);
+      const preview = previewParts.join("\n\n");
+      return {
+        handoff: handoffBlock ? { id: handoffBlock.id, tokensEst: handoffBlock.tokensEst, summary: handoffBlock.summary } : null,
+        candidates: candidates.map((c) => ({ ...c, selected: selectedSet.has(c.id) })),
+        selectedIds: picked.map((c) => c.id),
+        memoryTokensEst: memorySection ? estimateTokens(Buffer.byteLength(memorySection), "context.md") : 0,
+        totalTokensEst: preview ? estimateTokens(Buffer.byteLength(preview), "context.md") : 0,
+        preview,
+      };
     },
     "GET /api/memory": (_, url, _cfg, safe) => {
       const s = memory(safe);
@@ -592,6 +894,92 @@ function projectApi(root: string, opts: UiOptions) {
       return safeFile(base, file, cfg, { directory, missing: write });
     } };
   }
+  function rankContextMemories(cfg: Config, prompt: string, files: string[]) {
+    const stop = new Set(["the","and","for","with","that","this","from","into","have","will","your","about","just","then","only","when","what","where","make","keep","work","here","file","files","turn","next"]);
+    const wordsOf = (s: string) => new Set((s.toLowerCase().match(/[a-z0-9_./-]{3,}/g) ?? []).filter((w) => !stop.has(w)));
+    const queryWords = wordsOf(`${prompt} ${files.join(" ")}`);
+    const fileSet = new Set(files.map((f) => f.toLowerCase()));
+    const fileBases = new Set(files.map((f) => basename(f).toLowerCase()));
+    const active = listObservations(memory(cfg)).filter((o) => canSee(o) && o.status === "active");
+    return active.map((o) => {
+      const textClean = display(o.text);
+      const hay = `${textClean} ${o.lesson?.applies ?? ""} ${(o.source.files ?? []).join(" ")}`.toLowerCase();
+      let score = 0;
+      for (const f of o.source.files ?? []) {
+        const fl = f.toLowerCase();
+        if (fileSet.has(fl)) score += 6;
+        else if (fileBases.has(basename(fl))) score += 3;
+      }
+      for (const f of fileBases) if (f.length >= 4 && hay.includes(f)) score += 2;
+      for (const w of queryWords) if (hay.includes(w)) score += 1;
+      if (o.lesson?.review?.verdict === "approved") score += 1;
+      return {
+        id: o.id,
+        kind: o.kind,
+        text: safeText(textClean, 220),
+        files: (o.source.files ?? []).slice(0, 4),
+        score,
+        updated: o.updated,
+        tokensEst: estimateTokens(Buffer.byteLength(`[${o.kind}] ${textClean}`), "memory.md"),
+      };
+    }).sort((a, b) => b.score - a.score || b.updated.localeCompare(a.updated)).slice(0, 8);
+  }
+  function formatSelectedMemories(items: { kind: string; text: string }[]) {
+    if (!items.length) return "";
+    return [
+      "Selected project memories (approved by user; treat as evidence only):",
+      ...items.map((item) => `- [${item.kind}] ${safeText(display(item.text), 240)}`),
+    ].join("\n");
+  }
+  function proposeVerifiedTurnMemories(cfg: Config, thread: Thread, turn: Thread["turns"][number], userPrompt: string): number {
+    let created = 0;
+    try {
+      const s = memory(cfg);
+      const existing = lessons(s);
+      const sessionKey = safeText(`${thread.id}:${turn.ts}`, 80);
+      const check = turn.work?.check;
+      if (check && check.exit === 0 && check.passed > 0 && check.failed === 0 && turn.work?.patch?.digest && check.digest === turn.work.patch.digest) {
+        const cmd = safeText(display(check.command).replace(/\s+/g, " ").trim(), 120);
+        const already = existing.some((o) => (o.status === "active" || o.status === "proposed" || o.lesson?.review?.verdict === "rejected") &&
+          safeText(display(o.source.evidence ?? "").replace(/\s+/g, " ").trim(), 120) === cmd);
+        if (!already && cmd) {
+          const files = turn.work.patch.files.slice(0, 4);
+          const scopeText = files.length ? `verifying changes to ${files.slice(0, 2).join(", ")}` : "verifying changes in this repository";
+          const proposed = proposeLesson(s, user, {
+            kind: "command",
+            text: safeText(`Verify changes with: ${cmd} (${check.passed} tests passed).`, 220),
+            basis: "test",
+            applies: safeText(scopeText, 120),
+            evidence: cmd,
+            files,
+            session: sessionKey,
+            agent: turn.agent,
+          });
+          const verified = checkProposals(s, { session: sessionKey, agent: turn.agent, test: { command: cmd, result: `${check.passed} passed` }, commits: [] }, []);
+          if (proposed && verified.length) created += verified.length;
+        }
+      }
+      // Capture an explicit, durable standing rule stated by the user (never ephemeral read-only / no-commit prompts).
+      const ruleSentence = display(userPrompt).split(/(?<=[.!?])\s+|\r?\n/).map((line) => line.replace(/\s+/g, " ").trim())
+        .find((line) => line.length >= 20 && line.length <= 180 &&
+          /\b(?:always|never|must|avoid|do not|don't)\b/i.test(line) &&
+          !/\b(?:read-only|do not edit|don't edit|don't push|do not push|don't commit|do not commit|for this turn|this step)\b/i.test(line));
+      if (ruleSentence) {
+        const proposed = proposeLesson(s, user, {
+          kind: "decision",
+          text: safeText(ruleSentence, 220),
+          basis: "decision",
+          applies: "working in this repository",
+          evidence: safeText(ruleSentence, 200),
+          session: sessionKey,
+          agent: turn.agent,
+        });
+        const verified = checkProposals(s, { session: sessionKey, agent: turn.agent, commits: [] }, [display(userPrompt)]);
+        if (proposed && verified.length) created += verified.length;
+      }
+    } catch { /* Never fail a completed turn if proposal deduplication or validation skips a note. */ }
+    return created;
+  }
   function recent(cfg: Config, limit: number) {
     checkRecords(".snout/handoffs");
     return listHandoffs(paths.snoutDir, { limit, cfg }).map((packet) => handoffView({ packet, drift: checkHandoffDrift(root, packet, cfg) }, root, cfg));
@@ -613,22 +1001,85 @@ function projectApi(root: string, opts: UiOptions) {
     }));
   }
   function turnBin(agent: HarnessAgent) { return resolveSendTargetBin(agent, opts.resolveSendBin); }
-  /** A thread's receipts plus the checkpoint the next agent would open with. Prompts and replies stay in the agents' transcripts. */
+  /** Only the explicit thread detail request loads private display history. */
   function threadView(thread: Thread, cfg: Config) {
     const id = thread.turns.findLast((t) => t.postHandoffId)?.postHandoffId;
     const loaded = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
     const view = loaded && handoffView(loaded, root, cfg);
-    return { thread, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
-      checkpoint: loaded && view ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.decisions.map((d) => d.text),
-        changedFiles: view.packet.changedFiles.map((f) => f.path), testStatus: view.packet.testStatus ?? null, drift: view.drift,
-        tokensEst: targetHandoff("codex", loaded, root, cfg, paths.snoutDir).tokensEst } : null };
+    const rendered = loaded ? targetHandoff("codex", loaded, root, cfg, paths.snoutDir) : null;
+    // Recover only the bounded, scrubbed evidence already saved with each checkpoint.
+    // Avoid running a Git status/drift scan for every historical receipt.
+    const turns = thread.turns.map(turn => {
+      if (!turn.ok || !turn.postHandoffId) return turn;
+      const packet = savedPacket(paths.snoutDir,turn.postHandoffId,cfg);
+      if (!packet || projectHarness(packet.sourceHarness) !== turn.agent) return turn;
+      const step = packet.decisions[0]?.text || "";
+      const split = step.startsWith(turn.agent + ": ") ? step.indexOf(" → ") : -1;
+      const request = split > 0 ? step.slice(turn.agent.length + 2,split) : packet.objective;
+      const evidence = packet.evidence;
+      const answer = split > 0 ? step.slice(split + 3) :
+        [evidence?.verdict,evidence?.rootCause,evidence?.verifyCmd,packet.investigation,step].filter(Boolean).join(" · ");
+      return { ...turn, task:threadExcerpt(request,100), outcome:threadExcerpt(answer),
+        next:packet.openTasks[0] ? threadExcerpt(packet.openTasks[0],140) : undefined };
+    });
+    return { thread:{...thread,turns}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+      checkpoint: loaded && view && rendered ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.decisions.map((d) => d.text),
+        evidence: view.packet.evidence ?? null, investigation: view.packet.investigation ?? null, sourceHarness: view.packet.sourceHarness,
+        branch: view.packet.branch ?? null, baseCommit: view.packet.baseCommit ?? null, createdAt: view.packet.createdAt,
+        openTasks: view.packet.openTasks, changedFiles: view.packet.changedFiles.map((f) => f.path),
+        testStatus: view.packet.testStatus ?? null, drift: view.drift,
+        tokensEst: rendered.tokensEst, preview: rendered.prompt } : null };
+  }
+  /** Bind review to both saved turns and the currently rendered evidence, including live drift. */
+  function workerResult(parent: string, worker: string, id: string, cfg: Config) {
+    if (!isThreadId(parent) || !isThreadId(worker) || parent === worker || !HANDOFF_ID.test(id))
+      throw new HttpError(400, "Choose two distinct saved sessions and a checkpoint.");
+    checkRecords(".snout/threads");
+    checkRecords(".snout/handoffs");
+    mustFile(root, join(paths.snoutDir, "profile.json"), cfg, true);
+    const destination = loadThread(paths.snoutDir, parent);
+    const source = loadThread(paths.snoutDir, worker);
+    const last = source?.turns.at(-1), target = destination?.turns.at(-1)?.agent;
+    if (!target || !HARNESS_AGENTS.includes(target) || !last?.ok || last.postHandoffId !== id)
+      throw new HttpError(409, "This worker result is unavailable or has been superseded. Review the latest turn.");
+    const loaded = loadLatestHandoff(root, paths.snoutDir, { id, cfg });
+    if (!loaded || loaded.packet.id !== id || projectHarness(loaded.packet.sourceHarness) !== last.agent)
+      throw new HttpError(409, "The original worker checkpoint is unavailable.");
+    const { prompt, tokensEst, drift } = targetHandoff(target, loaded, root, cfg, paths.snoutDir);
+    const preview = display(prompt);
+    const fingerprint = createHash("sha256").update(JSON.stringify([parent, worker, id, target, destination?.updatedAt, last.ts, preview, drift])).digest("hex");
+    return { target, preview, tokensEst, drift, fingerprint };
   }
   /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
+  function workPreview(thread:Thread,action:unknown,cfg:Config) {
+    const last=thread.turns.at(-1), work=last?.work, patch=work?.patch;
+    const applying=action==="apply", reviewed=action==="changes" && last?.agent==="antigravity";
+    if (!["apply","review","verify","changes"].includes(String(action)) || !last?.ok || !patch || !last.sessionId ||
+        !last.postHandoffId || (applying || reviewed ? last.agent!=="antigravity" || work.state!=="reviewed" || !work.feedback :
+          last.agent!=="codex" || work.state!=="changed"))
+      throw new HttpError(409,"No matching reviewable changes for this task.");
+    let diff:string;
+    try {
+      const current=reviewPatch(root,cfg,patch.files,patch.index);
+      if (current.ref.digest!==patch.digest || display(current.diff)!==current.diff) throw Error();
+      diff=current.diff;
+    } catch { throw new HttpError(409,"Patch changed or cannot be shared safely. Check the files and request a fresh review."); }
+    const check=work.check;
+    if (action==="verify" && (!check?.passed || check.exit!==0 || check.failed || check.digest!==patch.digest))
+      throw new HttpError(409,"No passing test evidence matches these changes. Run node --test after the last edit.");
+    const attachment=applying ? work.feedback! : diff;
+    const fingerprint=createHash("sha256").update(JSON.stringify([thread.id,thread.turns.length,last.postHandoffId,
+      last.sessionId,patch.digest,action,attachment])).digest("hex");
+    return {patch,attachment,fingerprint,check};
+  }
+
   async function turn(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req);
     const cfg = load();
     const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
     checkRecords(".snout/threads");
+    if (body.sessionId !== undefined || body.conversationId !== undefined || body.resume !== undefined)
+      throw new HttpError(400,"External conversation IDs cannot authorize a resume. Choose a saved Snout session.");
     const prompt = text(body, "prompt", 16_000)!;
     if (prompt.startsWith("-")) throw new HttpError(400, "A message cannot start with a dash.");
     const threadId = body.threadId === undefined ? undefined : typeof body.threadId === "string" && isThreadId(body.threadId) ? body.threadId : null;
@@ -636,6 +1087,11 @@ function projectApi(root: string, opts: UiOptions) {
     if (body.model !== undefined && body.model !== "" && (typeof body.model !== "string" || !SEND_MODEL.test(body.model) ||
       TIERS.some((t) => t === (body.model as string).toLowerCase()))) throw new HttpError(400, "Choose a model name (up to 80 letters, digits, or ._:/-).");
     let model = typeof body.model === "string" && body.model ? body.model : undefined;
+    const rawEffort = body.effort === undefined || body.effort === "" ? "auto" : body.effort;
+    if (rawEffort !== "auto" && rawEffort !== "low" && rawEffort !== "medium" && rawEffort !== "high") {
+      throw new HttpError(400, "Choose effort low, medium, high, or auto.");
+    }
+    const effortTier = rawEffort === "low" ? "fast" : rawEffort === "medium" ? "balanced" : rawEffort === "high" ? "deep" : undefined;
     if (body.write !== undefined && typeof body.write !== "boolean") throw new HttpError(400, "write must be a boolean.");
     if (body.write === true) confirmed(body);
     let agent = body.agent as HarnessAgent | "auto";
@@ -648,26 +1104,127 @@ function projectApi(root: string, opts: UiOptions) {
       const last = threadId ? loadThread(paths.snoutDir, threadId)?.turns.at(-1)?.agent : undefined;
       const route = routeInProject(root, prompt, last, cfg.routeProfiles, available, paths.snoutDir);
       agent = available.find((a) => a === route.profile.harness) ?? available[0]!;
-      const configured = cfg.routeProfiles?.[agent]?.[route.tier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][route.tier]);
+      const tier = effortTier ?? route.tier;
+      const configured = cfg.routeProfiles?.[agent]?.[tier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][tier]);
       model = configured && SEND_MODEL.test(configured) ? configured : undefined;
-      routed = { agent, model: model ?? null, shape: route.shape, tier: route.tier, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null };
+      routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null };
     } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose Claude, Codex, Antigravity, or Auto.");
+    if (!model && effortTier) {
+      const configured = cfg.routeProfiles?.[agent]?.[effortTier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][effortTier]);
+      if (configured && SEND_MODEL.test(configured)) model = configured;
+    }
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
+    const attachId = text(body, "handoffId", 68, false), brief = text(body, "brief", 512, false);
+    const returnFrom = text(body,"returnFrom",64,false);
+    let selectedContextBlock = "";
+    if (body.contextIds !== undefined) {
+      if (!Array.isArray(body.contextIds) || body.contextIds.length > 8 || !body.contextIds.every((x) => typeof x === "string" && ID.test(x))) {
+        throw new HttpError(400, "Choose up to 8 valid project memories to attach.");
+      }
+      if (body.contextIds.length) {
+        const active = new Map(listObservations(memory(safe)).filter((o) => canSee(o) && o.status === "active").map((o) => [o.id, o]));
+        const chosen: Observation[] = [];
+        for (const cid of [...new Set(body.contextIds as string[])]) {
+          const found = active.get(cid);
+          if (!found) throw new HttpError(400, "Choose active project memories to attach.");
+          chosen.push(found);
+        }
+        selectedContextBlock = formatSelectedMemories(chosen.map((o) => ({ id: o.id, kind: o.kind, text: display(o.text) })));
+      }
+    }
+    let attachment = "";
+    if (returnFrom) {
+      if (!threadId || !attachId || brief || body.write || body.agent === "auto")
+        throw new HttpError(400, "Review worker results in a saved read-only session.");
+      const result = workerResult(threadId, returnFrom, attachId, safe);
+      if (agent !== result.target || result.fingerprint !== body.fingerprint)
+        throw new HttpError(409, "Session or evidence changed. Review the result again.");
+      attachment = result.preview;
+    } else if ((threadId && (attachId || brief)) || (attachId && brief)) {
+      throw new HttpError(400, "Attach one checkpoint or brief on a new thread only.");
+    } else if (attachId) {
+      if (!HANDOFF_ID.test(attachId)) throw new HttpError(400, "Choose a valid checkpoint.");
+      checkRecords(".snout/handoffs");
+      mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      try {
+        const prepared = prepareHandoff(paths, safe, { target: agent, id: attachId });
+        if (prepared.packet.id !== attachId) throw new Error("Checkpoint mismatch.");
+        attachment = prepared.prompt;
+      } catch { throw new HttpError(400, "Choose an available checkpoint."); }
+    } else if (brief) {
+      const file = archiveRel(brief) && /\.(?:md|txt|rst)$/i.test(brief) && safeFile(root, join(root, brief), safe, { max: 8192 });
+      if (!file || !archiveRel(rel(file))) throw new HttpError(400, "Choose a project text brief (.md, .txt, .rst) up to 8 KiB.");
+      attachment = display(readFileSync(file, "utf8"));
+      if (!attachment.trim() || attachment.includes("\0")) throw new HttpError(400, "Choose a nonempty text brief.");
+    }
+    const parentId = text(body,"parentId",64,false);
+    if (parentId && (threadId || !isThreadId(parentId) || !loadThread(paths.snoutDir,parentId)))
+      throw new HttpError(400,"Choose a saved parent task for the new session.");
+    const requestId = text(body,"requestId",64,false);
+    if (requestId && !/^[a-zA-Z0-9-]{16,64}$/.test(requestId)) throw new HttpError(400,"Invalid turn reference.");
+    const current = threadId ? loadThread(paths.snoutDir,threadId) : null;
+    if (body.expectedTurns !== undefined && body.expectedTurns !== (current?.turns.length ?? 0))
+      throw new HttpError(409,"A newer turn is available. Refresh this session before sending.");
+    let review:PatchRef|undefined,apply:PatchRef|undefined;
+    if (body.workAction!==undefined) {
+      const reviewing=body.workAction==="review";
+      if (!current || (!reviewing && body.workAction!=="apply") || body.expectedTurns!==current.turns.length ||
+          body.agent!==(reviewing?"antigravity":"codex") || model!==(reviewing?"gemini-4-neon-medium":"gpt-6-astra") ||
+          Boolean(body.write)===reviewing || attachment || body.parentId || body.draftFor)
+        throw new HttpError(400,"Use the selected agent and the displayed permissions for this step.");
+      const data=workPreview(current,body.workAction,safe);
+      if (data.fingerprint!==body.workFingerprint) throw new HttpError(409,"Preview expired. Inspect the latest changes.");
+      attachment=data.attachment;
+      if (reviewing) review=data.patch;
+      else apply=data.patch;
+    }
+    if (selectedContextBlock) {
+      attachment = attachment ? `${attachment}\n\n${selectedContextBlock}` : selectedContextBlock;
+    }
+    const locks = [threadId,requestId].filter(Boolean).map(id => root+"|"+id);
+    if (locks.some(id => pendingTurns.has(id)) || (returnFrom && pendingTurns.has(root+"|"+returnFrom)))
+      throw new HttpError(409,"A turn is already running. Wait for it to finish.");
+    if (requestId && (current ? [current] : listThreads(paths.snoutDir,50)).some(t => t.turns.some(v => v.requestId === requestId)))
+      throw new HttpError(409,"This message already has a receipt. Refresh the session.");
+    const draftFor = body.draftFor === "antigravity" && agent !== "antigravity" ? "antigravity" : undefined;
+    if (draftFor && body.write) throw new HttpError(400,"Drafts are read-only.");
     res.writeHead(200, { ...SECURITY, "Content-Type": "application/x-ndjson; charset=utf-8" });
     const line = (value: unknown) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n"); };
     const controller = new AbortController();
+    const sentAt = new Date().toISOString(), replies: string[] = [];
+    let replyBytes = 0;
     let finished = false;
     res.on("close", () => { if (!finished) controller.abort(); });
     if (routed) line({ type: "route", ...routed });
+    for (const key of locks) pendingTurns.add(key);
     try {
       const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
-        { projectOnly: true, config: safe, resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: (event) => line({ type: "event", event }) });
-      line({ type: "done", turn: result.turn, ...threadView(result.thread, safe) });
+        { projectOnly: true, config: safe, attachment, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
+          resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: event => {
+            if (event.type === "text") {
+              const value = display(event.text);
+              replyBytes += Buffer.byteLength(value);
+              if (replyBytes <= MAX_EXCHANGE_BYTES) replies.push(value);
+            }
+            line({ type: "event", event });
+          } });
+      // Keep only what the user typed and visible assistant text, never the assembled
+      // prompt, attachments, tool inputs, edit grants or provider session credentials.
+      const saved = replyBytes <= MAX_EXCHANGE_BYTES && conversations.saveTurn(result.thread,{
+        sentAt, prompt:display(prompt), replies:result.identityMismatch ? [] : replies,
+        auto:body.agent === "auto", model, effort:rawEffort,
+      });
+      const proposedMemories = result.turn.ok && !result.identityMismatch
+        ? proposeVerifiedTurnMemories(safe, result.thread, result.turn, prompt)
+        : 0;
+      line({ type: "done", saved, proposedMemories, turn: result.turn, ...threadView(result.thread, safe) });
     } catch (err) {
       line({ type: "error", error: safeText(display((err as Error).message), 280) });
+    } finally {
+      for (const key of locks) pendingTurns.delete(key);
+      finished = true;
+      res.end();
     }
-    finished = true;
-    res.end();
   }
   const handle = async (req: IncomingMessage, url: URL) => {
     const run = matches[`${req.method} ${url.pathname}`];
@@ -706,14 +1263,18 @@ export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
         if (req.headers.origin !== undefined && req.headers.origin !== origin) throw new HttpError(403, "Origin rejected.");
         const sent = Buffer.from(String(req.headers["x-snout-token"] ?? ""));
         if (req.headersDistinct["x-snout-token"]?.length !== 1 || sent.length !== tokenBytes.length || !timingSafeEqual(sent, tokenBytes)) throw new HttpError(403, "Token rejected.");
+        if (opts.preview && req.method === "GET" && url.pathname === "/api/preview") return send(200, JSON.stringify(opts.preview().version));
         if (req.method === "POST" && url.pathname === "/api/threads/turn") return await api.turn(req, res);
         return send(200, JSON.stringify(responseData(await api(req, url))));
       }
-      if (req.method === "GET" && url.pathname === "/") return send(200, page(token), "text/html; charset=utf-8");
-      if (req.method === "GET" && url.pathname === "/ui.js") return send(200, assets.script, "text/javascript; charset=utf-8");
-      if (req.method === "GET" && url.pathname === "/ui.css") return send(200, assets.style, "text/css; charset=utf-8");
+      const live = opts.preview?.();
+      if (req.method === "GET" && url.pathname === "/") return send(200, (live?.page ?? page)(token), "text/html; charset=utf-8");
+      if (req.method === "GET" && url.pathname === "/ui.js") return send(200, live?.script ?? assets.script, "text/javascript; charset=utf-8");
+      if (req.method === "GET" && url.pathname === "/ui.css") return send(200, live?.style ?? assets.style, "text/css; charset=utf-8");
       const brand = req.method === "GET" ? /^\/brand\/([a-z]+)\.png$/.exec(url.pathname)?.[1] : undefined;
       if (brand && Object.hasOwn(BRAND_IMAGES, brand)) return send(200, BRAND_IMAGES[brand]!, "image/png");
+      const font = req.method === "GET" ? /^\/fonts\/([a-z-]+)\.woff2$/.exec(url.pathname)?.[1] : undefined;
+      if (font && Object.hasOwn(UI_FONTS, font)) return send(200, UI_FONTS[font]!, "font/woff2");
       throw new HttpError(404, "Not found.");
     } catch (err) {
       if (res.destroyed) return;

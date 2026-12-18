@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, mkdirSync, renameSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readFileSync, mkdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
 import type { Mode } from "./types.js";
@@ -140,18 +140,32 @@ export function attach(paths: Paths): void {
   setErrorLog(paths.errors);
 }
 
-/** Adds `.snout/` to local `.git/info/exclude` (never modifying tracked `.gitignore`) so `git status` stays clean. */
+/** Adds `.snout/` to local `.git/info/exclude` (including linked git worktrees, never modifying tracked `.gitignore`) so `git status` stays clean. */
 function ensureGitExclude(snoutDir: string): void {
   if (basename(snoutDir) !== ".snout") return;
-  const exclude = join(dirname(snoutDir), ".git", "info", "exclude");
   try {
+    const root = dirname(snoutDir);
+    const dotGit = join(root, ".git");
+    if (!existsSync(dotGit)) return;
+    const st = lstatSync(dotGit);
+    if (st.isSymbolicLink()) return;
+    let gitCommon = dotGit;
+    if (st.isFile() && st.size <= 2048) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+      if (!m) return;
+      const gitDir = isAbsolute(m[1]!.trim()) ? m[1]!.trim() : resolve(root, m[1]!.trim());
+      const commonFile = join(gitDir, "commondir");
+      const commonRef = existsSync(commonFile) && !lstatSync(commonFile).isSymbolicLink() ? readFileSync(commonFile, "utf8").trim() : "";
+      gitCommon = commonRef ? (isAbsolute(commonRef) ? commonRef : resolve(gitDir, commonRef)) : dirname(dirname(gitDir));
+    }
+    const exclude = join(gitCommon, "info", "exclude");
     if (!existsSync(exclude)) return;
     const text = readFileSync(exclude, "utf8");
     if (/(?:^|\r?\n)\s*\.snout\/?\s*(?:\r?\n|$)/.test(text)) return;
     const prefix = text.length > 0 && !text.endsWith("\n") ? "\n" : "";
     appendFileSync(exclude, `${prefix}.snout/\n`, "utf8");
   } catch {
-    // Best effort: worktrees, read-only .git dirs, or non-git folders simply skip this.
+    // Best effort: read-only .git dirs or non-git folders simply skip this.
   }
 }
 

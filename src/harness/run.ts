@@ -42,6 +42,7 @@ export interface TurnOptions {
   resolveBin?: (name: string) => SendInvocation | undefined;
   onEvent?: (event: HarnessEvent) => void;
   signal?: AbortSignal;
+  onCodexItem?: (item:Record<string,unknown>) => void;
 }
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
@@ -66,7 +67,7 @@ export function buildTurnInvocation(request: TurnRequest, resolveBin?: TurnOptio
   const args = agent === "claude"
     ? ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs, ...(write ? ["--permission-mode", "acceptEdits"] : []), ...(resume ? ["--resume", resume] : []), prompt]
     : ["exec", ...(resume ? ["resume"] : []), "--json", ...modelArgs,
-      ...(write ? ["-c", 'sandbox_mode="workspace-write"'] : []), ...(resume ? [resume] : []), prompt];
+      "-c", write ? 'sandbox_mode="workspace-write"' : 'sandbox_mode="read-only"', ...(resume ? [resume] : []), prompt];
   return { file: bin.file, args: [...bin.args, ...args] };
 }
 
@@ -86,7 +87,11 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       agent, ...(model ? { model } : {}), ok: false, exitCode: 130, tokens: zero(),
       durationMs: Math.round(performance.now() - started), reply, error: "Turn cancelled.",
     });
-    const child = spawn(invocation.file, invocation.args, { cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
+    // The desktop-only registered launcher breaks the standalone npm CLI's Windows sandbox.
+    const env = { ...process.env };
+    if (process.platform === "win32" && agent==="codex" && invocation.args.some(a=>/[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/i.test(a)))
+      delete env.CODEX_WINDOWS_REGISTERED_CORE;
+    const child = spawn(invocation.file, invocation.args, { env, cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
     let model = request.model, sessionId: string | undefined, contextTokens: number | undefined, reply = "", error: string | undefined;
     let result: Extract<HarnessEvent, { type: "result" }> | undefined;
     const summed = zero();
@@ -107,7 +112,15 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       const parts = pending.split("\n");
       pending = flush ? "" : parts.pop() ?? "";
       if (pending.length > MAX_LINE) pending = "";
-      for (const line of parts) for (const event of parseAgentLine(agent, line.replace(/\r$/, ""))) emit(event);
+      for (const line of parts) {
+        if (agent==="codex" && options.onCodexItem && line.length<=MAX_LINE) {
+          try {
+            const row=JSON.parse(line);
+            if (row?.type==="item.completed" && row.item) options.onCodexItem(row.item);
+          } catch { /* malformed events cannot establish a successful run */ }
+        }
+        for (const event of parseAgentLine(agent, line.replace(/\r$/, ""))) emit(event);
+      }
     };
     let stderr = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => lines(chunk));

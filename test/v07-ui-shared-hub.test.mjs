@@ -70,7 +70,7 @@ async function success(ui, path, body) {
 test("hub reads and setup writes retain Host, Origin, token, duplicate-header and CSP gates", async (t) => {
   const f = fixture(t), ui = await f.start();
   assert.equal(ui.server.address().address, "127.0.0.1");
-  const csp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  const csp = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
   for (const [path, body] of [["sessions"], ["onboarding"], ["onboarding/connect", { confirmed: true }], ["beta/invite", { code: "ABCD-1234" }]]) {
     for (const gate of [{ token: null }, { token: "0".repeat(48) }, { headers: { "X-Snout-Token": [ui.token, ui.token] } },
       { headers: { Host: "foreign.test:" + ui.port } }, { headers: { Origin: "null" } },
@@ -383,9 +383,9 @@ test("provider badges render only local SVG geometry and retain safe monograms w
     const details = c.all(c.ids.content).find((n) => n.className === "card workspace-details");
     assert.ok(details); assert.equal(details.tagName, "details"); assert.ok(!details.open);
     assert.equal(details.children[0].textContent, "Workspace details, connected AIs & model spend");
-    assert.deepEqual(c.ids.content.children[0].children.map((n) => n.children[0].textContent), ["Context Saved", "30-Day Spend", "Shared Handoffs", "Context Health"]);
-    assert.equal(c.ids.content.children[1], canvas);
-    const factsRow = c.ids.content.children[2];
+    assert.deepEqual(details.children[1].children.map((n) => n.children[0].textContent), ["Context Saved", "30-Day Spend", "Shared Handoffs", "Context Health"]);
+    assert.equal(c.ids.content.children[0], canvas);
+    const factsRow = c.ids.content.children[1];
     assert.equal(factsRow.className, "grid two"); assert.deepEqual(factsRow.children.map((n) => n.children[0].textContent), ["Living Repo Profile", "Context Findings"]);
     await c.ids.setup.emit("click"); await c.wait(() => c.ids.dialog.open);
     await c.click(c.ids.dialog, "Continue 100% Local");
@@ -451,12 +451,12 @@ test("session thread shows chronological cross-AI checkpoints, exact drift and c
   assert.equal(checkpoints.length, 3);
   assert.deepEqual(checkpoints.map((n) => c.all(n).find((child) => child.className === "ai-label").textContent), ["Claude Code", "Codex", "Gemini"]);
   assert.ok(!thread().textContent.includes("Other branch"));
-  for (const checkpoint of checkpoints) for (const text of ["Checkpoint · ~", "tok", "topic", "src/index.ts", "SHA-256", "npm test", "Hard constraints", "Tried & failed", "Old parser"]) assert.ok(checkpoint.textContent.includes(text), text);
+  for (const checkpoint of checkpoints) for (const text of ["Checkpoint · ~", "tok", "topic", "src/index.ts", "edited", "npm test", "Hard constraints", "Tried & failed", "Old parser"]) assert.ok(checkpoint.textContent.includes(text), text);
   const dividers = c.all(thread()).filter((n) => hasClass(n, "thread-drift")); assert.equal(dividers.length, 3);
-  assert.ok(dividers.every((n) => n.textContent.includes("SHA-256 Drift · 1 file changed since handoff") && n.textContent.includes("src/index.ts")));
+  assert.ok(dividers.every((n) => n.textContent.includes("1 file changed since handoff") && n.textContent.includes("src/index.ts")));
   for (const text of ["Open tasks", "Changed files", "Verified commands", "Pinned gotchas"]) assert.ok(canvas.textContent.includes(text), text);
   const metrics = await success(ui, "overview"); assert.deepEqual(metrics.flaggedReadSavings, { flagged: 3, heldBack: 1 });
-  assert.match(c.ids.content.children[0].textContent, /33% of flagged reads gated/);
+  assert.match(c.ids.content.textContent, /33% of flagged reads gated/);
   const task = c.all(canvas).find((n) => n.tagName === "textarea"); task.value = "Fix a typo " + marker;
   await c.click(canvas, "Send"); assert.equal(f.runs.length, 0);
   assert.equal(c.all(thread()).filter((n) => hasClass(n, "user-turn")).length, 0);
@@ -521,7 +521,7 @@ test("client shared-session rail renders XSS as text, opens checkpoints and pins
   const item = c.all(c.ids["session-rail"]).find((n) => n.tagName === "button" && n.textContent.includes(marker)); assert.ok(item);
   await item.emit("click"); await c.wait(() => c.card("Shared Session Canvas").textContent.includes(marker));
   const canvas = c.card("Shared Session Canvas");
-  assert.match(canvas.textContent, /file drifted/); assert.match(canvas.textContent, /npm test/); assert.match(canvas.textContent, /Pinned gotchas/);
+  assert.match(canvas.textContent, /file changed/); assert.match(canvas.textContent, /npm test/); assert.match(canvas.textContent, /Pinned gotchas/);
   assert.ok(!c.all(c.ids.content).some((n) => n.tagName === "script" || (n.tagName === "img" && !/^\/brand\/[a-z]+\.png$/.test(n.src))));
   assert.ok(c.all(c.ids.content).some((n) => n.tagName === "span" && n.textContent === marker));
   const task = c.all(canvas).find((n) => n.tagName === "textarea"); task.value = "Fix a typo " + marker;
@@ -555,11 +555,13 @@ test("UI sources and served assets contain no markup mutation sinks or external 
   const files = readdirSync(new URL("../src/ui/", import.meta.url), { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
   const source = files.map((name) => readFileSync(new URL("../src/ui/" + name, import.meta.url), "utf8")).join("\n");
   assert.doesNotMatch(source, /innerHTML|insertAdjacentHTML|outerHTML/);
-  assert.doesNotMatch(source, /https?:\/\/(?!127\.0\.0\.1|localhost)[\w.-]+|@import|@font-face/);
+  assert.doesNotMatch(source, /https?:\/\/(?!127\.0\.0\.1|localhost)[\w.-]+|@import/);
+  for (const m of source.matchAll(/@font-face\s*\{[^}]*\}/g)) assert.match(m[0], /url\(["']?\/fonts\/[a-z-]+\.woff2["']?\)/);
   const js = (await ui.asset("/ui.js")).body, css = (await ui.asset("/ui.css")).body;
   assert.doesNotMatch(js + css + ui.html.body, /https?:\/\/(?!127\.0\.0\.1|localhost)/);
   assert.match(js, /createElement/); assert.match(js, /textContent/); assert.match(js, /replaceChildren/); assert.match(js, /showModal/);
-  assert.match(css, /\.sidebar\s*\{[^}]*background:\s*#0a0a0a/);
+  assert.match(css, /\.sidebar\s*\{[^}]*background:\s*var\(--rail\)/);
+  assert.match(css, /--rail:\s*#282828/);
   assert.match(css, /data-theme=light|data-theme="light"/);
   assert.match(ui.html.body, /id="session-rail"/);
   for (const tab of ["overview", "handoffs", "memory", "audit"]) assert.ok(ui.html.body.includes('data-tab="' + tab + '"'));

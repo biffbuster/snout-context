@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { closeDocIndex, startUiServer } from "../dist/lib.mjs";
+import { closeDocIndex, recordPeerActivity, startUiServer, writeHandoff } from "../dist/lib.mjs";
 
 // Prints each CLI's real line format. FAKE_SLOW keeps the turn open until it is stopped.
 const FAKE = String.raw`
@@ -21,19 +21,26 @@ if (agent === "claude") {
   else out({ type: "result", subtype: "success", is_error: false, total_cost_usd: 0.004, usage: { input_tokens: 4, cache_read_input_tokens: 20000, cache_creation_input_tokens: 600, output_tokens: 40 } });
 } else if (agent === "agy") {
   const at = args.indexOf("--conversation");
-  const id = "77777777-2222-3333-4444-555555555555";
+  if (args.at(-1).endsWith("Send this to Neon for independent review.") && !args.includes("gemini-4-neon-medium")) throw Error("Incorrect model");
+  const id = args.at(-1).endsWith("Wrong identity") ? "88888888-2222-3333-4444-555555555555" : "77777777-2222-3333-4444-555555555555";
   if (!args.includes("--sandbox") || args[args.indexOf("--mode") + 1] !== "plan" ||
-      (at >= 0 ? args[at + 1] !== id : !args.at(-1).includes("Snout Handoff v2"))) {
+      (at >= 0 ? args[at + 1] !== "77777777-2222-3333-4444-555555555555" : !args.at(-1).includes("Snout Handoff v2") && !args.at(-1).endsWith("Independent Neon check"))) {
     out({ event: "result", result: { status: "ERROR", error: "Missing scoped handoff or exact resume" } });
   } else {
     out({ event: "init", conversation_id: id, init: { model: "gemini-test" } });
     out({ event: "step_update", step_update: { state: "DONE", step_type: "tool", tool_name: "view_file" } });
-    out({ event: "result", result: { status: "SUCCESS", response: "Neon review complete",
+    out({ event: "result", result: { status: "SUCCESS", response: args.at(-1).endsWith("Invoice review") ?
+      "Reviewed [invoice.cjs](file:///C:/Users/test/project/invoice.cjs#L1):\n- **Correct totals:** (120,30) -> 90. (40,65) -> 0.\n- **Bug:** Math.min sets zero as an upper bound instead of a lower bound.\n- **Fix:** Math.max(0, price - credit)" : "Neon review complete",
       usage: { input_tokens: at >= 0 ? 12500 : 12000, output_tokens: at >= 0 ? 100 : 60 } } });
   }
 } else {
+  if (args.at(-1).endsWith("Review Neon's findings and recommend the next step.") &&
+      (!args.includes("resume") || args.at(-2) !== "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" || !args.at(-1).includes("Neon review complete"))) throw Error("Missing exact resume or worker evidence");
   out({ type: "thread.started", thread_id: args.includes("resume") ? args.at(-2) : "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
-  out({ type: "item.completed", item: { type: "agent_message", text: "bravo line" } });
+  if (args.at(-1).startsWith("Astra, preserve the entire response")) {
+    out({type:"item.completed",item:{type:"agent_message",text:"LONG_START"+"z".repeat(20000)+"LONG_END"}});
+  }
+  out({ type: "item.completed", item: { type: "agent_message", text: args.at(-1).startsWith("Check the second line.") ? "bravo line is correct. The boundary condition is an empty final line. Verified with node --test." : "bravo line" } });
   out({ type: "turn.completed", usage: { input_tokens: 9000, cached_input_tokens: 6000, output_tokens: 50 } });
 }
 `;
@@ -69,12 +76,12 @@ function fixture(t, { antigravity = false } = {}) {
     };
     return { ui, html, token, get, post, turn };
   };
-  return { root, start };
+  return { root, config, start };
 }
 
 test("the workbench page keeps every existing view and adds the thread rail, context panel and new task", async (t) => {
   const { html } = await fixture(t).start();
-  for (const id of ["thread-rail", "session-rail", "panel", "meter", "new-task", "content", "heading", "status", "project", "theme", "setup", "refresh"]) {
+  for (const id of ["thread-rail", "session-rail", "usage-rail", "panel", "meter", "new-task", "content", "heading", "status", "project", "theme", "setup", "refresh"]) {
     assert.ok(html.includes(`id="${id}"`), id);
   }
   for (const tab of ["chat", "overview", "handoffs", "memory", "audit"]) assert.ok(html.includes(`data-tab="${tab}"`), tab);
@@ -180,6 +187,7 @@ function client(s) {
   class Element {
     constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.value = ""; }
     append(...nodes) { this.children.push(...nodes); }
+    contains(node) { return this === node || this.children.some(n => n.contains(node)); }
     replaceChildren(...nodes) { this.children = nodes; this._text = ""; }
     set textContent(text) { this._text = String(text); this.children = []; }
     get textContent() { return (this._text || "") + this.children.map((n) => n.textContent).join(""); }
@@ -191,7 +199,7 @@ function client(s) {
     get options() { return this.children; }
     async emit(type, extra = {}) { for (const fn of this.events[type] ?? []) await fn({ preventDefault() {}, currentTarget: this, ...extra }); }
   }
-  const ids = Object.fromEntries(["content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
+  const ids = Object.fromEntries(["primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
     .map((id) => [id, new Element("div")]));
   const nav = ["chat", "overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
   const context = createContext({ Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
@@ -206,8 +214,73 @@ function client(s) {
     assert.fail("Client did not settle: " + what + " / " + ids.status.textContent);
   };
   const button = (node, text) => all(node).find((n) => n.tagName === "button" && n.textContent === text);
-  return { ids, all, wait, button };
+  return { ids, all, wait, button, nav };
 }
+
+test("Context library searches visible memory, inspects original evidence and separates archived entries", async t => {
+  const s = await fixture(t).start(), c = client(s);
+  assert.match(s.html,/data-tab="memory".*<span>Context<\/span>/);
+  assert.doesNotMatch(s.html,/Project memory/);
+  await c.wait(() => c.ids.content.textContent.includes("What are we working on?"), "welcome");
+  await c.nav.find(n => n.dataset.tab === "memory").emit("click");
+  const {content,dialog} = c.ids;
+  assert.match(content.textContent,/No saved context yet/);
+  await c.button(content,"+ Add memory").emit("click");
+  const find = (node,tag) => c.all(node).find(n => n.tagName === tag);
+  find(dialog,"select").value = "decision";
+  find(dialog,"textarea").value = "Invoice totals: Apply the discount before tax. token=abcdef1234567890";
+  await find(dialog,"form").emit("submit");
+  await c.wait(() => content.textContent.includes("Invoice totals"),"created note");
+  const search = find(content,"input"), filters = c.all(content).filter(n => n.tagName === "select");
+  const rows = () => c.all(content).filter(n => n.className === "btn library-row");
+  filters[0].value = "fact"; await filters[0].emit("change");
+  assert.equal(rows().length,0);
+  await c.button(content,"Clear filters").emit("click");
+  search.value = "DISCOUNT"; await search.emit("input");
+  assert.equal(rows().length,1);
+  assert.equal(find(rows()[0],"strong").textContent,"Invoice totals");
+  await rows()[0].emit("click");
+  assert.match(dialog.textContent,/Invoice totals: Apply the discount before tax/);
+  assert.match(dialog.textContent,/added by you/);
+  assert.doesNotMatch(dialog.textContent+content.textContent,/abcdef1234567890/);
+  await c.button(dialog,"Archive").emit("click");
+  await c.button(dialog,"Confirm").emit("click");
+  await c.button(content,"History1").emit("click");
+  assert.match(rows()[0].textContent,/Archived/);
+  filters[1].value = "active"; await filters[1].emit("change");
+  assert.equal(rows().length,0);
+});
+
+test("Context groups checkpoint receipts by saved thread and inspects standalone handoffs by exact ID", async t => {
+  const f = fixture(t), dir = join(f.root,".snout");
+  mkdirSync(dir,{recursive:true});
+  const pkt = writeHandoff(f.root,dir,{objective:"Check line endings",sourceHarness:"claude",
+    changedFiles:["notes.txt"],evidence:{verdict:"Found a trailing newline.",rootCause:"A blank final line."}});
+  const s = await f.start();
+  await s.turn({prompt:"Read the first line in notes.txt",agent:"claude"});
+  const data = await s.get("context/library");
+  assert.equal(data.project,"project");
+  assert.equal(data.threads.length,1);
+  assert.equal(data.threads[0].turns,1);
+  assert.deepEqual(data.handoffs.map(h=>h.id),[pkt.id]);
+  assert.match(data.handoffs[0].summary,/trailing newline/);
+  assert.doesNotMatch(JSON.stringify(data),/11111111-2222-3333-4444-555555555555/);
+  const c = client(s);
+  await c.wait(() => c.ids.content.textContent.includes("What are we working on?"),"welcome");
+  await c.nav.find(n => n.dataset.tab === "memory").emit("click");
+  await c.button(c.ids.content,"Sessions2").emit("click");
+  const row = text => c.all(c.ids.content).find(n => n.className === "btn library-row" && n.textContent.includes(text));
+  await row("Check line endings").emit("click");
+  assert.ok(c.ids.dialog.textContent.includes(pkt.id));
+  assert.match(c.ids.dialog.textContent,/A blank final line/);
+  await c.button(c.ids.dialog,"Close").emit("click");
+  await row("Read the first line").emit("click");
+  assert.ok(c.ids.dialog.textContent.includes(data.threads[0].id));
+  assert.ok(c.button(c.ids.dialog,"Open session"));
+  await c.button(c.ids.dialog,"View handoff").emit("click");
+  assert.doesNotMatch(c.ids.dialog.textContent,/Check line endings/);
+  assert.ok(c.button(c.ids.dialog,"← Back to session"));
+});
 
 test("the context inspector classifies project files and returns cited, scrubbed document excerpts", async (t) => {
   const f = fixture(t), s = await f.start();
@@ -233,7 +306,9 @@ test("the context inspector classifies project files and returns cited, scrubbed
 
 test("inspector controls open the requested views and classify a file through the browser client", async (t) => {
   const f = fixture(t), s = await f.start(), c = client(s);
-  await c.wait(() => c.ids.panel.textContent.includes("Workspace health"), "context overview");
+  await c.wait(() => c.ids.content.textContent.includes("What are we working on?"), "coordinator");
+  await c.ids["context-toggle"].emit("click");
+  await c.wait(() => c.ids.panel.textContent.includes("Context score"), "context overview");
   await c.ids["context-toggle"].emit("click");
   assert.equal(c.ids.panel.hidden, true);
   await c.ids["find-session"].emit("click");
@@ -254,26 +329,26 @@ test("inspector controls open the requested views and classify a file through th
 test("the shipped client opens on Chat, streams a turn, lists the thread and shows the handoff after a switch", async (t) => {
   const s = await fixture(t).start();
   const c = client(s);
-  await c.wait(() => c.ids.content.textContent.includes("What should we work on?"), "welcome");
-  assert.equal(c.ids.panel.hidden, false);
+  await c.wait(() => c.ids.content.textContent.includes("What are we working on?"), "welcome");
+  assert.equal(c.ids.panel.hidden, true);
   const send = async (text, agent) => {
     const picks = c.all(c.ids.content).filter((n) => n.tagName === "select");
     picks[0].value = agent; await picks[0].emit("change");
     const box = c.all(c.ids.content).find((n) => n.tagName === "textarea");
     box.value = text;
-    await c.button(c.ids.content, "Send").emit("click");
+    await c.button(c.ids.content, "Send ↑").emit("click");
   };
   await send("Read notes.txt and reply with its first line.", "claude");
-  await c.wait(() => c.ids.content.textContent.includes("Done"), "first turn");
+  await c.wait(() => c.ids.content.textContent.includes("alpha line"), "first turn");
   assert.match(c.ids.content.textContent, /alpha line/);
   assert.match(c.ids.content.textContent, /Read\[local path\]/);
   assert.match(c.ids["thread-rail"].textContent, /Read notes\.txt and reply/);
 
   await send("Reply with the second line.", "codex");
-  await c.wait(() => c.ids.content.textContent.includes("Snout handed this task from Claude to Codex"), "handoff");
+  await c.wait(() => c.ids.content.textContent.includes("Switched from Claude to Codex"), "handoff");
   assert.match(c.ids.content.textContent, /bravo line/);
   assert.match(c.ids.heading.textContent, /Claude→Codex·2 turns/);
-  await c.button(c.ids.content, "View handoff").emit("click");
+  await c.button(c.ids.content, "Details").emit("click");
   assert.match(c.ids.panel.textContent, /STEPS CARRIED/);
   assert.match(c.ids.panel.textContent, /claude: Read notes\.txt/);
 });
@@ -296,4 +371,645 @@ test("closing the stream stops the agent and records the turn as not finished", 
   }
   assert.equal(list.threads.length, 1);
   assert.equal(list.threads[0].ok, false);
+  const stopped = await s.get("thread?id="+list.threads[0].id);
+  assert.equal(stopped.messages[0].prompt,"Read notes.txt");
+  assert.deepEqual(stopped.messages[0].replies,["alpha line"]);
+});
+
+test("self-hosted Geist fonts are served same-origin under font-src self CSP", async (t) => {
+  const { ui } = await fixture(t).start();
+  for (const name of ["geist", "geist-mono"]) {
+    const r = await fetch(ui.url + "/fonts/" + name + ".woff2");
+    assert.equal(r.status, 200, name);
+    assert.equal(r.headers.get("content-type"), "font/woff2");
+    assert.match(r.headers.get("content-security-policy"), /font-src 'self';/);
+    const magic = new TextDecoder().decode(new Uint8Array(await r.arrayBuffer()).subarray(0, 4));
+    assert.equal(magic, "wOF2", name);
+  }
+  assert.equal((await fetch(ui.url + "/fonts/unknown.woff2")).status, 404);
+});
+
+test("GET /api/peers, GET /api/handoff and brief/checkpoint turn attachments enforce local containment and drift checks", async (t) => {
+  const f = fixture(t);
+  const snoutDir = join(f.root, ".snout");
+  mkdirSync(snoutDir, { recursive: true });
+  writeFileSync(join(f.root, "GUIDE.md"), "# Task brief\nKeep outputs concise.\n");
+  const pkt = writeHandoff(f.root, snoutDir, {
+    objective: "Investigate notes.txt newline bug",
+    sourceHarness: "claude",
+    changedFiles: ["notes.txt"],
+    evidence: {
+      verdict: "Confirmed trailing newline drop.",
+      locations: ["notes.txt:1"],
+      rootCause: "split() strips final line.",
+      edgeCases: ["Empty file stays empty."],
+      verifyCmd: "npm test",
+    },
+  });
+  recordPeerActivity(f.root, snoutDir, {
+    agent: "claude",
+    session: "s-peer-1",
+    branch: "main",
+    touchedFiles: ["notes.txt"],
+    verifiedTest: { command: "npm test", result: "4 passed", passed: true },
+    findingId: pkt.id,
+    decisions: ["Keep UTF-8 output."],
+  });
+  // Mutate notes.txt so live drift triggers in /api/peers
+  writeFileSync(join(f.root, "notes.txt"), "alpha line\nbravo line\ncharlie line\n");
+  const s = await f.start();
+
+  const peers = await s.get("peers");
+  assert.equal(peers.peers.length, 1);
+  assert.equal(peers.peers[0].agent, "claude");
+  assert.deepEqual(peers.peers[0].driftedFiles, ["notes.txt"]);
+  assert.equal(peers.peers[0].findingId, pkt.id);
+
+  const repo = await s.get("repo");
+  assert.equal(repo.clean, false);
+  assert.ok(repo.changes.some((c) => c.path === "notes.txt"));
+  assert.ok(repo.checks.some((ck) => ck.command === "npm test" && ck.passed === true));
+
+  const ho = await s.get("handoff?id=" + encodeURIComponent(pkt.id));
+  assert.equal(ho.packet.evidence.verdict, "Confirmed trailing newline drop.");
+  assert.ok(ho.tokensEst <= 450 && ho.preview.includes("Confirmed trailing newline drop."));
+
+  // Valid repo brief attachment succeeds; escaped path is rejected
+  const bad = await s.post({ prompt: "Read brief", agent: "claude", brief: "../outside.md" });
+  assert.equal(bad.status, 400);
+  const ok = await s.turn({ prompt: "Follow guide", agent: "claude", brief: "GUIDE.md" });
+  assert.equal(ok.at(-1).type, "done");
+  assert.equal(ok.at(-1).turn.ok, true);
+});
+
+test("composer pre-prompt detects model switches and effort while keeping manual overrides and hiding raw harness frames", async (t) => {
+  const f = fixture(t, { antigravity: true });
+  const snoutDir = join(f.root, ".snout");
+  mkdirSync(snoutDir, { recursive: true });
+  writeHandoff(f.root, snoutDir, {
+    objective: '<agent-message from="abc123"> [Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user. The report follows: Fix login redirect on Safari',
+    sourceHarness: "claude",
+    changedFiles: ["notes.txt"],
+  });
+  const s = await f.start();
+  const invalidEffort = await s.post({ prompt: "Hello", agent: "claude", effort: "turbo" });
+  assert.equal(invalidEffort.status, 400);
+
+  const c = client(s);
+  await c.wait(() => c.ids.content.textContent.includes("Fix login redirect on Safari"), "sanitized objective");
+  assert.ok(!c.ids.content.textContent.includes("<agent-message"), "raw harness frames never render");
+  assert.ok(!c.ids.content.textContent.includes("Subagent hand-back"), "subagent boilerplate never renders");
+  assert.ok(!c.ids.content.textContent.includes("SHA-256"), "no SHA-256 jargon in primary workbench");
+
+  const box = c.all(c.ids.content).find((n) => n.tagName === "textarea");
+  const selects = c.all(c.ids.content).filter((n) => n.tagName === "select");
+  const agentPick = selects.find((n) => n.attributes["aria-label"] === "Coding agent");
+  const effortPick = selects.find((n) => n.attributes["aria-label"] === "Effort level");
+  box.value = "claude to neon 4 on medium for lower tasks";
+  await box.emit("input");
+  assert.equal(agentPick.value, "antigravity");
+  assert.equal(effortPick.value, "medium");
+  assert.ok(c.ids.content.textContent.includes("Auto-matched from prompt"));
+
+  // Manual override takes precedence
+  agentPick.value = "codex";
+  await agentPick.emit("change");
+  assert.equal(agentPick.value, "codex");
+  box.value = "claude to neon 4 on high";
+  await box.emit("input");
+  assert.equal(agentPick.value, "codex", "manual override stays active until reset or cleared");
+
+  const mediumTurn = await s.turn({ prompt: "Check notes.txt", agent: "auto", effort: "medium" });
+  assert.equal(mediumTurn[0].type, "route");
+  assert.equal(mediumTurn[0].tier, "balanced");
+});
+
+test("three local agents stream into separate panes and appear as three saved Context sessions", async t => {
+  const s = await fixture(t,{antigravity:true}).start(), c = client(s);
+  const hosts = [c.ids.content,c.ids["upper-body"],c.ids["lower-body"]];
+  const input = host => c.all(host).find(n => n.tagName === "textarea");
+  await c.wait(() => hosts.every(input),"three composers");
+  const launch = async (host,agent,prompt) => {
+    const pick = c.all(host).find(n => n.attributes["aria-label"] === "Coding agent");
+    pick.value = agent; await pick.emit("change");
+    const box = input(host);
+    box.value = prompt; await box.emit("input");
+    await c.button(host,"Send ↑").emit("click");
+  };
+  await Promise.all([launch(hosts[0],"codex","Independent Codex check"),
+    launch(hosts[1],"claude","Independent Claude check"),launch(hosts[2],"antigravity","Independent Neon check")]);
+  const replies = ["bravo line","alpha line","Neon review complete"];
+  for (const [i,host] of hosts.entries()) {
+    assert.ok(host.textContent.includes(replies[i]),host.textContent);
+    assert.ok(replies.every((text,j) => i === j || !host.textContent.includes(text)));
+  }
+  const {threads,handoffs} = await s.get("context/library");
+  assert.deepEqual(threads.map(t => t.agent).sort(),["antigravity","claude","codex"]);
+  assert.equal(handoffs.length,0);
+  await c.nav.find(n => n.dataset.tab === "memory").emit("click");
+  assert.ok(c.button(c.ids.content,"Sessions3"));
+  await c.nav.find(n => n.dataset.tab === "chat").emit("click");
+  assert.ok(hosts.every((host,i) => host.textContent.includes(replies[i])));
+});
+
+test("parallel panes isolate model, streamed reply, draft, tab selection and stopped turn", async (t) => {
+  const s = await fixture(t).start(), c = client(s);
+  const top = c.ids["upper-body"], bottom = c.ids["lower-body"], center = c.ids.content;
+  const input = (host) => c.all(host).find((n) => n.tagName === "textarea");
+  const set = async (host, text) => { const box = input(host); box.value = text; await box.emit("input"); };
+  await c.wait(() => input(top) && input(bottom), "worker panes");
+  await set(center, "Coordinator draft");
+  await set(top, "First independent task");
+  await set(bottom, "Second independent task");
+  process.env.FAKE_SLOW = "1";
+  const slow = c.button(top, "Send ↑").emit("click");
+  await c.wait(() => top.textContent.includes("alpha line"), "first worker streaming");
+  assert.ok(c.button(top, "Stop"));
+  await c.button(bottom, "Send ↑").emit("click");
+  assert.match(bottom.textContent, /bravo line/);
+  assert.doesNotMatch(top.textContent, /bravo line/);
+  assert.equal(input(center).value, "Coordinator draft");
+  const tabs = c.ids["upper-tabs"];
+  await c.button(tabs, "+").emit("click");
+  assert.equal(input(top).value, "");
+  await set(top, "Separate unsent draft");
+  const first = c.all(tabs).find((n) => n.tagName === "button" && n.textContent.includes("First independent task"));
+  await first.emit("click");
+  await c.button(top, "Stop").emit("click");
+  await slow;
+  assert.doesNotMatch(top.textContent, /Second independent task|bravo line/);
+  assert.match(top.textContent, /Stopped/);
+  assert.equal(input(center).value, "Coordinator draft");
+  assert.match(bottom.textContent, /bravo line/);
+});
+
+test("delegation prepares an independent read-only draft without starting a worker", async (t) => {
+  const s = await fixture(t).start(), c = client(s);
+  await c.wait(() => c.button(c.ids.content, "New task in Agent 1"), "delegate menu");
+  const draft = c.all(c.ids.content).find((n) => n.tagName === "textarea");
+  draft.value = "Review the new implementation.";
+  await draft.emit("input");
+  await c.button(c.ids.content, "New task in Agent 1").emit("click");
+  const worker = c.ids["upper-body"];
+  assert.equal(c.all(worker).find((n) => n.tagName === "textarea").value, draft.value);
+  assert.ok(c.button(worker, "Read only"));
+  assert.match(worker.textContent, /From Coordinator/);
+  assert.deepEqual((await s.get("threads")).threads, []);
+});
+
+test("a delegated result goes back to the original session only after review of its latest read-only excerpt", async (t) => {
+  const s = await fixture(t, { antigravity: true }).start();
+  const planner = (await s.turn({ agent:"claude", prompt:"Plan a change to notes.txt." })).at(-1);
+  const writer = (await s.turn({ agent:"codex", prompt:"Check the second line.", handoffId:planner.turn.postHandoffId })).at(-1);
+  const preview = (body) => fetch(s.ui.url+"/api/threads/result-preview", {
+    method:"POST", headers:{"Content-Type":"application/json","X-Snout-Token":s.token}, body:JSON.stringify(body),
+  });
+  const request = {threadId:planner.thread.id, returnFrom:writer.thread.id, handoffId:writer.turn.postHandoffId};
+  const first = await (await preview(request)).json();
+  assert.equal(first.target,"claude");
+  assert.match(first.preview,/bravo line.*empty final line.*node --test/);
+  assert.equal(writer.thread.title,"Check the second line.");
+  assert.doesNotMatch(first.preview,/Attached project context/);
+  const message = {...request,agent:"claude",prompt:"Summarize the result."};
+  assert.equal((await s.post(message)).status,409);
+  assert.equal((await s.post({...message,fingerprint:first.fingerprint,write:true})).status,400);
+  const reviewed = (await s.turn({ threadId:writer.thread.id,agent:"antigravity",prompt:"Verify the second line." })).at(-1);
+  assert.equal(reviewed.turn.ok,true);
+  assert.equal((await s.post({...message,fingerprint:first.fingerprint})).status,409);
+  assert.equal((await preview(request)).status,409);
+  const latest = {...message,handoffId:reviewed.turn.postHandoffId};
+  const proof = await (await preview(latest)).json();
+  assert.match(proof.preview,/Neon review complete/);
+  assert.ok(proof.tokensEst > 0);
+  const result = (await s.turn({...latest,fingerprint:proof.fingerprint})).at(-1);
+  assert.equal(result.turn.ok,true);
+  assert.equal(result.thread.id,planner.thread.id);
+  assert.equal((await s.get("thread?id="+planner.thread.id)).thread.turns.length,2);
+  assert.equal((await s.post({...latest,fingerprint:proof.fingerprint})).status,409);
+});
+
+test("the worker composer clears write approval on agent switch and after each send", async (t) => {
+  const s = await fixture(t).start(), c = client(s);
+  const worker = c.ids["upper-body"];
+  await c.wait(() => c.button(worker, "Read only"), "worker ready");
+  const allow = async () => {
+    await c.button(worker,"Read only").emit("click");
+    await c.button(c.ids.dialog,"Confirm").emit("click");
+    assert.ok(c.button(worker,"Edit once"));
+  };
+  await allow();
+  const pick = c.all(worker).find((n) => n.tagName === "select");
+  pick.value = "codex"; await pick.emit("change");
+  assert.ok(c.button(worker,"Read only"));
+  await allow();
+  c.all(worker).find((n) => n.tagName === "textarea").value = "Check notes.txt.";
+  await c.button(worker,"Send ↑").emit("click");
+  await c.wait(() => worker.textContent.includes("bravo line"),"worker finished");
+  assert.ok(c.button(worker,"Read only"));
+});
+
+test("Astra drafts before Neon receives anything, then both rejoin their own conversations with the latest checkpoint", async (t) => {
+  const s = await fixture(t,{antigravity:true}).start(), c = client(s), host = c.ids.content;
+  const field = label => c.all(host).find(n => n.attributes["aria-label"] === label);
+  const type = async text => { const box = field("Message an agent"); box.value = text; await box.emit("input"); };
+  const click = async label => { await c.wait(() => c.button(host,label),label); await c.button(host,label).emit("click"); };
+  await c.wait(() => field("Coding agent"),"composer");
+  for (const [prompt,agent] of [
+    ["Send this to Neon","antigravity"],["ask Astra to draft a review","codex"],["Draft instructions for Neon","codex"],
+    ["Neon 4, verify the diff","antigravity"],["Explain the role of Neon","auto"],["Codex, draft the instructions for Neon","codex"],
+  ]) {
+    await type(prompt);
+    assert.equal(field("Coding agent").value,agent,prompt);
+  }
+  await type("Astra, draft instructions for Neon");
+  assert.equal(field("Model").value,"gpt-6-astra");
+  assert.match(host.textContent,/Draft only/);
+  await click("Send ↑");
+  await click("Prepare for Neon");
+  const [thread] = (await s.get("threads")).threads;
+  assert.deepEqual(thread.agents,["codex"]);
+  assert.equal(thread.turns,1);
+  assert.equal(field("Coding agent").value,"antigravity");
+  assert.equal(field("Model").value,"gemini-4-neon-medium");
+  assert.equal(field("Message an agent").value,"bravo line");
+  await type("Send this to Neon for independent review.");
+  await click("Send ↑");
+  await click("Return to Astra");
+  assert.equal((await s.get("threads")).threads[0].turns,2);
+  assert.equal(field("Coding agent").value,"codex");
+  await click("Send ↑");
+  await c.wait(() => host.textContent.includes("Resumed Codex"),"resumed coordinator");
+  const view = await s.get("thread?id="+thread.id);
+  const [a,b,back] = view.thread.turns;
+  assert.equal(back.sessionId,a.sessionId);
+  assert.equal(back.handoffId,b.postHandoffId);
+  assert.equal(back.rejoined,true);
+  const again = (await s.turn({threadId:thread.id,agent:"antigravity",prompt:"Check the next step."})).at(-1);
+  assert.equal(again.turn.ok,true,again.turn.error);
+  assert.equal(again.turn.rejoined,true);
+  assert.equal(again.turn.sessionId,b.sessionId);
+  assert.equal(again.turn.handoffId,back.postHandoffId);
+  assert.equal(again.turn.tokens.input,500);
+  assert.equal((await s.get("threads")).threads.length,1);
+});
+
+test("a named target missing from this installation cannot silently fall through to another provider", async (t) => {
+  const s = await fixture(t).start(), c = client(s), host = c.ids.content;
+  await c.wait(() => c.button(host,"Send ↑"),"composer");
+  const box = c.all(host).find(n => n.tagName === "textarea");
+  box.value = "Ask Neon to review the migration.";
+  await box.emit("input"); await c.button(host,"Send ↑").emit("click");
+  assert.match(c.ids.status.textContent,/unavailable/);
+  assert.equal((await s.get("threads")).threads.length,0);
+});
+
+test("reopening the server and client restores all three conversations, models, long replies and exact provider IDs", async t => {
+  const f = fixture(t,{antigravity:true}), s = await f.start(), c = client(s);
+  const panes = ["content","upper-body","lower-body"];
+  const messages = ["Astra, preserve the entire response\nincluding the final line.", "Claude, inspect this example", "Independent Neon check"];
+  const agents = ["codex","claude","antigravity"];
+  const models = ["gpt-6-astra","claude-test","gemini-4-neon-high"];
+  const replies = ["bravo line","alpha line","Neon review complete"];
+  const field = (c,host,label) => c.all(host).find(n => n.attributes["aria-label"] === label);
+  const send = async (c,host,prompt) => {
+    const box = c.all(host).find(n => n.tagName === "textarea");
+    box.value = prompt; await box.emit("input");
+    await c.button(host,"Send ↑").emit("click");
+  };
+  await c.wait(() => panes.every(p => c.button(c.ids[p],"Send ↑")),"composers");
+  for (const [i,key] of panes.entries()) {
+    const host = c.ids[key], pick = field(c,host,"Coding agent");
+    pick.value = agents[i]; await pick.emit("change");
+    const model = field(c,host,"Model");
+    model.value = models[i]; await model.emit("change");
+    await send(c,host,messages[i]);
+    assert.ok(host.textContent.includes(replies[i]));
+  }
+  await c.button(c.ids.content,"Read only").emit("click");
+  await c.button(c.ids.dialog,"Confirm").emit("click");
+  const draft = field(c,c.ids.content,"Message an agent");
+  draft.value = "Unsent text stays private"; await draft.emit("input");
+  const layout = (await s.get("threads")).layout;
+  assert.deepEqual(layout.tabs.map(t => t.pane),["primary","upper","lower"]);
+  assert.doesNotMatch(JSON.stringify(layout),/Unsent|bravo|response|write|confirmed/);
+  const ids = layout.tabs.map(t => t.id);
+  const views = await Promise.all(ids.map(id => s.get("thread?id="+id)));
+  assert.equal(views[0].messages[0].replies.length,2);
+  assert.ok(views[0].messages[0].replies[0].endsWith("LONG_END"));
+  await new Promise(done => s.ui.server.close(done));
+  const reopened = await f.start(), rc = client(reopened);
+  await rc.wait(() => panes.every((key,i) => rc.ids[key].textContent.includes(replies[i])),"restored histories");
+  assert.match(rc.ids.content.textContent,/LONG_START.*LONG_END.*bravo line/s);
+  assert.doesNotMatch(rc.ids.content.textContent,/Unsent text|Saved excerpts|only have saved excerpts/);
+  for (const [i,key] of panes.entries()) {
+    const host = rc.ids[key];
+    assert.ok(host.textContent.includes(messages[i]));
+    assert.equal(field(rc,host,"Coding agent").value,agents[i]);
+    assert.equal(field(rc,host,"Model").value,models[i]);
+    assert.ok(rc.button(host,"Read only"));
+    assert.equal(rc.all(host).find(n => n.tagName === "textarea").value,"");
+    assert.ok(replies.every((reply,j) => j === i || !host.textContent.includes(reply)));
+    await send(rc,host,"Continue where we stopped.");
+    const view = await reopened.get("thread?id="+ids[i]);
+    assert.equal(view.thread.turns.length,2);
+    assert.equal(view.thread.turns[1].sessionId,views[i].thread.turns[0].sessionId);
+    assert.ok(view.thread.turns[1].ok);
+    assert.equal(view.messages[1].prompt,"Continue where we stopped.");
+    assert.ok(host.textContent.includes(messages[i]));
+    assert.equal(host.textContent.split(messages[i]).length,2);
+  }
+  assert.equal((await reopened.get("threads")).threads.length,3);
+});
+
+test("private history excludes credentials and injected briefs, and degrades to excerpts when missing",async t=>{
+  const f=fixture(t), s=await f.start();
+  writeFileSync(join(f.root,"guide.md"),"INJECTED_BRIEF_CONTENT");
+  const prompt="Inspect the guide. password=supersecret123456";
+  const first=(await s.turn({agent:"codex",prompt,brief:"guide.md"})).at(-1);
+  assert.equal(first.saved,true);
+  const id=first.thread.id;
+  const view=await s.get("thread?id="+id);
+  assert.match(view.messages[0].prompt,/\[redacted\]/);
+  assert.equal((await s.get("thread?id="+id+"&summary=1")).messages,undefined);
+  const dir=join(f.config,"conversations");
+  const files=readdirSync(dir,{recursive:true}).filter(f=>f.endsWith(".json"));
+  assert.equal(files.length,1);
+  const file=join(dir,files[0]);
+  const stored=readFileSync(file,"utf8");
+  assert.doesNotMatch(stored,/supersecret|INJECTED|aaaaaaaa-bbbb|sessionId|confirmed|write/);
+  assert.doesNotMatch(JSON.stringify(await s.get("threads")),/bravo line|supersecret|INJECTED/);
+  assert.equal((await fetch(s.ui.url+"/api/thread?id="+id)).status,403);
+  writeFileSync(file,"{invalid");
+  assert.deepEqual((await s.get("thread?id="+id)).messages,[null]);
+  const c=client(s);
+  await c.wait(()=>c.ids["thread-rail"].textContent.includes("Inspect the guide"),"thread in rail");
+  await c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===id).emit("click");
+  await c.wait(()=>c.ids.content.textContent.includes("only have saved excerpts"),"legacy fallback");
+  assert.match(c.ids.content.textContent,/bravo line/);
+});
+
+test("the timeline rebuilds outcomes and task links from saved checkpoints after server restart", async t => {
+  const f = fixture(t,{antigravity:true}), s = await f.start();
+  const a = (await s.turn({agent:"codex",prompt:"Draft instructions for Neon",draftFor:"antigravity"})).at(-1);
+  const b = (await s.turn({agent:"antigravity",prompt:"Invoice review",threadId:a.thread.id,expectedTurns:1})).at(-1);
+  const child = (await s.turn({agent:"claude",prompt:"Second opinion",parentId:a.thread.id,handoffId:b.turn.postHandoffId})).at(-1);
+  await new Promise(resolve => s.ui.server.close(resolve));
+  const reopened = await f.start();
+  const view = await reopened.get("thread?id="+a.thread.id);
+  assert.equal(view.thread.turns[0].draftFor,"antigravity");
+  assert.equal(view.thread.turns[1].postHandoffId,b.turn.postHandoffId);
+  assert.match(view.thread.turns[1].outcome,/invoice.cjs.*90.*65\) -> 0.*upper bound.*Math.max/);
+  assert.doesNotMatch(JSON.stringify(view),/Users|file:\/\//);
+  assert.ok(view.checkpoint.tokensEst <= 450);
+  assert.match(view.checkpoint.preview,/90.*65\) -> 0.*upper bound.*Math.max/);
+  assert.equal((await reopened.get("threads")).threads.find(t=>t.id===child.thread.id).parentId,a.thread.id);
+  assert.equal((await reopened.get("thread?id="+a.thread.id)).thread.turns.length,2);
+  const c = client(reopened);
+  await c.wait(() => c.button(c.ids.content,"Send ↑"),"reopened client");
+  await c.nav.find(n => n.dataset.tab === "memory").emit("click");
+  await c.all(c.ids.content).find(n => n.className==="btn library-row" && n.textContent.includes("Draft instructions")).emit("click");
+  const timeline = c.all(c.ids.dialog).find(n=>n.className==="library-timeline");
+  assert.match(timeline.textContent,/Codex1→Antigravity2/);
+  assert.ok(timeline.children.at(-1).title.includes(a.turn.postHandoffId));
+  await c.button(c.ids.dialog,"Open session").emit("click");
+  await c.wait(()=>c.ids.content.textContent.includes("Correct totals"),"original messages");
+  assert.match(c.ids.content.textContent,/Draft instructions for Neon.*bravo line.*Invoice review.*Correct totals/s);
+  const mismatch = (await reopened.turn({agent:"antigravity",threadId:a.thread.id,prompt:"Wrong identity"})).at(-1);
+  assert.equal(mismatch.turn.ok,false);
+  assert.match(mismatch.turn.error,/conversation ID/);
+  assert.equal(mismatch.turn.postHandoffId,undefined);
+  assert.deepEqual((await reopened.get("thread?id="+a.thread.id)).messages.at(-1).replies,[]);
+});
+
+test("conversation storage stays separate across checkouts and reports unavailable private storage", async t => {
+  const f = fixture(t), s = await f.start();
+  const first = (await s.turn({agent:"codex",prompt:"Test private history"})).at(-1);
+  const id = first.thread.id;
+  const other = join(f.config,"..","other");
+  mkdirSync(join(other,".snout","threads"),{recursive:true});
+  writeFileSync(join(other,".snout","threads",id+".json"),JSON.stringify(first.thread));
+  const server = await startUiServer(other,{port:0,configDir:f.config,resolveSendBin:()=>undefined});
+  try {
+    const token = /name="snout-token" content="([a-f0-9]{48})"/.exec(await (await fetch(server.url+"/")).text())[1];
+    const view = await (await fetch(server.url+"/api/thread?id="+id,{headers:{"X-Snout-Token":token}})).json();
+    assert.deepEqual(view.messages,[null]);
+  } finally { await new Promise(resolve => server.server.close(resolve)); }
+  const blocked = fixture(t);
+  mkdirSync(blocked.config,{recursive:true});
+  writeFileSync(join(blocked.config,"conversations"),"Preserve this file");
+  const b = await blocked.start();
+  const last = (await b.turn({agent:"codex",prompt:"Keep the receipt if history fails"})).at(-1);
+  assert.equal(last.turn.ok,true);
+  assert.equal(last.saved,false);
+  assert.deepEqual((await b.get("thread?id="+last.thread.id)).messages,[null]);
+  assert.equal(readFileSync(join(blocked.config,"conversations"),"utf8"),"Preserve this file");
+});
+
+test("stale, duplicate and overlapping workbench sends cannot overwrite a receipt", async t => {
+  const s = await fixture(t).start();
+  const a = (await s.turn({agent:"codex",prompt:"First",requestId:"thread-first-send"})).at(-1);
+  const msg = {agent:"codex",prompt:"Second",threadId:a.thread.id,expectedTurns:1,requestId:"thread-second-send"};
+  const replies = await Promise.all([s.post(msg),s.post({...msg,requestId:"another-request-id"})]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  await Promise.all(replies.map(r=>r.text()));
+  assert.equal((await s.post(msg)).status,409);
+  assert.equal((await s.post({agent:"codex",prompt:"First",requestId:"thread-first-send"})).status,409);
+  assert.equal((await s.get("thread?id="+a.thread.id)).thread.turns.length,2);
+});
+
+test("Neon status checks disclose no conversation titles or ability to attach by external ID", async t => {
+  const f = fixture(t);
+  const active = "aaaabbbb-1111-2222-3333-444455556666", idle = "00000000-1111-2222-3333-444455556666";
+  const stub = "if (process.argv.slice(1).join(' ') !== 'conversations list --limit 0') process.exit(1);" +
+    "console.log('ID  SIZE  MODIFIED  STATUS  TITLE');" +
+    "console.log('" + active + "  1 MB  2026-12-17 10:12  active  Hidden project name');" +
+    "console.log('" + idle + "  1 MB  2026-12-17 10:12  idle  Hidden project name');";
+  const s = await f.start(name => name === "agy" ? {file:process.execPath,args:["-e",stub,"--"]} : undefined);
+  const check = async id => fetch(s.ui.url+"/api/threads/neon-status",{
+    method:"POST",headers:{"X-Snout-Token":s.token,"Content-Type":"application/json"},body:JSON.stringify({id})});
+  assert.deepEqual(await (await check(active)).json(),{state:"busy"});
+  assert.deepEqual(await (await check(idle)).json(),{state:"unverified"});
+  assert.deepEqual(await (await check(idle.replace("0000","8888"))).json(),{state:"missing"});
+  assert.equal((await check("--continue")).status,400);
+  assert.equal((await s.post({agent:"antigravity",sessionId:idle,prompt:"Check notes."})).status,400);
+  assert.deepEqual((await s.get("threads")).threads,[]);
+});
+
+async function codingFixture(t) {
+  const {root,start}=fixture(t,{antigravity:true});
+  const fake=join(root,"..","coding-agent.cjs");
+  writeFileSync(fake,String.raw`
+const [agent,...args]=process.argv.slice(2), prompt=args.at(-1);
+const out=value=>console.log(JSON.stringify(value));
+const item=record=>out({type:"item.completed",item:record});
+if(agent==="agy"){
+  if(!prompt.includes("+new calculation")||prompt.includes("other work")||!args.includes("plan"))throw Error("Incorrect review patch");
+  out({event:"init",conversation_id:"11112222-2222-3333-4444-555555555555"});
+  out({event:"result",result:{status:"SUCCESS",response:"Add a test for a negative balance."}});
+}else{
+  const session="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  out({type:"thread.started",thread_id:session});
+  if(prompt==="blocked")item({type:"command_execution",command:"node --test",exit_code:-1});
+  else if(prompt!=="empty"){
+    const applying=args.includes("resume");
+    if(applying && (args.at(-2)!==session||!prompt.includes("negative balance")))throw Error("Wrong return");
+    const file=prompt==="secret"?".env.local":prompt==="new"?"new.js":"notes.txt";
+    require("fs").writeFileSync(file,prompt==="credential"?"password=secretstuff\n":applying?"fixed calculation\n":"new calculation\n");
+    item({type:"file_change",status:"completed",changes:[{path:require("path").resolve(file)}]});
+    if(prompt!=="prose")item({type:"command_execution",command:prompt==="spoof"?"echo node --test":"node --test",
+      exit_code:prompt==="fail"?1:0,aggregated_output:"# tests 2\n# pass 2\n# fail 0\n"});
+    if(prompt==="later")setTimeout(()=>require("fs").appendFileSync(file,"after tests\n"),700);
+  }
+  item({type:"agent_message",text:"All tests passed."});
+  out({type:"turn.completed"});
+}`);
+  assert.equal(spawnSync("git",["add","--","notes.txt"],{cwd:root,windowsHide:true}).status,0);
+  writeFileSync(join(root,"unrelated.txt"),"other work");
+  const s=await start(name=>["codex","agy"].includes(name)?{file:process.execPath,args:[fake,name]}:undefined);
+  const inspect=(threadId,expectedTurns,action)=>fetch(s.ui.url+"/api/threads/work",{method:"POST",
+    headers:{"X-Snout-Token":s.token,"Content-Type":"application/json"},body:JSON.stringify({threadId,expectedTurns,action})});
+  const write=async prompt=>(await s.turn({agent:"codex",prompt,write:true,confirmed:true})).at(-1);
+  return {...s,root,write,inspect};
+}
+
+test("coding workflow binds the exact reviewed patch and tests to the original conversation",async t=>{
+  const s=await codingFixture(t);
+  const first=await s.write("implement"),threadId=first.thread.id;
+  assert.equal(first.turn.work.state,"changed");
+  const p=await (await s.inspect(threadId,1,"review")).json();
+  assert.match(p.preview,/\+new calculation/);
+  assert.doesNotMatch(p.preview,/other work/);
+  const review={threadId,expectedTurns:1,agent:"antigravity",model:"gemini-4-neon-medium",prompt:"Review",
+    workAction:"review",workFingerprint:p.fingerprint};
+  assert.equal((await s.post({...review,write:true,confirmed:true})).status,400);
+  assert.equal((await s.post({...review,workFingerprint:"stale"})).status,409);
+  writeFileSync(join(s.root,"notes.txt"),"different calculation\n");
+  assert.equal((await s.post(review)).status,409);
+  writeFileSync(join(s.root,"notes.txt"),"new calculation\n");
+  const second=(await s.turn(review)).at(-1);
+  assert.equal(second.turn.work.state,"reviewed");
+  const dock=await (await s.inspect(threadId,2,"changes")).json();
+  assert.equal(dock.preview,p.preview,"the review pane still shows the original diff after Neon replies");
+  assert.equal((await s.inspect(threadId,2,"verify")).status,409,"a review does not prove tests passed");
+  const apply=await (await s.inspect(threadId,2,"apply")).json();
+  assert.match(apply.preview,/negative balance/);
+  const message={threadId,expectedTurns:2,workAction:"apply",workFingerprint:apply.fingerprint,agent:"codex",model:"gpt-6-astra",prompt:"Apply"};
+  assert.equal((await s.post(message)).status,400);
+  const third=(await s.turn({...message,write:true,confirmed:true})).at(-1);
+  assert.equal(third.turn.rejoined,true);
+  const verified=await (await s.inspect(threadId,3,"verify")).json();
+  assert.equal(verified.check.passed,2);
+  assert.match(verified.preview,/fixed calculation/);
+  writeFileSync(join(s.root,"notes.txt"),"new edit\n");
+  assert.equal((await s.inspect(threadId,3,"verify")).status,409);
+  assert.equal((await s.inspect(threadId,2,"apply")).status,409);
+  assert.doesNotMatch(readFileSync(join(s.root,".snout","threads",threadId+".json"),"utf8"),/diff --git/);
+});
+
+test("coding workflow rejects blocked CLI success, unsupported evidence and sensitive diffs",async t=>{
+  const s=await codingFixture(t);
+  for(const prompt of ["blocked","empty","fail","prose","spoof","later","credential","secret","new"]){
+    writeFileSync(join(s.root,"notes.txt"),"alpha line\nbravo line\n");
+    const r=await s.write(prompt);
+    if(["blocked","empty","fail"].includes(prompt)) {
+      assert.equal(r.turn.ok,false,prompt);
+      assert.equal(r.turn.postHandoffId,undefined);
+    }
+    if(["secret","credential"].includes(prompt))assert.equal(r.turn.work.state,"unverified",prompt);
+    const v=await s.inspect(r.thread.id,1,"verify");
+    assert.equal(v.status,prompt==="new"?200:409,prompt);
+    if(prompt==="new")assert.match((await v.json()).preview,/new file mode/);
+  }
+  writeFileSync(join(s.root,"notes.txt"),"uncommitted before turn\n");
+  const r=await s.write("dirty");
+  assert.equal(r.turn.work.state,"unverified");
+  assert.equal((await s.inspect(r.thread.id,1,"review")).status,409);
+});
+
+test("bottom-left sidebar usage panel summarizes per-agent and per-model usage including Antigravity turns", async (t) => {
+  const f = fixture(t, { antigravity: true });
+  const s = await f.start();
+  const first = (await s.turn({ prompt: "Prepare review", agent: "codex" })).at(-1);
+  await s.turn({ prompt: "Review result", agent: "antigravity", threadId: first.thread.id });
+  const ov = await s.get("overview");
+  assert.ok(Array.isArray(ov.spend.byClient), "overview exposes spend.byClient");
+  assert.ok(ov.spend.byClient.some((c) => c.key === "codex" && c.tokens > 0), "codex thread turns count when external spend logs are empty");
+  assert.ok(ov.spend.byClient.some((c) => c.key === "antigravity" && c.tokens > 0), "antigravity thread turns count in byClient");
+  assert.ok(ov.spend.todayTokens > 0, "todayTokens includes recorded turns");
+
+  const c = client(s);
+  await c.wait(() => c.ids["usage-rail"].textContent.includes("Antigravity"), "usage rail rendered");
+  assert.match(c.ids["usage-rail"].textContent, /Usage/);
+  assert.match(c.ids["usage-rail"].textContent, /Models & savings/);
+  assert.match(c.ids["usage-rail"].textContent, /gemini-test/);
+  await c.button(c.ids["usage-rail"], "30d").emit("click");
+  assert.equal(c.button(c.ids["usage-rail"], "30d").attributes["aria-pressed"], "true");
+});
+
+test("verified turn outcomes propose reviewable memories and context preview selects active memories reversibly", async (t) => {
+  const f = fixture(t);
+  const s = await f.start();
+  const headers = { "X-Snout-Token": s.token, "Content-Type": "application/json" };
+  const postJson = async (path, body) => fetch(s.ui.url + "/api/" + path, { method: "POST", headers, body: JSON.stringify(body) });
+
+  // Create one active approved memory
+  const created = await (await postJson("memory/create", { kind: "decision", text: "Always keep billing webhook retries idempotent across notes.txt updates." })).json();
+  assert.equal(created.status, "active");
+
+  // Run a turn with an explicit standing rule -> should create a reviewable verified proposal (never auto-approved)
+  const done = (await s.turn({ prompt: "Always run unit checks before changing notes.txt retry logic.", agent: "claude" })).at(-1);
+  assert.equal(done.turn.ok, true);
+  assert.equal(done.proposedMemories, 1);
+
+  const lib = await s.get("context/library");
+  const proposed = lib.observations.find((o) => o.status === "proposed");
+  assert.ok(proposed, "verified rule proposal appears in Context library");
+  assert.equal(proposed.lesson.check, "verified");
+
+  // Context preview includes only active memories, never proposed ones
+  const preview = await (await postJson("context/preview", { target: "codex", threadId: done.thread.id, prompt: "Update billing webhook retries in notes.txt" })).json();
+  assert.ok(preview.candidates.some((c) => c.id === created.id), "active memory ranked as candidate");
+  assert.ok(!preview.candidates.some((c) => c.id === proposed.id), "proposed memory excluded from model context");
+  assert.ok(preview.selectedIds.includes(created.id), "matching active memory selected by default");
+  assert.match(preview.preview, /billing webhook retries idempotent/);
+  assert.ok(preview.totalTokensEst > 0);
+
+  // Reversible clear removes all memories from preview
+  const cleared = await (await postJson("context/preview", { target: "codex", prompt: "Update billing webhook retries", includeIds: [] })).json();
+  assert.deepEqual(cleared.selectedIds, []);
+  assert.equal(cleared.memoryTokensEst, 0);
+
+  // Turn rejects proposed memory IDs, accepts active memory IDs
+  assert.equal((await s.post({ prompt: "Follow up", agent: "codex", threadId: done.thread.id, contextIds: [proposed.id] })).status, 400);
+  const okTurn = (await s.turn({ prompt: "Follow up with selected memory", agent: "codex", threadId: done.thread.id, contextIds: [created.id] })).at(-1);
+  assert.equal(okTurn.turn.ok, true);
+});
+
+test("GET /api/repo discovers sibling linked git worktrees read-only without leaking paths or writing across checkouts", async (t) => {
+  const f = fixture(t);
+  const git = (cwd, ...args) => {
+    const r = spawnSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+  };
+  git(f.root, "config", "user.email", "test@local.test");
+  git(f.root, "config", "user.name", "Test");
+  git(f.root, "add", ".");
+  git(f.root, "commit", "-q", "-m", "initial");
+  const sibling = join(f.root, "..", "wt-peer");
+  git(f.root, "worktree", "add", "-q", "-b", "feat/peer-ui", sibling);
+  mkdirSync(join(sibling, ".snout"), { recursive: true });
+  writeHandoff(sibling, join(sibling, ".snout"), {
+    objective: "Polish billing retry panel in sibling worktree",
+    sourceHarness: "codex",
+    branch: "feat/peer-ui",
+    changedFiles: ["notes.txt"],
+  });
+
+  const s = await f.start();
+  const repo = await s.get("repo");
+  assert.equal(repo.worktrees.length, 1);
+  assert.equal(repo.worktrees[0].branch, "feat/peer-ui");
+  assert.equal(repo.worktrees[0].latestHandoff.sourceHarness, "codex");
+  assert.match(repo.worktrees[0].latestHandoff.objective, /Polish billing retry panel/);
+  assert.doesNotMatch(JSON.stringify(repo.worktrees), new RegExp(sibling.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
 });
