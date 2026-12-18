@@ -1,7 +1,7 @@
 import { promisify } from "node:util";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +39,7 @@ import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
 import { conversationStore, MAX_EXCHANGE_BYTES } from "./conversations.js";
 import { BRAND_IMAGES, page, UI_FONTS, uiAssets } from "./page.js";
+import { antigravitySpendRows, defaultTerminalRoots, fileStamp, listTerminalSessions, readProviderQuotas, readTerminalSession, TERMINAL_KEY, type TerminalRoots } from "./terminal-sync.js";
 
 const HOST = "127.0.0.1";
 export const UI_PORT = 4317;
@@ -160,6 +161,7 @@ export interface UiOptions {
   bin?: string;
   configDir?: string;
   spendRoots?: SpendReadOptions["roots"];
+  terminalRoots?: TerminalRoots;
   sendRunner?: SendOptions["runner"];
   resolveSendBin?: SendOptions["resolveBin"];
   connectHarness?: (agent: ProjectHarness, root: string) => { connected: boolean; summary: string };
@@ -178,6 +180,10 @@ function projectApi(root: string, opts: UiOptions) {
   const rel = (path: string) => relative(root, path).split(sep).join("/");
   const stores = storesFor(root, paths.snoutDir, configRoot);
   const viewer = localViewer(root, stores.project, user);
+  const terminalDirs = () => [root, ...siblingWorktreeRoots(root).slice(0, 8)];
+  const resolvedTerminalRoots = (): TerminalRoots =>
+    opts.terminalRoots ?? (opts.spendRoots ? { claude: opts.spendRoots.claude, codex: opts.spendRoots.codex, antigravity: "" } : defaultTerminalRoots());
+  const activeTerminalCleanups = new Set<() => void>();
   const canSee = (o: Observation) => o.project === stores.project && admit({ ...o, status: "active" }, [viewer], stores.project);
   const expose = (o: Observation) => ({
     id: o.id, kind: o.kind, status: o.status, scope: o.scope, text: o.text, created: o.created, updated: o.updated,
@@ -348,6 +354,16 @@ function projectApi(root: string, opts: UiOptions) {
         })),
       };
     },
+    "GET /api/terminal/sessions": () => ({
+      sessions: listTerminalSessions(terminalDirs(), { roots: resolvedTerminalRoots() }),
+    }),
+    "GET /api/terminal/session": (_, url) => {
+      const key = url.searchParams.get("key") ?? "";
+      if (!TERMINAL_KEY.test(key)) throw new HttpError(400, "Choose a valid terminal session.");
+      const found = readTerminalSession(terminalDirs(), key, { roots: resolvedTerminalRoots() });
+      if (!found) throw new HttpError(404, "Terminal session is no longer available.");
+      return { session: found.detail };
+    },
     "GET /api/handoff": (_, url, _cfg, safe) => {
       const id = url.searchParams.get("id") ?? "";
       if (!HANDOFF_ID.test(id)) throw new HttpError(400, "Choose a valid checkpoint.");
@@ -498,6 +514,7 @@ function projectApi(root: string, opts: UiOptions) {
           rows.push(...fileRows);
         }
       }
+      rows.push(...antigravitySpendRows(spendDirs, since, prices, { roots: resolvedTerminalRoots() }));
       // Include local Snout thread turns for any (agent, day) not already covered by external CLI logs
       // (e.g. Antigravity turns, or isolated practice workspaces whose spendRoots are sandboxed).
       const coveredClientDay = new Set(rows.map((r) => `${r.client}|${r.day}`));
@@ -531,6 +548,7 @@ function projectApi(root: string, opts: UiOptions) {
       const overridden = new Set(harness.overridden);
       return { project: basename(root), branch: checkpointHead(root).branch ?? null, mode: cfg.mode, harnesses: detectHarnesses(root),
         spend: { requests, costUsd, tokens, todayTokens, todayCostUsd, weekCostUsd, unpriced, byModel, byClient },
+        quotas: readProviderQuotas({ roots: resolvedTerminalRoots() }),
         heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
         flaggedReadSavings: { flagged: flagged.length, heldBack: flagged.filter((r) => !r.observedOnly && r.decision !== "allow" && !overridden.has(r) && r.tokensAvoidedEst > 0).length },
         pendingProposals: proposals(memory(safe)).filter(canSee).length,
@@ -1104,17 +1122,42 @@ function projectApi(root: string, opts: UiOptions) {
       const last = threadId ? loadThread(paths.snoutDir, threadId)?.turns.at(-1)?.agent : undefined;
       const route = routeInProject(root, prompt, last, cfg.routeProfiles, available, paths.snoutDir);
       agent = available.find((a) => a === route.profile.harness) ?? available[0]!;
-      const tier = effortTier ?? route.tier;
+      let tier = effortTier ?? route.tier;
+      let quotaReason: string | null = null;
+      const quotas = readProviderQuotas({ roots: resolvedTerminalRoots() });
+      const lowQuotaOf = (a: HarnessAgent) => {
+        const q = quotas[a];
+        if (!q) return null;
+        const wins = [
+          q.primary && !q.primary.resetPassed ? { remainingPct: q.primary.remainingPct, label: q.primary.windowMinutes >= 1440 ? "7d" : Math.round(q.primary.windowMinutes / 60) + "h" } : null,
+          q.secondary && !q.secondary.resetPassed ? { remainingPct: q.secondary.remainingPct, label: q.secondary.windowMinutes >= 1440 ? "7d" : Math.round(q.secondary.windowMinutes / 60) + "h" } : null,
+        ].filter((w): w is { remainingPct: number; label: string } => !!w && w.remainingPct <= 20);
+        return wins.sort((x, y) => x.remainingPct - y.remainingPct)[0] ?? null;
+      };
+      const low = lowQuotaOf(agent);
+      if (low) {
+        const alt = installed.find((a) => a !== agent && !lowQuotaOf(a));
+        const labelOf = (a: HarnessAgent) => a === "claude" ? "Claude" : a === "codex" ? "Codex" : "Antigravity";
+        if (alt) {
+          const prevAgent = agent;
+          agent = alt;
+          if (!effortTier) tier = route.tier === "deep" ? "balanced" : "fast";
+          quotaReason = `${labelOf(prevAgent)} ${low.label} limit is at ${low.remainingPct}% left — switched to ${labelOf(alt)} (${tier}) to preserve quota.`;
+        } else if (!effortTier && tier !== "fast") {
+          tier = tier === "deep" ? "balanced" : "fast";
+          quotaReason = `${labelOf(agent)} ${low.label} limit is at ${low.remainingPct}% left — stepped down to ${tier} tier to stretch quota.`;
+        }
+      }
       const configured = cfg.routeProfiles?.[agent]?.[tier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][tier]);
       model = configured && SEND_MODEL.test(configured) ? configured : undefined;
-      routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null };
+      routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null, quotaReason };
     } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose Claude, Codex, Antigravity, or Auto.");
     if (!model && effortTier) {
       const configured = cfg.routeProfiles?.[agent]?.[effortTier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][effortTier]);
       if (configured && SEND_MODEL.test(configured)) model = configured;
     }
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
-    const attachId = text(body, "handoffId", 68, false), brief = text(body, "brief", 512, false);
+    const attachId = text(body, "handoffId", 68, false), brief = text(body, "brief", 512, false), terminalKey = text(body, "terminalKey", 32, false);
     const returnFrom = text(body,"returnFrom",64,false);
     let selectedContextBlock = "";
     if (body.contextIds !== undefined) {
@@ -1134,14 +1177,19 @@ function projectApi(root: string, opts: UiOptions) {
     }
     let attachment = "";
     if (returnFrom) {
-      if (!threadId || !attachId || brief || body.write || body.agent === "auto")
+      if (!threadId || !attachId || brief || terminalKey || body.write || body.agent === "auto")
         throw new HttpError(400, "Review worker results in a saved read-only session.");
       const result = workerResult(threadId, returnFrom, attachId, safe);
       if (agent !== result.target || result.fingerprint !== body.fingerprint)
         throw new HttpError(409, "Session or evidence changed. Review the result again.");
       attachment = result.preview;
-    } else if ((threadId && (attachId || brief)) || (attachId && brief)) {
-      throw new HttpError(400, "Attach one checkpoint or brief on a new thread only.");
+    } else if ((threadId && (attachId || brief || terminalKey)) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
+      throw new HttpError(400, "Attach one checkpoint, brief, or terminal session on a new thread only.");
+    } else if (terminalKey) {
+      if (!TERMINAL_KEY.test(terminalKey)) throw new HttpError(400, "Choose a valid terminal session.");
+      const found = readTerminalSession(terminalDirs(), terminalKey, { roots: resolvedTerminalRoots() });
+      if (!found || !found.detail.handoffBrief) throw new HttpError(400, "Choose an available terminal session.");
+      attachment = found.detail.handoffBrief;
     } else if (attachId) {
       if (!HANDOFF_ID.test(attachId)) throw new HttpError(400, "Choose a valid checkpoint.");
       checkRecords(".snout/handoffs");
@@ -1226,6 +1274,49 @@ function projectApi(root: string, opts: UiOptions) {
       res.end();
     }
   }
+  /** Real-time NDJSON mirror of a local CLI terminal transcript. Cleans up immediately on disconnect or server close. */
+  function terminalLive(req: IncomingMessage, res: ServerResponse, url: URL) {
+    const key = url.searchParams.get("key") ?? "";
+    if (!TERMINAL_KEY.test(key)) throw new HttpError(400, "Choose a valid terminal session.");
+    const dirs = terminalDirs(), roots = resolvedTerminalRoots();
+    const initial = readTerminalSession(dirs, key, { roots });
+    if (!initial) throw new HttpError(404, "Terminal session is no longer available.");
+    req.setTimeout(0);
+    res.setTimeout(0);
+    res.writeHead(200, { ...SECURITY, "Content-Type": "application/x-ndjson; charset=utf-8" });
+    const emit = (value: unknown) => {
+      if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n");
+    };
+    let lastStamp = fileStamp(initial.meta.file);
+    emit({ type: "snapshot", session: initial.detail });
+    let closed = false;
+    let watcher: FSWatcher | null = null;
+    const check = () => {
+      if (closed || res.writableEnded || res.destroyed) return;
+      const nextStamp = fileStamp(initial.meta.file);
+      if (nextStamp === lastStamp) return;
+      lastStamp = nextStamp;
+      const updated = readTerminalSession(dirs, key, { roots });
+      if (updated) emit({ type: "update", session: updated.detail });
+    };
+    try {
+      watcher = watch(initial.meta.file, { persistent: false }, () => check());
+      watcher.on("error", () => { /* Fallback polling handles atomic renames cleanly. */ });
+    } catch { /* Fallback polling handles environments without fs.watch. */ }
+    const timer = setInterval(check, 750);
+    timer.unref?.();
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      try { watcher?.close(); } catch { /* ignore */ }
+      activeTerminalCleanups.delete(cleanup);
+      if (!res.writableEnded && !res.destroyed) res.end();
+    };
+    activeTerminalCleanups.add(cleanup);
+    res.on("close", cleanup);
+    req.on("close", cleanup);
+  }
   const handle = async (req: IncomingMessage, url: URL) => {
     const run = matches[`${req.method} ${url.pathname}`];
     if (!run) throw new HttpError(404, "Unknown endpoint.");
@@ -1234,7 +1325,8 @@ function projectApi(root: string, opts: UiOptions) {
     const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
     return run(body, url, cfg, safe);
   };
-  return Object.assign(handle, { turn });
+  const closeStreams = () => { for (const fn of [...activeTerminalCleanups]) fn(); };
+  return Object.assign(handle, { turn, terminalLive, closeStreams });
 }
 
 /** Bind one project to loopback. Tests can ask the OS for a port and close the returned server. */
@@ -1265,6 +1357,7 @@ export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
         if (req.headersDistinct["x-snout-token"]?.length !== 1 || sent.length !== tokenBytes.length || !timingSafeEqual(sent, tokenBytes)) throw new HttpError(403, "Token rejected.");
         if (opts.preview && req.method === "GET" && url.pathname === "/api/preview") return send(200, JSON.stringify(opts.preview().version));
         if (req.method === "POST" && url.pathname === "/api/threads/turn") return await api.turn(req, res);
+        if (req.method === "GET" && url.pathname === "/api/terminal/live") return api.terminalLive(req, res, url);
         return send(200, JSON.stringify(responseData(await api(req, url))));
       }
       const live = opts.preview?.();
@@ -1284,6 +1377,7 @@ export async function startUiServer(projectDir: string, opts: UiOptions = {}) {
       send(status, JSON.stringify({ error: status === 500 ? "The local operation could not complete. Check file permissions." : safeText(display(e.message), 280) }));
     }
   });
+  server.on("close", () => api.closeStreams());
   const listen = (n: number) => new Promise<void>((done, fail) => {
     server.once("error", fail);
     server.listen(n, HOST, () => { server.off("error", fail); done(); });
