@@ -93,7 +93,9 @@ test("turn invocations resume, pick models and refuse unsafe input", () => {
   assert.deepEqual(buildTurnInvocation({ agent: "claude", prompt: "fix it", model: "claude-opus-5-5", resume: id, write: true }, resolveBin).args,
     ["claude", "-p", "--output-format", "stream-json", "--verbose", "--model", "claude-opus-5-5", "--permission-mode", "acceptEdits", "--resume", id, "fix it"]);
   assert.deepEqual(buildTurnInvocation({ agent: "codex", prompt: "fix it", model: "gpt-6.1-sol", resume: id }, resolveBin).args,
-    ["codex", "exec", "resume", "--json", "-m", "gpt-6.1-sol", id, "fix it"]);
+    ["codex", "exec", "resume", "--json", "-m", "gpt-6.1-sol", "-c", 'sandbox_mode="read-only"', id, "fix it"]);
+  assert.ok(buildTurnInvocation({ agent: "codex", prompt: "review" }, resolveBin).args.includes('sandbox_mode="read-only"'));
+  assert.ok(buildTurnInvocation({ agent: "codex", prompt: "fix it", write: true }, resolveBin).args.includes('sandbox_mode="workspace-write"'));
   assert.deepEqual(buildTurnInvocation({ agent: "antigravity", prompt: "Review it", model: "gemini-3-pro-preview", resume: id }, resolveBin).args,
     ["agy", "--output-format", "stream-json", "--sandbox", "--disable-slash-commands", "--mode", "plan",
       "--model", "gemini-3-pro-preview", "--conversation", id, "--print", "Review it"]);

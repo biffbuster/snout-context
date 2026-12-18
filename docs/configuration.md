@@ -244,6 +244,29 @@ This is **not** full gitignore syntax. Negation (`!pattern`), directory-only mar
 (`build/`) and nested ignore files are not implemented. If you need exact behaviour, list
 paths explicitly rather than relying on a clever pattern.
 
+## Workbench conversations
+
+Reopen `snout ui` from the same checkout to restore saved tabs, selected panes and
+messages. Open a closed tab from Recent sessions or Context → Sessions. Each agent
+continues using its own recorded conversation ID when the provider supports it.
+Closing the browser during a turn stops that run. Wait for the response to finish
+before quitting. Edit permission, attachments and unsent drafts reset.
+
+For new workbench turns, Snout writes the sent message and visible reply blocks
+as local JSON under `<configDir>/conversations/<checkout hash>/`. The default base
+is `%APPDATA%/snout` on Windows or `$XDG_CONFIG_HOME/snout` (usually
+`~/.config/snout`) elsewhere. `SNOUT_CONFIG_DIR` overrides it. These files are
+unencrypted. Snout masks recognized credentials and local paths, but other
+sensitive text may remain. Keep the configuration directory private and outside
+your checkout. The UI reports a save failure if the store is unavailable or a
+turn exceeds 16 MiB of serialized history. Individual CLI events have a one
+million character limit.
+
+The display history is separate from handoff packets, memory and provider
+transcripts. Reopening a chat does not submit it to a model. Older turns may
+only have checkpoint excerpts. Moving a checkout or changing the configuration
+directory separates it from the previous display history.
+
 ## Turning it off
 
 ```text
@@ -252,4 +275,4 @@ export SNOUT_DISABLE=1         # force observe for a session
 claude plugin uninstall snout@snout-context
 ```
 
-Uninstalling leaves `.snout/` in place. Delete the directory to remove your history.
+Uninstalling leaves project records in `.snout/`. Private workbench messages and tab layouts remain under `<configDir>/conversations/`. Removing that folder clears workbench message history for all checkouts using that config directory. Provider transcripts are managed separately.

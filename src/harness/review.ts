@@ -1,0 +1,117 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { relative, resolve } from "node:path";
+import type { Config } from "../config.js";
+import { scrub } from "../memory/history.js";
+import { projectTextFile } from "../util/project-file.js";
+import { looksCrafted } from "../util/safe.js";
+
+export interface PatchRef { files: string[]; digest: string; index: string }
+export interface TestRun { command: string; exit: number; passed: number; failed: number; digest?: string }
+export interface WorkReceipt {
+  state: "changed" | "unverified" | "blocked" | "failed" | "reviewed";
+  patch?: PatchRef;
+  check?: TestRun;
+  message: string;
+  feedback?: string;
+}
+
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+function git(root: string, args: string[], noIndex = false): string {
+  const result = spawnSync("git", ["--literal-pathspecs", ...args], { cwd:root, windowsHide:true,
+    encoding:"utf8", timeout:4500, maxBuffer:4*1024*1024, env:{...process.env,GIT_OPTIONAL_LOCKS:"0"} });
+  if (result.status !== 0 && !(noIndex && result.status === 1)) throw Error("Git check unavailable.");
+  return result.stdout;
+}
+const indexOfProject = (root:string) => hash(git(root,["ls-files","--stage","-z"]));
+function changes(root:string) {
+  const names = (mode:string) => new Set(git(root,["ls-files",mode,"--exclude-standard","-z"]).split("\0").filter(Boolean));
+  return { tracked:names("--modified"), added:names("--others") };
+}
+
+// Restrict sharing to ordinary, project-relative text files. Git's index is the baseline.
+// Reject the entire attachment if a file cannot safely be represented. Never clip a patch.
+export function reviewPatch(root:string, cfg:Config, files:string[], index:string) {
+  if (!Array.isArray(files) || !files.length || files.length > 16 || index !== indexOfProject(root))
+    throw Error("The index changed or the patch is outside the review limits.");
+  const {tracked,added} = changes(root);
+  const chunks = files.map(file => {
+    if (typeof file !== "string" || file.length > 240 || looksCrafted(file) || /[\\:\uFFFD]|(?:^|\/)\.(?:\.?|git|snout|env[^/]*)($|\/)/i.test(file) ||
+        (!tracked.has(file) && !added.has(file))) throw Error("Unavailable review file.");
+    const text = projectTextFile(root,file,256*1024,cfg);
+    if (!text || lstatSync(resolve(root,file)).isSymbolicLink() || relative(root,text.abs).split("\\").join("/") !== file)
+      throw Error("Only regular project text files can be reviewed.");
+    const bytes = readFileSync(text.abs);
+    if (bytes.includes(0) || bytes.toString().includes("\uFFFD")) throw Error("Binary data.");
+    const args = ["diff","--no-ext-diff","--no-textconv","--no-renames","--no-color","--src-prefix=a/","--dst-prefix=b/"];
+    const patch = added.has(file) ? git(root,[...args,"--no-index","--","/dev/null",file],true) : git(root,[...args,"--",file]);
+    if (!patch.startsWith("diff --git ") || !patch.includes("\n@@ ") || scrub(patch)!==patch ||
+        /[\0\u202A-\u202E\u2066-\u2069\uFFFD]|-----BEGIN .*PRIVATE KEY/i.test(patch)) throw Error("Unsafe or incomplete patch.");
+    return patch;
+  });
+  const diff = chunks.join("");
+  if (Buffer.byteLength(diff)>12000) throw Error("Diff too large.");
+  return {diff,ref:{files,index,digest:hash(diff)}};
+}
+
+// Only count a simple test invocation, never a shell pipeline, an echo or the agent's prose.
+function testRun(item: Record<string,unknown>): TestRun | undefined {
+  if (typeof item.command !== "string" || !Number.isInteger(item.exit_code)) return;
+  const raw = item.command.trim();
+  const command = raw.match(/^"[^"]*[\\/]pwsh(?:\.exe)?" (?:-NoProfile )?-Command (['"])([^'"\r\n]+)\1$/i)?.[2]
+    ?? raw.match(/^(?:\/[\w./-]+\/)?(?:ba|z)?sh -lc (['"])([^'"\r\n]+)\1$/)?.[2] ?? raw;
+  if (!/^node --test(?: [\w./-]+)*$/.test(command) || command.length > 240) return;
+  const output = String(item.aggregated_output ?? "").replace(/\x1b\[[0-9;]*m/g,"");
+  const count = (key:string) => Number(output.match(new RegExp("^(?:ℹ|#) "+key+" (\\d+)\\s*$","m"))?.[1] ?? 0);
+  const failed = count("fail")+count("cancelled");
+  const passed = count("pass");
+  const complete = /^(?:ℹ|#) fail \d+\s*$/m.test(output) && count("tests") === passed + failed;
+  return { command,exit:Number(item.exit_code),failed,passed:complete ? passed : 0 };
+}
+
+export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
+  const files = new Set(previous?.files);
+  let dirty:Set<string>|undefined, index="", invalid=false, changed=false, shellBlocked=false;
+  let check:TestRun|undefined;
+  try {
+    const start = changes(root);
+    dirty = new Set([...start.tracked,...start.added]);
+    index = indexOfProject(root);
+  } catch { invalid=true; }
+  function capture() {
+    if (!invalid && changed) {
+      try { return reviewPatch(root,cfg,[...files].sort(),index).ref; } catch { /* fail closed */ }
+    }
+  }
+  function observe(item: Record<string,unknown>) {
+    if (item.type==="file_change") {
+      if (!Array.isArray(item.changes) || item.status==="failed") { invalid=true; return; }
+      for (const entry of item.changes) {
+        if (typeof entry?.path!=="string") { invalid=true; continue; }
+        const file = relative(root,resolve(root,entry.path)).replaceAll("\\","/");
+        if (!file || file.startsWith("../") || (dirty?.has(file) && !previous?.files.includes(file))) invalid=true;
+        files.add(file);
+        changed=true;
+      }
+      check=undefined;
+    }
+    if (item.type==="command_execution") {
+      shellBlocked ||= item.exit_code === -1;
+      const run = testRun(item);
+      if (run) check={...run,digest:capture()?.digest};
+      else if (check) check.digest=undefined;
+    }
+  }
+  function finish(): WorkReceipt {
+    const patch = capture();
+    if (!changed || (patch && previous?.digest===patch.digest))
+      return {state:"blocked",message:shellBlocked ? "Shell failed to start. No edit recorded." : "No new file edits recorded."};
+    if (!patch) return {state:"unverified",message:"Cannot isolate this edit. Check pre-existing changes, sensitive files or the 12 KB diff limit."};
+    if (check && (check.exit!==0 || check.failed)) return {state:"failed",patch,check,message:"Test command failed."};
+    if (!check?.passed || check.digest!==patch.digest)
+      return {state:"changed",patch,check,message:"Changes detected. No passing Node test run confirmed for this patch."};
+    return {state:"changed",patch,check,message:check.passed+" tests passed at run time."};
+  }
+  return {observe,finish};
+}

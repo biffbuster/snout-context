@@ -534,6 +534,13 @@ export function checkHandoffDrift(projectDir: string, packet: HandoffPacket, cfg
   };
 }
 
+/** Read a bounded historical receipt without running live Git drift checks for every past turn. */
+export function savedPacket(snoutDir: string, id: string, cfg?: Config): HandoffPacket | null {
+  if (!SAFE_ID.test(id)) return null;
+  const packet = readPacket(snoutDir, join(handoffsDir(snoutDir), `${id}.json`), cfg);
+  return packet?.id === id ? packet : null;
+}
+
 /** Loads a specific handoff by id, or the latest handoff preferring the current/requested branch. */
 export function loadLatestHandoff(
   projectDir: string,
@@ -543,9 +550,8 @@ export function loadLatestHandoff(
   if (inside(projectDir, snoutDir)) containedPath(projectDir, snoutDir);
   if (opts.id) {
     if (!SAFE_ID.test(opts.id)) throw new Error(`Invalid handoff id: ${safeText(opts.id, 60)}`);
-    const file = join(handoffsDir(snoutDir), `${opts.id}.json`);
-    const packet = readPacket(snoutDir, file, opts.cfg);
-    if (!packet || packet.id !== opts.id) return null;
+    const packet = savedPacket(snoutDir, opts.id, opts.cfg);
+    if (!packet) return null;
     return { packet, drift: checkHandoffDrift(projectDir, packet, opts.cfg, opts.head) };
   }
 

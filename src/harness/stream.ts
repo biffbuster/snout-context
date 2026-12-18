@@ -18,7 +18,8 @@ export type HarnessEvent =
   | { type: "result"; ok: boolean; tokens?: HarnessTokens; costUsd?: number; error?: string }
   | { type: "error"; message: string };
 
-const MAX_TEXT = 16_384;
+// Keep complete message blocks within the existing JSON-line guard.
+const MAX_TEXT = 1_048_576;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
 const text = (s: unknown) => (typeof s === "string" ? scrub(s).replace(/\0/g, "").slice(0, MAX_TEXT) : "");
@@ -26,7 +27,7 @@ const label = (s: unknown, max = 160) => (typeof s === "string" && s.trim() ? sa
 const object = (v: unknown): Record<string, any> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, any> : undefined);
 
 function parse(line: string): Record<string, any> | undefined {
-  if (!line.trim() || line.length > 1_048_576) return;
+  if (!line.trim() || line.length > MAX_TEXT) return;
   try { return object(JSON.parse(line)); } catch { return undefined; }
 }
 

@@ -16,8 +16,8 @@ const common = {
   format: "esm",
   minify: false, // a user should be able to read the code that gates their files
   legalComments: "none",
-  // The UI's brand marks ship inside the bundle and are served from loopback, never fetched.
-  loader: { ".md": "text", ".png": "binary" },
+  // The UI's brand marks and self-hosted fonts ship inside the bundle and are served from loopback, never fetched.
+  loader: { ".md": "text", ".png": "binary", ".woff2": "binary" },
   logLevel: "warning",
   plugins: [{
     name: "inline-ui-assets",

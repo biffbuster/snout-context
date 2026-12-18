@@ -204,6 +204,9 @@ test("memory actions honor the viewer and evidence gates, and a skill needs the 
   assert.equal(inbox.proposals[0].id, approved.id);
   assert.match(inbox.proposals[0].citation, /session:session-a/);
   assert.equal(inbox.observations.length, 0);
+  const library = (await ui.call("context/library")).json;
+  assert.deepEqual(library.observations.map(o => o.id).sort(),[approved.id,rejected.id].sort());
+  assert.doesNotMatch(JSON.stringify(library),/Another user's private note/);
   assert.equal((await action({ action: "delete", id: foreign.id, confirmed: true })).status, 404);
   assert.equal((await action({ action: "approve", id: rejected.id })).status, 400);
   assert.equal((await action({ action: "edit", id: rejected.id, applies: "inside billing tests" })).json.lesson.applies, "inside billing tests");

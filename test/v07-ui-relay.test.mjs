@@ -74,7 +74,7 @@ test("UI relay endpoints retain Host, Origin, token and CSP gates", async (t) =>
       { headers: { Origin: "https://other.test" } }, { headers: { "X-Snout-Token": [ui.token, ui.token] } }]) {
       const r = await ui.call(path, { body, ...options });
       assert.equal(r.status, 403, r.body);
-      assert.match(r.headers["content-security-policy"], /default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'/);
+      assert.match(r.headers["content-security-policy"], /default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'/);
       assert.equal(r.headers["cache-control"], "no-store");
     }
   }
@@ -315,7 +315,7 @@ test("every new record endpoint refuses a .snout symlink escaping the workspace"
   const ui = await f.start(); linkDir(outside, f.snout);
   const before = snapshot(outside);
   for (const [path, body] of [["send", { target: "codex", task: "Fix typo", dryRun: true }], ["send", { target: "codex", task: "Fix typo", confirmed: true }],
-    ["profiles"], ["profiles", { routeProfiles: {} }], ["profile"], ["profile", { action: "refresh" }],
+    ["context/library"], ["profiles"], ["profiles", { routeProfiles: {} }], ["profile"], ["profile", { action: "refresh" }],
     ["profile", { action: "pin", note: "Keep it" }], ["profile", { action: "clear", confirmed: true }]]) {
     assert.equal((await ui.call(path, { body })).status, 400, path);
   }
@@ -350,7 +350,7 @@ test("task, gotcha and profile XSS payloads stay data; served UI has no HTML mut
   assert.doesNotMatch(js.body, /innerHTML|insertAdjacentHTML|outerHTML/);
   assert.doesNotMatch(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), /innerHTML|insertAdjacentHTML|outerHTML/);
   assert.match(js.body, /createElement/); assert.match(js.body, /textContent/); assert.match(js.body, /showModal/);
-  for (const copy of ["Send & Switch AI", "Preview Plan", "Send Task", "Auto (Smartest & Cheapest)", "Living Repo Profile", "Pin Gotcha", "Fast / Balanced / Deep"]) assert.ok(js.body.includes(copy), copy);
+  for (const copy of ["Send & Switch AI", "Preview Plan", "Send Task", "Auto route", "Living Repo Profile", "Pin Gotcha", "Fast / Balanced / Deep"]) assert.ok(js.body.includes(copy), copy);
   assert.doesNotMatch(html.body + js.body, /https?:\/\/[^\s"'<>]+\.(?:js|css|woff2?)/);
 });
 
@@ -400,7 +400,7 @@ test("client sends through a fresh native confirmation, saves presets and edits 
   f.file("src/index.ts", "export const n = 2;");
   const ui = await f.start(), c = client(ui);
   await c.wait(() => c.card("Living Repo Profile"));
-  assert.match(c.card("Living Repo Profile").textContent, /1 entrypoints drifted/);
+  assert.match(c.card("Living Repo Profile").textContent, /1 entrypoint changed/);
   await c.nav[1].emit("click"); await c.wait(() => c.card("Send & Switch AI"));
   const settings = c.card("Model Tiers (Fast / Balanced / Deep)");
   const codexRow = c.all(settings).find((n) => n.tagName === "tr" && n.textContent.startsWith("Codex"));
@@ -411,10 +411,10 @@ test("client sends through a fresh native confirmation, saves presets and edits 
   assert.equal(toggles[0].checked, false); assert.equal(toggles[1].checked, true);
   await c.click(send, "Claude"); assert.equal(toggles[0].disabled, true);
   await c.click(send, "Codex"); assert.equal(toggles[0].disabled, false);
-  await c.click(send, "Auto (Smartest & Cheapest)");
+  await c.click(send, "Auto route");
   task.value = "Fix a typo " + marker;
   await c.click(send, "Preview Plan");
-  assert.match(send.textContent, /gpt-6.1-terra/); assert.match(send.textContent, /Live drift warning/); assert.equal(f.runs.length, 0);
+  assert.match(send.textContent, /gpt-6.1-terra/); assert.match(send.textContent, /Files changed since/); assert.equal(f.runs.length, 0);
   await c.click(send, "Send Task");
   assert.equal(c.ids.dialog.open, true); assert.match(c.ids.dialog.textContent, /Codex using gpt-6.1-terra \(fast\)/);
   assert.match(c.ids.dialog.textContent, /src\/index.ts \(modified\)/); assert.equal(f.runs.length, 0);
@@ -426,8 +426,10 @@ test("client sends through a fresh native confirmation, saves presets and edits 
   const live = c.sent.filter((r) => r.path === "/api/send" && r.body.confirmed === true).at(-1).body;
   assert.equal(live.target, "codex"); assert.equal(live.model, "gpt-6.1-terra"); assert.equal(live.id, packet.id);
   assert.equal(live.task, task.value); assert.equal(live.noHandoff, false);
-  await c.nav[2].emit("click"); await c.wait(() => c.card("Living Repo Profile"));
-  const profile = c.card("Living Repo Profile");
+  await c.nav[2].emit("click");
+  await c.click(c.ids.content,"Project profile");
+  const profile = c.all(c.ids.dialog).find(n => n.tagName === "section" && n.children[0]?.textContent === "Living Repo Profile");
+  assert.ok(profile);
   assert.match(profile.textContent, /Verified passing commands.*npm test/); assert.match(profile.textContent, /modified/);
   c.all(profile).find((n) => n.tagName === "input").value = marker;
   await c.all(profile).find((n) => n.tagName === "form").emit("submit");
