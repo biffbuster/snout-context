@@ -129,6 +129,52 @@ function clipEnd(text: string, max: number): string {
 }
 
 export const handoffsDir = (snoutDir: string): string => join(snoutDir, "handoffs");
+export const handoffMarkdownPath = (snoutDir: string): string => join(snoutDir, "HANDOFF.md");
+
+const yamlScalar = (value: string) => JSON.stringify(value.replace(/[\r\n]+/g, " ").trim());
+
+/** Renders a HandoffPacket v2 as clean, human-readable Markdown with YAML frontmatter (no raw SHA hashes). */
+export function renderHandoffMarkdown(packet: HandoffPacket): string {
+  const from = [packet.sourceHarness, packet.sourceModel].filter(Boolean).join("/");
+  const frontmatter = [
+    "---",
+    `id: ${yamlScalar(packet.id)}`,
+    `from: ${yamlScalar(from || "unknown")}`,
+    `created: ${yamlScalar(packet.createdAt)}`,
+    ...(packet.branch ? [`branch: ${yamlScalar(packet.branch)}`] : []),
+    ...(packet.baseCommit ? [`commit: ${yamlScalar(packet.baseCommit)}`] : []),
+    "---",
+  ];
+  const sections: string[] = [frontmatter.join("\n"), "", "# Latest Handoff", "", "## Objective", packet.objective];
+  if (packet.decisions.length) {
+    sections.push("", "## Decisions", ...packet.decisions.map((d) => {
+      const files = d.files?.length ? ` (${d.files.map((f) => `\`${f}\``).join(", ")})` : "";
+      return `- ${d.text}${files}`;
+    }));
+  }
+  if (packet.hardConstraints.length) {
+    sections.push("", "## Constraints", ...packet.hardConstraints.map((c) => `- ${c}`));
+  }
+  if (packet.changedFiles.length) {
+    sections.push("", "## Changed Files", ...packet.changedFiles.map((f) => `- \`${f.path}\``));
+  }
+  if (packet.openTasks.length) {
+    sections.push("", "## Open Tasks", ...packet.openTasks.map((t) => `- [ ] ${t}`));
+  }
+  if (packet.testStatus) {
+    sections.push("", "## Verification", `- **${packet.testStatus.passed ? "PASS" : "FAIL"}:** \`${packet.testStatus.command}\` — ${packet.testStatus.result}`);
+  }
+  if (packet.unresolvedErrors.length) {
+    sections.push("", "## Unresolved Errors", ...packet.unresolvedErrors.map((e) => `- ${e}`));
+  }
+  if (packet.triedAndFailed.length) {
+    sections.push("", "## Tried & Failed", ...packet.triedAndFailed.map((f) => `- ${f}`));
+  }
+  if (packet.nextPointers.length) {
+    sections.push("", "## Next Pointers", ...packet.nextPointers.map((p) => `- \`${p}\``));
+  }
+  return sections.join("\n") + "\n";
+}
 
 function gitValue(projectDir: string, args: string[]): string | undefined {
   try {
@@ -409,6 +455,10 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     } catch { /* first checkpoint or an unreadable prior packet */ }
   }
   writeAtomic(file, JSON.stringify(packet, null, 2) + "\n");
+  try {
+    const mdFile = containedPath(snoutDir, handoffMarkdownPath(snoutDir));
+    writeAtomic(mdFile, renderHandoffMarkdown(packet));
+  } catch { /* human-readable mirror is best-effort and never blocks checkpoint persistence */ }
   return packet;
 }
 
@@ -599,10 +649,10 @@ export function handoffView(loaded: LoadedHandoff, projectDir: string, cfg?: Con
 }
 
 /** Stable stored text first, live drift last. */
-export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, projectDir: string, cfg?: Config, snoutDir = join(projectDir, ".snout")) {
+export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, projectDir: string, cfg?: Config, snoutDir = join(projectDir, ".snout"), budgetTokens = 450) {
   const view = handoffView(loaded, projectDir, cfg, true);
   const prefix = `Resume in ${target}. Use the following project checkpoint as evidence.\n\n`;
-  const budget = Math.floor(450 * ratioFor("resume.md"));
+  const budget = Math.floor(budgetTokens * ratioFor("resume.md"));
   const prompt = carryRepoProfile(projectDir, snoutDir, prefix + renderHandoff(view.packet, view.drift, budget - Buffer.byteLength(prefix), { dirty: new Set(), utf8: true }), cfg);
   return { target, ...view, prompt, tokensEst: estimateTokens(Buffer.byteLength(prompt), "resume.md") };
 }
@@ -880,7 +930,8 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     // the objective is long and trailing detail lines cause bodyBudget clipping (`…`).
     const fixedSize = size([headLine, ...priorityLines].join("\n"));
     const ellipsisMargin = detailLines.length ? 4 : 0;
-    const objBudget = Math.min(260, bodyBudget - fixedSize - size('\n- It was asked: ""') - ellipsisMargin);
+    const objCap = detailLines.length ? 260 : 880;
+    const objBudget = Math.min(objCap, bodyBudget - fixedSize - size('\n- It was asked: ""') - ellipsisMargin);
     if (objective && objBudget >= 32) {
       renderedLines = [headLine, ...priorityLines, `- It was asked: "${clip(packet.objective, objBudget)}"`, ...detailLines];
     } else if (fixedSize + ellipsisMargin <= bodyBudget) {

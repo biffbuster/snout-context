@@ -62,7 +62,7 @@ export function buildTurnInvocation(request: TurnRequest, resolveBin?: TurnOptio
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
   const modelArgs = model ? [agent === "codex" ? "-m" : "--model", model] : [];
   if (agent === "antigravity") return { file: bin.file, args: [...bin.args, "--output-format", "stream-json",
-    "--sandbox", "--disable-slash-commands", "--mode", write ? "accept-edits" : "plan",
+    "--sandbox", "--disable-slash-commands", "--mode", write ? "auto" : "plan",
     ...modelArgs, ...(resume ? ["--conversation", resume] : []), "--print", prompt] };
   const args = agent === "claude"
     ? ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs, ...(write ? ["--permission-mode", "acceptEdits"] : []), ...(resume ? ["--resume", resume] : []), prompt]

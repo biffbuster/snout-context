@@ -29,7 +29,7 @@ import { extractDocBlock, searchDocSections } from "../map/docs.js";
 import { cite } from "../memory/facts.js";
 import { scrub } from "../memory/history.js";
 import { PEER_ACTIVITY_FILE, readPeerActivity } from "../memory/peer-bus.js";
-import { approveLesson, checkProposals, editLesson, lessonCite, lessons, proposals, proposeLesson, rejectLesson, replaceLesson } from "../memory/review.js";
+import { approveLesson, checkProposals, editLesson, lessonCite, lessons, proposals, proposeLesson, rejectLesson, replaceLesson, syncMemoryMarkdown } from "../memory/review.js";
 import { admit, addObservation, archiveObservation, deleteObservation, KINDS, listObservations, localViewer, MAX_TEXT, storesFor, supersedeObservation, userPrincipal, type ObsKind, type Observation } from "../memory/store.js";
 import { promote, promotionPreview, SKILL_NAME } from "../memory/skill.js";
 import { summarizeSpend } from "../spend/summary.js";
@@ -736,7 +736,10 @@ function projectApi(root: string, opts: UiOptions) {
     "POST /api/memory/create": (body, _url, _cfg, safe) => {
       const kind = text(body, "kind", 16) as ObsKind;
       if (!KINDS.includes(kind)) throw new HttpError(400, "Choose a supported memory kind.");
-      return expose(addObservation(memory(safe), user, { kind, text: safeText(display(text(body, "text", MAX_TEXT)!), MAX_TEXT), via: "manual" }));
+      const s = memory(safe);
+      const created = addObservation(s, user, { kind, text: safeText(display(text(body, "text", MAX_TEXT)!), MAX_TEXT), via: "manual" });
+      try { syncMemoryMarkdown(paths.snoutDir, s); } catch { /* best-effort mirror */ }
+      return expose(created);
     },
     "POST /api/memory/action": (body, _url, _cfg, safe) => {
       const s = memory(safe);
@@ -748,21 +751,29 @@ function projectApi(root: string, opts: UiOptions) {
         const value = text(body, key, max, required);
         return value === undefined ? undefined : safeText(display(value), max);
       };
-      if (action === "approve") return expose(approveLesson(s, id));
+      const sync = () => { try { syncMemoryMarkdown(paths.snoutDir, s); } catch { /* best-effort mirror */ } };
+      if (action === "approve") { const out = expose(approveLesson(s, id)); sync(); return out; }
       if (action === "reject") return expose(rejectLesson(s, id, clean("note", 200, false)));
       if (action === "edit") {
         if (entry.status === "proposed") return expose(editLesson(s, id, { text: clean("text", 240, false), applies: clean("applies", 200, false) }));
-        if (entry.lesson) return expose(replaceLesson(s, user, id, clean("text", 240)!, clean("applies", 200, false)));
-        return expose(supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+        const out = entry.lesson
+          ? expose(replaceLesson(s, user, id, clean("text", 240)!, clean("applies", 200, false)))
+          : expose(supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+        sync();
+        return out;
       }
       if (action === "supersede") {
         if (entry.status !== "active") throw new HttpError(400, "Choose an active memory entry.");
-        return expose(entry.lesson ? replaceLesson(s, user, id, clean("text", 240)!) : supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+        const out = expose(entry.lesson ? replaceLesson(s, user, id, clean("text", 240)!) : supersedeObservation(s, user, id, clean("text", MAX_TEXT)!)!);
+        sync();
+        return out;
       }
       if (action === "delete" || action === "archive") {
         confirmed(body);
-        if (action === "delete") { deleteObservation(s, id); return { deleted: id }; }
-        return expose(archiveObservation(s, id)!);
+        if (action === "delete") { deleteObservation(s, id); sync(); return { deleted: id }; }
+        const out = expose(archiveObservation(s, id)!);
+        sync();
+        return out;
       }
       if (action === "promote") {
         const name = text(body, "name", 41)!;

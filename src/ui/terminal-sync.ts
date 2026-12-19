@@ -496,7 +496,8 @@ export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number
     const files: { file: string; mtimeMs: number; size: number }[] = [];
     scanJsonlFiles(roots.codex, 3, files);
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const f of files.slice(0, 12)) {
+    let bestCodex: { quota: ProviderQuota; tsMs: number } | null = null;
+    for (const f of files.slice(0, 20)) {
       let tail: string;
       try { tail = readTailUtf8(f.file, f.size, 256 * 1024); } catch { continue; }
       let latestRl: any = null;
@@ -512,16 +513,22 @@ export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number
         }
       }
       if (latestRl) {
-        out.codex = {
-          agent: "codex",
-          planType: typeof latestRl.plan_type === "string" ? safeText(latestRl.plan_type, 24) : null,
-          primary: normalizeQuotaWindow(latestRl.primary, nowMs),
-          secondary: normalizeQuotaWindow(latestRl.secondary, nowMs),
-          observedAt: latestTs,
-        };
-        break;
+        const tsMs = Date.parse(latestTs) || 0;
+        if (!bestCodex || tsMs > bestCodex.tsMs) {
+          bestCodex = {
+            tsMs,
+            quota: {
+              agent: "codex",
+              planType: typeof latestRl.plan_type === "string" ? safeText(latestRl.plan_type, 24) : null,
+              primary: normalizeQuotaWindow(latestRl.primary, nowMs),
+              secondary: normalizeQuotaWindow(latestRl.secondary, nowMs),
+              observedAt: latestTs,
+            },
+          };
+        }
       }
     }
+    if (bestCodex) out.codex = bestCodex.quota;
   }
   return out;
 }

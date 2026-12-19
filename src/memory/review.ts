@@ -17,8 +17,12 @@
  * notes on (`snout memory notes on`, off by default), and then only when it fits the task on strong
  * evidence (facts.ts fittingLessons); a proposal never is (`verified` leaves lessons out).
  */
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { PASSED, type SessionFacts } from "../compact/memory.js";
 import { scrub } from "./history.js";
+import { writeAtomic } from "../util/atomic.js";
+import { containedPath } from "../util/project-file.js";
 import { safeText } from "../util/safe.js";
 import { addObservation, find, listObservations, markSuperseded, write, type LessonBasis, type Observation, type ObsKind, type Stores } from "./store.js";
 import { coveredBy, nearDuplicate } from "./quality.js";
@@ -233,4 +237,55 @@ export function lessonDetail(o: Observation, project = o.project): string {
     o.supersedes ? `  replaces: ${o.supersedes}` : null,
     l.review?.note ? `  note:     ${safeText(l.review.note, 200)}` : null,
   ].filter(Boolean).join("\n");
+}
+
+export const memoryMarkdownPath = (snoutDir: string): string => join(snoutDir, "MEMORY.md");
+
+const MEMORY_GROUPS: { title: string; kinds: ObsKind[] }[] = [
+  { title: "Decisions", kinds: ["decision"] },
+  { title: "Conventions & Gotchas", kinds: ["convention", "gotcha", "preference"] },
+  { title: "Verified Commands", kinds: ["command"] },
+  { title: "Project Facts", kinds: ["fact"] },
+];
+
+/** Renders active shared project memories as clean, human-readable Markdown with file links. */
+export function renderMemoryMarkdown(observations: Observation[], now = new Date()): string {
+  const active = observations
+    .filter((o) => o.status === "active" && o.scope === "shared")
+    .sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id));
+  const lines = [
+    "---",
+    `updated: ${JSON.stringify(now.toISOString())}`,
+    `count: ${active.length}`,
+    "---",
+    "",
+    "# Project Memory",
+    "",
+    "_Auto-synced from approved shared Snout memories. Edit or review entries in Snout._",
+  ];
+  if (!active.length) {
+    lines.push("", "No active shared memories yet.");
+    return lines.join("\n") + "\n";
+  }
+  for (const group of MEMORY_GROUPS) {
+    const items = active.filter((o) => group.kinds.includes(o.kind));
+    if (!items.length) continue;
+    lines.push("", `## ${group.title}`);
+    for (const o of items) {
+      const files = o.source.files.length ? ` — ${o.source.files.map((f) => `\`${f}\``).join(", ")}` : "";
+      lines.push(`- ${safeText(scrub(o.text), 400)}${files}`);
+      if (o.lesson?.applies) lines.push(`  - _Applies when:_ ${safeText(scrub(o.lesson.applies), 200)}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** Atomically mirrors active shared project memories to `<snoutDir>/MEMORY.md` without leaking private notes. */
+export function syncMemoryMarkdown(snoutDir: string, s: Stores, now = new Date()): string | null {
+  const activeShared = listObservations(s).filter((o) => o.status === "active" && o.scope === "shared" && o.project === s.project);
+  const target = containedPath(snoutDir, memoryMarkdownPath(snoutDir));
+  if (!activeShared.length && !existsSync(target)) return null;
+  mkdirSync(dirname(target), { recursive: true });
+  writeAtomic(target, renderMemoryMarkdown(activeShared, now));
+  return target;
 }
