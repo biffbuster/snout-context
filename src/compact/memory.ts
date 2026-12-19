@@ -266,7 +266,7 @@ const OUTCOME_CHARS = 600;
  */
 export const GOAL_CHARS = 2000;
 
-const DECISION_SENTENCE = /^(?:(?:please|also|and|so|note|remember)[,:]?\s+)*(?:we (?:have )?(?:decided|agreed|settled)\b|(?:the|our|agreed|final)\s+(?:decision|policy|contract|rule)\b|decision(?:\s+for\b[^:]*)?:|agreed(?:\s+(?:policy|decision|rule|contract))?(?:\s+for\b[^:]*)?:|policy(?:\s+for\b[^:]*)?:)/i;
+const DECISION_SENTENCE = /^(?:(?:please|also|and|so|note|remember)[,:]?\s+)*(?:we (?:have )?(?:decided|agreed|settled|chose|picked|selected|went with)\b|(?:the|our|agreed|final)\s+(?:decision|policy|contract|rule)s?\b|(?:(?:one|two|three|four|\d+|key|final|updated?|new)\s+)?(?:(?:decisions?|policies)\s+(?:from|for|on|about)|rules?\s+from)\b[^:]{0,60}:|(?:option|choice|variant|approach)\s+[A-Z0-9]\b[^:]{0,40}:|(?:go with|use)\s+(?:option|choice|variant|approach)\s+[A-Z0-9]\b|(?:actually|correction|updated?|revised?)[,:]\s+|decision(?:\s+for\b[^:]*)?:|agreed(?:\s+(?:policy|decision|rule|contract))?(?:\s+for\b[^:]*)?:|policy(?:\s+for\b[^:]*)?:|rule(?:\s+for\b[^:]*)?:)/i;
 const MAX_DECISIONS = 6;
 // Look for an imperative at a sentence or clause boundary after normalizing the user request.
 const REVIEW_REQUEST = /(?:^|[.!?:]\s+)((?:(?:please|independently|now|then|(?:can|could|would) you)\s+)*(?:review|verify|audit)\b)/i;
@@ -285,8 +285,17 @@ function instructions(request: string, additionalRule?: RegExp): string[] {
 }
 
 function decisionSentences(request: string): string[] {
-  return request.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) =>
-    x.length >= 15 && x.length <= 600 && !x.endsWith("?") && DECISION_SENTENCE.test(x) && !stopsSession(x));
+  return request.split(/(?<=[.!?])\s+|\n+/).map((x) => withoutStops(x.trim()).text.trim()).filter((x) =>
+    x.length >= 15 && x.length <= 520 && !x.endsWith("?") && DECISION_SENTENCE.test(x) && !stopsSession(x));
+}
+
+/** Explicit user decisions and standing rules extracted from a prompt, scrubbed of stop phrasings. */
+export function promptDecisions(request: string): string[] {
+  return decisionSentences(request).slice(0, MAX_DECISIONS);
+}
+
+export function promptRules(request: string): string[] {
+  return instructions(request).slice(0, MAX_RULES);
 }
 
 /** What the user typed in this entry, or undefined when it isn't the user's message. */

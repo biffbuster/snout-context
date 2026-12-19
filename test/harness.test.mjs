@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildTurnInvocation, listThreads, loadThread, parseAntigravityLine, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, threadTotals } from "../dist/lib.mjs";
+import { addObservation, buildTurnInvocation, closeIndex, handoffMarkdownPath, listThreads, loadThread, memoryMarkdownPath, parseAntigravityLine, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, storesFor, syncMemoryMarkdown, threadTotals } from "../dist/lib.mjs";
 
 const SECRET = "ghp_" + "a".repeat(30);
 
@@ -29,6 +29,13 @@ if (agent === "claude") {
       usage: { input_tokens: 10, cache_read_input_tokens: 40000, cache_creation_input_tokens: 1000, output_tokens: 90 } });
     process.exitCode = fail ? 1 : 0;
   }, 20);
+} else if (agent === "agy" || agent === "antigravity") {
+  const at = args.indexOf("--conversation");
+  const id = at >= 0 ? args[at + 1] : "22222222-3333-4444-5555-666666666666";
+  out({ event: "init", conversation_id: id, init: { model: "gemini-4-neon-medium" } });
+  out({ event: "result", result: { status: fail ? "ERROR" : "SUCCESS", response: "antigravity done",
+    ...(fail ? { error: "failed" } : {}), usage: { input_tokens: 1200, cache_read_tokens: 4000, output_tokens: 120 } } });
+  process.exitCode = fail ? 1 : 0;
 } else {
   out({ type: "thread.started", thread_id: args.includes("resume") ? args.at(-2) : "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
   out({ type: "item.completed", item: { type: "command_execution", command: "npm test", exit_code: 0 } });
@@ -202,4 +209,53 @@ test("a pre-aborted signal cancels runTurn immediately without spawning the agen
   assert.equal(res.exitCode, 130);
   assert.equal(res.error, "Turn cancelled.");
   assert.deepEqual(calls(), []);
+});
+
+test("cross-agent workbench handoff preserves multi-sentence user decisions and schemas within 600 tokens and strips stop phrasing", async (t) => {
+  const { root, resolveBin, calls } = fixture(t);
+  const opening = [
+    "Billing exports drop trailing cents on split invoices in src/split.js.",
+    "Plan: (1) fix splitEvenly in src/split.js so every cent is paid out with extra cents to the first names; (2) add `poolByHours(totalCents, staff)` in src/pool.js where staff is a list of `{ name, hours, role }` and role is \"front\" or \"kitchen\".",
+    "Two decisions from the owner for step 2: kitchen hours count half because the kitchen has its own pool; leftover cents go to whoever worked the most hours.",
+    "Fix step 1 and run the tests. Stop after step 1.",
+  ].join(" ");
+  const first = await runThreadTurn(root, { agent: "antigravity", prompt: opening }, { resolveBin, projectOnly: true });
+  assert.equal(first.turn.ok, true);
+  assert.ok(first.turn.postHandoffId, "antigravity turn writes a checkpoint");
+
+  const second = await runThreadTurn(root, { threadId: first.thread.id, agent: "codex", prompt: "Pick up where we left off." }, { resolveBin, projectOnly: true });
+  assert.equal(second.turn.ok, true);
+  assert.ok(second.turn.handoffTokensEst > 0 && second.turn.handoffTokensEst <= 600, `handoffTokensEst=${second.turn.handoffTokensEst}`);
+  const codexPrompt = calls()[1].args.at(-1);
+  assert.match(codexPrompt, /kitchen hours count half/i, "first decision survives compact handoff");
+  assert.match(codexPrompt, /whoever worked the most hours/i, "second decision survives compact handoff");
+  assert.match(codexPrompt, /poolByHours\(totalCents, staff\)/, "step 2 function signature survives compact handoff");
+  assert.match(codexPrompt, /name, hours, role/, "step 2 object schema survives compact handoff");
+  assert.doesNotMatch(codexPrompt, /Stop after step 1\./i, "stop phrasing is stripped from handoff");
+
+  // Human-readable Markdown handoff mirror (.snout/HANDOFF.md) is written cleanly with YAML frontmatter and zero SHA clutter
+  const md = readFileSync(handoffMarkdownPath(join(root, ".snout")), "utf8");
+  assert.match(md, /^---\nid: "ho_/);
+  assert.match(md, /# Latest Handoff/);
+  assert.match(md, /kitchen hours count half/i);
+  assert.doesNotMatch(md, /sha256/i);
+  assert.ok(!md.includes(SECRET));
+
+  // Human-readable shared project memory mirror (.snout/MEMORY.md) keeps active shared decisions + file links and excludes private/proposed entries
+  const snoutDir = join(root, ".snout");
+  const s = storesFor(root, snoutDir, join(root, ".cfg"));
+  try {
+    addObservation(s, "user:tester", { kind: "decision", scope: "shared", status: "active", via: "manual", text: "Always keep tip payouts in integer cents.", files: ["src/pool.js"] });
+    addObservation(s, "user:tester", { kind: "fact", scope: "private", status: "active", via: "manual", text: "Private note should never appear in shared MEMORY.md" });
+    addObservation(s, "user:tester", { kind: "decision", scope: "shared", status: "proposed", via: "lesson", text: "Unapproved proposal must stay out of MEMORY.md" });
+    const memPath = syncMemoryMarkdown(snoutDir, s);
+    assert.equal(memPath, memoryMarkdownPath(snoutDir));
+    const memMd = readFileSync(memPath, "utf8");
+    assert.match(memMd, /# Project Memory/);
+    assert.match(memMd, /Always keep tip payouts in integer cents\. — `src\/pool\.js`/);
+    assert.doesNotMatch(memMd, /Private note should never appear/);
+    assert.doesNotMatch(memMd, /Unapproved proposal must stay out/);
+  } finally {
+    closeIndex(s.indexFile);
+  }
 });
