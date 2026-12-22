@@ -387,6 +387,10 @@ export function extractStructuredEvidence(text: string): HandoffEvidence | undef
   });
 }
 
+export function autoHandoffId(sessionId: string, review = false): string {
+  return `ho_auto_${createHash("sha256").update(sessionId).digest("hex").slice(0, 32)}${review ? "_review" : ""}`;
+}
+
 /** Writes an atomic, versioned HandoffPacket v2 to `<snoutDir>/handoffs/<id>.json`. */
 export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string; review?: boolean } = {}): HandoffPacket {
   const objective = cleanText(input.objective ?? "", 2000).trim();
@@ -430,7 +434,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
   const packet: HandoffPacket = {
     v: 2,
     // Preserve the original work ID. Repeated Stops update only the matching kind of checkpoint.
-    id: opts.sessionId ? `ho_auto_${createHash("sha256").update(opts.sessionId).digest("hex").slice(0, 32)}${opts.review ? "_review" : ""}` : makeId(now),
+    id: opts.sessionId ? autoHandoffId(opts.sessionId, opts.review) : makeId(now),
     createdAt: now.toISOString(),
     ...(branch ? { branch: cleanText(branch, 120) } : {}),
     ...(baseCommit ? { baseCommit: cleanText(baseCommit, 64) } : {}),

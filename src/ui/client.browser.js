@@ -1824,7 +1824,12 @@ function bindSession(chat) {
     return blocks;
   }
   function appendNextAction(blocks,turn,draft,forNeon,saved) {
-    if (chat.controller || !turn?.ok || !turn.postHandoffId) return;
+    if (chat.controller || !turn) return;
+    if (!turn.ok && turn.interrupted && turn.writeRecovery?.state==="observed") {
+      blocks.push(button("Inspect changes",()=>workDialog("recovery"),"flat result-action"));
+      return;
+    }
+    if (!turn.ok || !turn.postHandoffId) return;
     if (turn.work?.state==="changed" && turn.work.patch) {
       const actions=el("div","work-actions row wrap");
       if (shared.agents.includes("antigravity")) actions.append(button("Request review",()=>workDialog("review"),"flat result-action"));
@@ -1851,10 +1856,10 @@ function bindSession(chat) {
     return input;
   }
   async function workDialog(action) {
-    const reviewing=action==="review",verify=action==="verify",id=chat.id;
+    const reviewing=action==="review",verify=action==="verify",recovery=action==="recovery",id=chat.id;
     const count=chat.view.thread.turns.length, key=workKey(action);
     const busy=()=>chat.controller || chat.id!==id || chat.view.thread.turns.length!==count ||
-      (!verify && (chat.incoming || chat.draft.trim()));
+      (!verify && !recovery && (chat.incoming || chat.draft.trim()));
     if (busy()) return say("Finish the current message first.",true);
     let data;
     try { data=await api("/api/threads/work",{threadId:id,action,expectedTurns:count}); }
@@ -1866,13 +1871,18 @@ function bindSession(chat) {
     }
     if (busy()) return;
     const preview=el("pre","result-preview work-patch");
-    if (reviewing || verify) {
+    if (reviewing || verify || recovery) {
       const lines=data.preview.split("\n");
       lines.forEach((line,i)=>preview.append(el("span",
         line.startsWith("+")?"diff-add":line.startsWith("-")?"diff-del":line.startsWith("@@")?"muted":"",
         line+(i===lines.length-1?"":"\n"))));
     } else preview.textContent=data.preview;
     const files=el("div","note mono",data.files.join(" · "));
+    if (recovery) {
+      editDialog("Interrupted changes",el("div","stack",
+        description("These changes were on disk when the turn stopped. Review them before allowing more edits."),files,preview));
+      return;
+    }
     if (verify) {
       editDialog("Patch verified",el("div","stack",el("div","row wrap",
         badge(num(data.check.passed)+" passed · 0 failed","good"),el("code","",data.check.command)),
@@ -1918,7 +1928,7 @@ function bindSession(chat) {
     blocks.push(el("div","msg-agent",el("div","msg-body",
       agentHead(agent,live.turn?.model || live.model,live.turn?.tier || live.route?.tier,live.state,live.turn?.ts),
       workTrace,text,live.saveFailed ? el("p","turn-error","Full messages couldn’t be saved locally. Copy any text you need before closing.") : null,live.error ? el("p","turn-error",live.error) : null,live.turn ? turnMeta(live.turn) : null)));
-    if (live.state === "done" && live.index === chat.view?.thread.turns.length - 1)
+    if ((live.state === "done" || live.turn?.interrupted) && live.index === chat.view?.thread.turns.length - 1)
       appendNextAction(blocks,live.turn,live.texts.join("\n\n").trim(),live.forNeon,false);
     return blocks;
   }
@@ -2405,14 +2415,14 @@ function bindSession(chat) {
       if (live.state === "working") { live.state = "failed"; live.error ||= "The connection closed before the turn finished."; }
       if (live.state === "failed" && !chat.draft && !work) chat.draft = prompt;
       chat.controller = null;
-      await syncAfterTurn(live);
+      await syncAfterTurn(live,requestId);
       await rememberSessions();
       renderThreadRail(); renderChat(); renderPanel();
 
     }
   }
   /** A stopped turn sends no final line; find the receipt the server saved for it. */
-  async function syncAfterTurn(live) {
+  async function syncAfterTurn(live,requestId) {
     try {
       if (live.state === "stopped") await new Promise((done) => setTimeout(done,400));
       const [list] = await Promise.all([api("/api/threads"),loadRepo(),loadPeers(),loadHub(),loadOverview().catch(() => null)]);
@@ -2421,9 +2431,27 @@ function bindSession(chat) {
       // A new aborted stream has no known ID. Never adopt a concurrent worker's receipt.
       const id = chat.id;
       if (!id) return;
-      chat.id = id; chat.view = await api("/api/thread?id=" + encodeURIComponent(id));
-      const turns = chat.view.thread.turns;
-      if (turns.length && Date.parse(turns.at(-1).ts) >= Date.parse(live.at)) live.index = turns.length - 1;
+      // The server may still be reconciling a stopped write. Only retry
+      // reads for this exact request and never overwrite a newer view.
+      const delays = requestId && live.state === "stopped" ? [0,250,750,1500] : [0];
+      const current = () => chat.id === id && chat.live.at(-1) === live && !chat.controller;
+      for (const delay of delays) {
+        if (delay) await new Promise(done => setTimeout(done,delay));
+        if (!current()) return;
+        const view = await api("/api/thread?id=" + encodeURIComponent(id));
+        if (!current()) return;
+        const turns = view.thread.turns;
+        const index = requestId ? turns.findIndex(t => t.requestId === requestId) :
+          turns.length && Date.parse(turns.at(-1).ts) >= Date.parse(live.at) ? turns.length - 1 : -1;
+        if (index < 0) continue;
+        chat.view = view;
+        live.index = index;
+        if (turns[index].interrupted) {
+          live.turn = turns[index];
+          live.error = live.turn.error || live.error;
+        }
+        return;
+      }
     } catch { /* The rail catches up on the next load. */ }
   }
   function onTurnLine(live, msg) {

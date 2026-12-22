@@ -12,7 +12,7 @@ import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Con
 import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
 import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
 import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
-import { reviewPatch, type PatchRef } from "../harness/review.js";
+import { recoveryPreview, reviewPatch, type PatchRef } from "../harness/review.js";
 import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
 import { routeInProject } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
@@ -380,6 +380,16 @@ function projectApi(root: string, opts: UiOptions) {
       const thread=loadThread(paths.snoutDir,id);
       if (!thread || thread.turns.length!==body.expectedTurns || pendingTurns.has(root+"|"+id))
         throw new HttpError(409,"Refresh the task before continuing.");
+      // Inspection only. Resolve files from the saved receipt, never the request.
+      if (body.action==="recovery") {
+        const last=thread.turns.at(-1), recovery=last?.writeRecovery;
+        if (thread.pending || !last?.interrupted || last.ok || recovery?.state!=="observed")
+          throw new HttpError(409,"No interrupted changes available for this task.");
+        const preview=recoveryPreview(root,safe,recovery);
+        if (!preview || display(preview)!==preview)
+          throw new HttpError(409,"Changes no longer match or cannot be shown safely. Check your working tree.");
+        return {preview,files:recovery.patch.files};
+      }
       const data=workPreview(thread,body.action,safe);
       return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check};
     },

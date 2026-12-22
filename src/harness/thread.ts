@@ -11,7 +11,7 @@ import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadConfig, resolvePaths, type Config } from "../config.js";
 import { promptDecisions, promptRules, withoutStops } from "../compact/memory.js";
-import { adaptiveHandoffBudget, extractStructuredEvidence, listHandoffs, loadLatestHandoff, savedPacket, type HandoffPacket, targetHandoff, writeHandoff } from "../context/handoff.js";
+import { adaptiveHandoffBudget, autoHandoffId, extractStructuredEvidence, loadLatestHandoff, savedPacket, type HandoffPacket, targetHandoff, writeHandoff } from "../context/handoff.js";
 import { routeInProject, type ModelTier, type TaskShape } from "../context/route.js";
 import { MODEL_TIERS, recordRouteOutcome } from "../context/route-ledger.js";
 import { estimateTokens } from "../ledger/tokens.js";
@@ -68,6 +68,19 @@ const MAX_THREAD_BYTES = 512 * 1024;
 /** Steps a handoff carries, newest first: the compact render shows the first three. */
 const MAX_STEPS = 8;
 const digest = (packet: HandoffPacket) => createHash("sha256").update(JSON.stringify(packet)).digest("hex");
+
+// Hooks replace one work packet and one review packet per session. Other
+// sessions can finish concurrently, so the project's newest packet is irrelevant.
+function sessionCheckpoints(dir: string, cfg: Config, agent: HarnessAgent, sessionId?: string): HandoffPacket[] {
+  if (!sessionId) return [];
+  const packets: HandoffPacket[] = [];
+  for (const review of [false, true]) {
+    const packet = savedPacket(dir, autoHandoffId(sessionId, review), cfg);
+    if (packet?.auto && packet.sessionId === sessionId && projectHarness(packet.sourceHarness) === agent)
+      packets.push(packet);
+  }
+  return packets.sort((a,b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+}
 
 export function matchesCheckpoint(turn: ThreadTurn, packet: HandoffPacket): boolean {
   // Legacy receipts have no digest. Still require the exact ID and source.
@@ -148,18 +161,27 @@ export function threadExcerpt(text: string, limit = 420): string {
     .split(/\r?\n/).map(s => s.trim().replace(/^(?:~{3}|`{3})[\w.-]*$/, "")
       .replace(/^[-*]\s+/, "").replace(/\*\*|`/g, "").replace(/\s+/g, " ")).filter(Boolean);
   const plain = lines.join(" ");
-  if (plain.length <= limit || lines.length < 3 || limit < 150) return safeText(plain, limit);
-  const relevant = lines.map((line,i) => ({line,i,score:
-    (/\b(?:fail\w*|pass\w*|expected|actual|because|cause|bug|fix|verdict|verified|instead|error|must|next)\b/i.test(line) ? 3 : 0) +
-    (/\d|→|=>/.test(line) ? 2 : 0) + (i === 0 || i === lines.length-1 ? 1 : 0)}));
-  const keep = relevant.sort((a,b) => b.score-a.score || a.i-b.i).slice(0,6).sort((a,b) => a.i-b.i);
-  let room = limit - keep.length * 3;
-  const parts = keep.map(({line},i) => {
-    const piece = safeText(line, Math.floor(room/(keep.length-i)));
+  if (plain.length <= limit || lines.length < 3 || limit < 150) return clipWords(safeText(plain, plain.length), limit);
+  const codeLine = /^['"]use strict['"];?$|^module\.exports\b|^(?:import|export|const|let|var|function|class|return)\b|^[{}\[\]();]+$/;
+  const relevant = lines.map((line, i) => ({
+    line,
+    i,
+    score:
+      (/\b[A-Z]{2,12}-\d+\b|#[0-9]+\b|\b(?:ticket|review|issue|ref|id)\b/i.test(line) ? 4 : 0) +
+      (/\b(?:fail\w*|pass\w*|expected|actual|because|cause|bug|fix|verdict|verified|instead|error|must|next)\b/i.test(line) ? 3 : 0) +
+      (/\d|→|=>/.test(line) ? 2 : 0) +
+      (i === 0 ? 3 : i === lines.length - 1 ? 1 : 0) +
+      (codeLine.test(line) ? -4 : 0),
+  }));
+  const maxLines = Math.min(6, Math.max(2, Math.floor(limit / 65)));
+  const keep = relevant.sort((a, b) => b.score - a.score || a.i - b.i).slice(0, maxLines).sort((a, b) => a.i - b.i);
+  let room = limit - (keep.length - 1) * 3;
+  const parts = keep.map(({ line }, i) => {
+    const piece = clipWords(safeText(line, line.length), Math.max(24, Math.floor(room / (keep.length - i))));
     room -= piece.length;
     return piece;
   });
-  return safeText(parts.join(" … "),limit);
+  return clipWords(parts.join(" … "), limit);
 }
 
 function clipWords(text: string, maxChars: number): string {
@@ -170,11 +192,17 @@ function clipWords(text: string, maxChars: number): string {
 }
 
 function conciseReply(reply: string, maxChars: number): string {
-  const clean = threadExcerpt(reply, Math.max(maxChars * 2, 220));
+  const clean = threadExcerpt(reply, Math.max(maxChars * 2, 260));
   if (!clean) return "(no reply)";
   if (clean.length <= maxChars) return clean;
-  const first = clean.split(/(?<=[.!?])\s+/)[0] ?? clean;
-  return clipWords(first.length >= 24 && first.length <= maxChars ? first : clean, maxChars);
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter(Boolean);
+  let joined = "";
+  for (const s of sentences) {
+    const next = joined ? `${joined} ${s}` : s;
+    if (next.length > maxChars) break;
+    joined = next;
+  }
+  return joined.length >= Math.min(24, maxChars) ? joined : clipWords(clean, maxChars);
 }
 
 const DONE_STEP1_DIRECTIVE = /^(?:fix|do|complete|finish|implement)\s+(?:step\s*1|the\s+first\s+step|the\s+bug|this)\b[^.!?]{0,60}\brun\s+(?:the\s+)?tests?\.?$/i;
@@ -282,7 +310,7 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
   // A model the user configured for a tier tells the ledger which tier actually ran.
   const tier = (model && MODEL_TIERS.find((t) => cfg.routeProfiles?.[agent]?.[t]?.trim() === model)) || route.tier;
 
-  const previous = listHandoffs(paths.snoutDir, { cfg }).find((p) => projectHarness(p.sourceHarness) === agent);
+  const previous = sessionCheckpoints(paths.snoutDir, cfg, agent, resume);
   const startedAt = Date.now();
   const baseline = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   for (const t of thread.turns) if (resume && t.agent === agent && t.sessionId === resume) for (const k of Object.keys(baseline) as (keyof HarnessTokens)[]) baseline[k] += t.tokens[k];
@@ -370,8 +398,13 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
     if (summary.ok) {
       try {
         // Prefer the checkpoint the agent's own Snout hooks wrote during the turn.
-        const after = listHandoffs(paths.snoutDir, { cfg }).find((p) => projectHarness(p.sourceHarness) === agent);
-        if (after?.auto && summary.sessionId && after.sessionId === summary.sessionId && Date.parse(after.createdAt) >= startedAt && (after.id !== previous?.id || after.createdAt !== previous.createdAt)) {
+        const finishedAt = Date.now();
+        const after = sessionCheckpoints(paths.snoutDir, cfg, agent, summary.sessionId).find(p => {
+          const created = Date.parse(p.createdAt);
+          return created >= startedAt && created <= finishedAt &&
+            !previous.some(old => old.id === p.id && old.createdAt === p.createdAt);
+        });
+        if (after) {
           turn.postHandoffId = after.id;
           turn.checkpointDigest = digest(after);
         } else {
@@ -384,16 +417,16 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
           const rawAsk = withoutStops(threadExcerpt(prompt, 1200)).text.trim();
           // On turn 1 with a long opening prompt, avoid duplicating the prompt prefix inside step so objective retains full room inside <=450 tokens.
           const longOpening = !beforePacket && rawAsk.length > 140;
-          const askLimit = explicitDecisions.length ? 80 : beforePacket ? 220 : 120;
+          const askLimit = explicitDecisions.length ? 80 : 120;
           const askText = withoutStops(threadExcerpt(prompt, askLimit)).text.trim() || threadExcerpt(prompt, askLimit);
-          const replyLimit = longOpening ? 90 : explicitDecisions.length ? 180 : Math.max(160, 420 - askText.length);
+          const replyLimit = longOpening ? 180 : explicitDecisions.length ? 180 : Math.max(200, 420 - askText.length);
           const step = longOpening
             ? `${agent}: ${conciseReply(summary.reply, replyLimit)}`
             : `${agent}: ${askText} → ${threadExcerpt(summary.reply, replyLimit) || "(no reply)"}`;
           const explicitBytes = explicitDecisions.reduce((n, d) => n + Buffer.byteLength(d) + 6, 0);
           const stepBytes = Buffer.byteLength(step) + 6;
           // Stay strictly within Workbench's 600-token compact bodyBudget (~1320 bytes minus ~375 header/framing) so both schemas and decisions survive intact.
-          const objBudget = Math.max(360, Math.min(820, 860 - explicitBytes - stepBytes));
+          const objBudget = Math.max(360, Math.min(820, 920 - explicitBytes - stepBytes));
           const objective = beforePacket?.objective || compactAsk(rawAsk, objBudget, explicitDecisions) || thread.title;
           const evidence = extractStructuredEvidence(summary.reply);
           const decisions = [...new Set([...explicitDecisions, step, ...carried])].slice(0, MAX_STEPS);
