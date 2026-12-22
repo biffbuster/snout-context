@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  adaptiveHandoffBudget,
   estimateTokens,
   extractStructuredEvidence,
+  handoffMarkdownPath,
   loadLatestHandoff,
   MAX_PEER_DELTA_TOKENS,
   PEER_ACTIVITY_FILE,
@@ -15,6 +17,7 @@ import {
   recordPeerActivity,
   renderHandoff,
   renderPeerDelta,
+  targetHandoff,
   writeHandoff,
 } from "../dist/lib.mjs";
 
@@ -359,6 +362,72 @@ describe("Local multiplayer shared memory bus", () => {
     const parsed = JSON.parse(cliOut.stdout);
     assert.equal(parsed.length, 1);
     assert.equal(parsed[0].agent, "claude");
+  });
+
+  test("adaptiveHandoffBudget expands rich multi-file diagnosis briefs without clipping edge cases and mirrors full Diagnosis into HANDOFF.md", (t) => {
+    const { dir, snoutDir } = makeRepo(t);
+    const simple = writeHandoff(dir, snoutDir, {
+      objective: "Rename helper in src/pricing.js",
+      sourceHarness: "claude",
+      decisions: ["Keep export signature unchanged."],
+    });
+    assert.equal(adaptiveHandoffBudget(simple), 600);
+
+    const richReview = [
+      "**Verdict:** Multi-port TLS policies leak across unrelated site blocks because `buildTLSAutomationPolicies` keys policies only by hostname instead of `(hostname, port)` and mutates shared `AutomationPolicy` pointers in place.",
+      "",
+      "**Locations:**",
+      "- `src/pricing.js:12` (`buildPolicies`)",
+      "- `src/shipping.js:44` (`mergeSiteBlocks`)",
+      "- `src/tax.js:88` (`validatePorts`)",
+      "- `src/routes.js:105` (`normalizeHost`)",
+      "",
+      "**Root cause:** When two site blocks share a hostname on different ports (e.g. `:443` and `:8443`), the adapter collapses both into one policy bucket and overwrites the issuer and client-auth fields of the first block. Cloning each policy before attaching port-specific matchers and preserving explicit listener ports avoids cross-block mutation across both HTTP and TLS setup phases.",
+      "",
+      "**Edge cases:**",
+      "- Wildcard hosts with explicit non-default ports must not inherit default `:443` issuer settings.",
+      "- Single-port site blocks with no explicit port must remain byte-identical in generated JSON output.",
+      "",
+      "**Verify:** `node --test test/pricing.test.mjs test/shipping.test.mjs`",
+    ].join("\n");
+    const ev = extractStructuredEvidence(richReview);
+    assert.ok(ev);
+    assert.ok((ev.locations?.length ?? 0) >= 4 && ev.locations?.includes("src/routes.js:105"));
+    assert.equal(ev.edgeCases?.length, 2);
+
+    const rich = writeHandoff(dir, snoutDir, {
+      objective: "Fix multi-port TLS policy reuse across site blocks without altering single-port JSON output.",
+      sourceHarness: "antigravity",
+      sourceModel: "claude-sonnet-5-5-medium",
+      changedFiles: ["src/pricing.js", "src/shipping.js"],
+      decisions: ["Never share mutable policy pointers across distinct site blocks."],
+      hardConstraints: ["Keep existing JSON config output stable for single-port sites."],
+      evidence: ev,
+    });
+    const budget = adaptiveHandoffBudget(rich);
+    assert.ok(budget > 600 && budget <= 1800, `expected adaptive budget in (600, 1800], got ${budget}`);
+
+    const loaded = loadLatestHandoff(dir, snoutDir, { id: rich.id });
+    assert.ok(loaded);
+    const brief = targetHandoff("codex", loaded, dir, undefined, snoutDir, budget);
+    assert.ok(brief.tokensEst <= budget, `tokensEst=${brief.tokensEst} exceeded adaptive budget=${budget}`);
+    assert.match(brief.prompt, /Snout working brief \(antigravity\/claude-sonnet-5-5-medium\)/);
+    assert.match(brief.prompt, /- Verdict: Multi-port TLS policies leak/);
+    assert.match(brief.prompt, /src\/routes\.js:105/, "4th location survives adaptive budget");
+    assert.match(brief.prompt, /preserv(?:ing|e) explicit listener ports/i, "long root cause survives without early 420-char clip");
+    assert.match(brief.prompt, /Wildcard hosts with explicit non-default ports/, "first edge case preserved");
+    assert.match(brief.prompt, /byte-identical in generated JSON output/, "second edge case preserved");
+    assert.match(brief.prompt, /node --test test\/pricing\.test\.mjs test\/shipping\.test\.mjs/);
+
+    // Human-readable .snout/HANDOFF.md mirror includes full Diagnosis section with zero SHA clutter
+    const md = readFileSync(handoffMarkdownPath(snoutDir), "utf8");
+    assert.match(md, /## Diagnosis/);
+    assert.match(md, /\*\*Verdict:\*\* Multi-port TLS policies leak/);
+    assert.match(md, /\*\*Locations:\*\*.*`src\/routes\.js:105`/);
+    assert.match(md, /\*\*Root cause:\*\*.*explicit listener ports/);
+    assert.match(md, /\*\*Edge cases:\*\*.*Wildcard hosts.*byte-identical/);
+    assert.match(md, /\*\*Verify:\*\* `node --test test\/pricing\.test\.mjs test\/shipping\.test\.mjs`/);
+    assert.doesNotMatch(md, /sha256/i);
   });
 
   test("refuses symlink-escaped .snout peer-activity store outside the workspace", (t) => {

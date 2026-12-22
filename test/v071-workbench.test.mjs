@@ -85,6 +85,9 @@ test("the workbench page keeps every existing view and adds the thread rail, con
     assert.ok(html.includes(`id="${id}"`), id);
   }
   for (const tab of ["chat", "overview", "handoffs", "memory", "audit"]) assert.ok(html.includes(`data-tab="${tab}"`), tab);
+  assert.doesNotMatch(html,/id="(?:open-sessions|agent-rail)"|>Recent sessions</);
+  assert.match(html,/id="rail-filter"/);
+  assert.match(html,/id="rail-picker"/);
 });
 
 test("brand marks are served same-origin as PNG under a CSP that allows only local images", async (t) => {
@@ -183,7 +186,7 @@ test("turn requests are checked before any agent starts", async (t) => {
 });
 
 // The shipped client against the live server, in a minimal DOM: no markup parser, so text stays text.
-function client(s) {
+function client(s, overview) {
   class Element {
     constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.value = ""; }
     append(...nodes) { this.children.push(...nodes); }
@@ -206,7 +209,8 @@ function client(s) {
     navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: () => null, setItem: () => {} },
     document: { documentElement: new Element("html"), createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
       querySelector: () => ({ content: s.token }), querySelectorAll: () => nav },
-    fetch: (path, options) => fetch(s.ui.url + path, options) });
+    fetch: (path, options) => overview && path === "/api/overview"
+      ? Promise.resolve(Response.json(overview)) : fetch(s.ui.url + path, options) });
   runInContext(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), context);
   const all = (node) => [node, ...node.children.flatMap(all)];
   const wait = async (fn, what) => {
@@ -219,7 +223,7 @@ function client(s) {
 
 test("Context library searches visible memory, inspects original evidence and separates archived entries", async t => {
   const s = await fixture(t).start(), c = client(s);
-  assert.match(s.html,/data-tab="memory".*<span>Context<\/span>/);
+  assert.match(s.html,/data-tab="memory".*<span class="grow">Context library<\/span>/);
   assert.doesNotMatch(s.html,/Project memory/);
   await c.wait(() => c.ids.content.textContent.includes("What are we working on?"), "welcome");
   await c.nav.find(n => n.dataset.tab === "memory").emit("click");
@@ -311,7 +315,8 @@ test("inspector controls open the requested views and classify a file through th
   await c.wait(() => c.ids.panel.textContent.includes("Context score"), "context overview");
   await c.ids["context-toggle"].emit("click");
   assert.equal(c.ids.panel.hidden, true);
-  await c.ids["find-session"].emit("click");
+  await c.ids["context-toggle"].emit("click");
+  await c.button(c.ids.panel,"Sessions").emit("click");
   assert.equal(c.ids.panel.hidden, false);
   assert.match(c.ids.panel.textContent, /Chat threads/);
   await c.button(c.ids.panel, "Files").emit("click");
@@ -926,7 +931,35 @@ test("coding workflow rejects blocked CLI success, unsupported evidence and sens
   assert.equal((await s.inspect(r.thread.id,1,"review")).status,409);
 });
 
-test("bottom-left sidebar usage panel summarizes per-agent and per-model usage including Antigravity turns", async (t) => {
+test("unified sidebar keeps one entry per thread, preserves drafts and searches every participating agent",async t=>{
+  const s = await fixture(t,{antigravity:true}).start();
+  const first = (await s.turn({prompt:"Review the timeout",agent:"codex"})).at(-1);
+  await s.turn({prompt:"Review result",agent:"antigravity",threadId:first.thread.id});
+  const second = (await s.turn({prompt:"Review the timeout",agent:"claude"})).at(-1);
+  const c = client(s), rail=c.ids["thread-rail"], search=c.ids["find-session"];
+  const ids=()=>c.all(rail).filter(n=>n.dataset.thread).map(n=>n.dataset.thread).sort();
+  await c.wait(()=>ids().length===2,"two distinct threads");
+  const expected=[first.thread.id,second.thread.id].sort();
+  assert.deepEqual(ids(),expected);
+  await c.all(rail).find(n=>n.dataset.thread===first.thread.id).emit("click");
+  assert.deepEqual(ids(),expected);
+  assert.match(rail.textContent,/Open/);
+  for (const term of ["astra","NEON","codex","Antigravity"]) {
+    search.value=term; await search.emit("input");
+    assert.deepEqual(ids(),[first.thread.id]);
+  }
+  search.value="Claude"; await search.emit("input");
+  assert.deepEqual(ids(),[second.thread.id]);
+  search.value=""; await search.emit("input");
+  const box=c.all(c.ids.content).find(n=>n.tagName==="textarea");
+  box.value="Unsent checkout changes";await box.emit("input");
+  await c.all(rail).find(n=>n.dataset.thread===second.thread.id).emit("click");
+  await c.all(rail).find(n=>n.dataset.thread===first.thread.id).emit("click");
+  assert.deepEqual(ids(),expected);
+  assert.equal(c.all(c.ids.content).find(n=>n.tagName==="textarea").value,box.value);
+});
+
+test("compact usage rail shows remaining quotas, resets and provider-specific shared limits", async (t) => {
   const f = fixture(t, { antigravity: true });
   const s = await f.start();
   const first = (await s.turn({ prompt: "Prepare review", agent: "codex" })).at(-1);
@@ -937,13 +970,44 @@ test("bottom-left sidebar usage panel summarizes per-agent and per-model usage i
   assert.ok(ov.spend.byClient.some((c) => c.key === "antigravity" && c.tokens > 0), "antigravity thread turns count in byClient");
   assert.ok(ov.spend.todayTokens > 0, "todayTokens includes recorded turns");
 
-  const c = client(s);
-  await c.wait(() => c.ids["usage-rail"].textContent.includes("Antigravity"), "usage rail rendered");
-  assert.match(c.ids["usage-rail"].textContent, /Usage/);
-  assert.match(c.ids["usage-rail"].textContent, /Models & savings/);
-  assert.match(c.ids["usage-rail"].textContent, /gemini-test/);
-  await c.button(c.ids["usage-rail"], "30d").emit("click");
-  assert.equal(c.button(c.ids["usage-rail"], "30d").attributes["aria-pressed"], "true");
+  const limit = (windowMinutes,remainingPct) => ({windowMinutes,remainingPct});
+  ov.quotas = {
+    codex:{primary:limit(300,9),secondary:limit(10080,78)},
+    antigravity:{primary:limit(1440,42),secondary:limit(10080,85),extraWindows:[
+      {label:"Claude/GPT Weekly",window:limit(10080,25)},
+      {label:"Claude/GPT 5h",window:limit(300,16)},
+    ]},
+  };
+  const c = client(s,ov), rail = c.ids["usage-rail"];
+  await c.wait(() => rail.textContent.includes("Gemini"), "quota bars");
+  const groups = rail.children.slice(1);
+  assert.equal(groups.length,3);
+  assert.ok(groups.every(g => g.tagName === "details" && !g.open && g.attributes.name === "usage-provider"));
+  const summaries = groups.map(g => g.children[0]);
+  const meters = node => c.all(node).filter(n => n.tagName === "meter").map(n => n.value);
+  assert.deepEqual(summaries.map(meters),[[9],[16],[42]]);
+  assert.match(summaries[0].textContent,/Codex5h9%/);
+  assert.match(summaries[1].textContent,/ClaudeShared5h16%/);
+  assert.match(groups[1].children[1].textContent,/shared with GPT/);
+  assert.match(summaries[2].textContent,/GeminiDaily42%/);
+  assert.deepEqual(meters(groups[0].children[1]),[78]);
+  assert.deepEqual(meters(groups[2].children[1]),[85,25,16]);
+  assert.doesNotMatch(rail.textContent,/request|savings|tok|30d|gemini-test|\$/i);
+  groups[2].open = true;
+  ov.quotas.claude = {primary:limit(300,0),secondary:limit(10080,100)};
+  ov.quotas.codex = {secondary:limit(10080,52)};
+  ov.quotas.antigravity.primary.remainingPct = 35;
+  await c.ids.refresh.emit("click");
+  await c.wait(() => summaries[2].textContent.includes("35%"), "quota refresh");
+  assert.equal(rail.children[3],groups[2]);
+  assert.equal(groups[2].open,true);
+  assert.match(summaries[0].textContent,/Weekly52%/);
+  assert.doesNotMatch(summaries[1].textContent,/Shared/);
+  assert.deepEqual(meters(groups[1]),[0,100]);
+  ov.quotas = {};
+  await c.ids.refresh.emit("click");
+  await c.wait(() => summaries.every(s => s.textContent.includes("Unavailable")), "missing limits");
+  assert.deepEqual(meters(rail),[]);
 });
 
 test("verified turn outcomes propose reviewable memories and context preview selects active memories reversibly", async (t) => {
@@ -1013,3 +1077,116 @@ test("GET /api/repo discovers sibling linked git worktrees read-only without lea
   assert.match(repo.worktrees[0].latestHandoff.objective, /Polish billing retry panel/);
   assert.doesNotMatch(JSON.stringify(repo.worktrees), new RegExp(sibling.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
 });
+
+test("a Workbench process exit preserves the typed request privately without dispatching it again", async t => {
+  const f=fixture(t,{antigravity:true}), firstServer=await f.start();
+  const a=(await firstServer.turn({agent:"codex",prompt:"Trace a checkout"})).at(-1);
+  await new Promise(done=>firstServer.ui.server.close(done));
+  const threadId=a.thread.id, requestId="checkout-recovery-002";
+  const body={agent:"antigravity",prompt:"Keep my pending request private.",threadId,requestId};
+  // Exit in an independent Workbench after the snapshot and before opening an agent.
+  const script = 'import {startUiServer} from '+JSON.stringify(new URL("../dist/lib.mjs",import.meta.url).href)+';\n'+
+    'const fs=await import("node:fs");const file='+JSON.stringify(join(f.root,".snout","threads",threadId+".json"))+';\n'+
+    'const server=await startUiServer(process.cwd(),{port:0,configDir:'+JSON.stringify(f.config)+
+    ',resolveSendBin:name=>{if(JSON.parse(fs.readFileSync(file,"utf8")).pending)process.exit(75);return {file:process.execPath,args:["-e","process.exit(99)","--"]}}});\n'+
+    'const page=await (await fetch(server.url+"/")).text();\n'+
+    'const token=/name="snout-token" content="([a-f0-9]{48})"/.exec(page)[1];\n'+
+    'await fetch(server.url+"/api/threads/turn",{method:"POST",headers:{"X-Snout-Token":token,"Content-Type":"application/json"},body:JSON.stringify('+JSON.stringify(body)+')});\n'+
+    'process.exit(76);';
+  const crash=spawnSync(process.execPath,["--input-type=module","-e",script],{cwd:f.root,encoding:"utf8",windowsHide:true,timeout:15000});
+  assert.equal(crash.status,75,crash.stderr);
+  const reopened=await f.start();
+  const view=await reopened.get("thread?id="+threadId);
+  assert.equal(view.thread.turns.length,2);
+  assert.equal(view.thread.turns[1].interrupted,true);
+  assert.equal(view.thread.turns[1].handoffId,a.turn.postHandoffId);
+  assert.equal(view.messages[1].prompt,body.prompt);
+  assert.deepEqual(view.messages[1].replies,[]);
+  assert.equal(view.checkpoint.id,a.turn.postHandoffId);
+  assert.ok(!readFileSync(join(f.root,".snout","threads",threadId+".json"),"utf8").includes(body.prompt));
+  assert.equal((await reopened.post(body)).status,409);
+  const retry=(await reopened.turn({...body,requestId:"checkout-recovery-003"})).at(-1);
+  assert.equal(retry.turn.handoffId,a.turn.postHandoffId);
+  assert.ok(retry.turn.ok);
+  assert.equal((await reopened.get("thread?id="+threadId)).messages[1].prompt,body.prompt);
+});
+
+for (const agent of ["codex","antigravity"]) {
+  test(agent+" recovers an edit made before the provider reports it, with no second grant", async t => {
+    const f=fixture(t,{antigravity:true});
+    const git=(...args)=>assert.equal(spawnSync("git",args,{cwd:f.root,windowsHide:true}).status,0);
+    git("add","--","notes.txt");
+    writeFileSync(join(f.root,"unrelated.txt"),"preserve this local draft\n");
+    const helper=join(f.root,"..","interrupt.cjs");
+    writeFileSync(helper, String.raw`
+      const fs=require("node:fs");
+      const args=process.argv.slice(2),prompt=args.at(-1),codex=args.includes("exec");
+      const out=obj=>console.log(JSON.stringify(obj));
+      const id="abcd1234-1234-4567-abcd-abcd12345678";
+      if(prompt.endsWith("Edit once")){
+        fs.appendFileSync("notes.txt","single edit\n");
+        out(codex?{type:"thread.started",thread_id:id}:{event:"init",conversation_id:id,init:{model:"gemini-4-neon-low"}});
+        setTimeout(()=>process.exit(1),15000);
+      }else{
+        out(codex?{type:"thread.started",thread_id:id}:{event:"init",conversation_id:id,init:{model:"gemini-4-neon-low"}});
+        if(prompt.endsWith("Inspect")){
+          if(!prompt.includes("still on disk") || !args.includes(id))process.exit(3);
+          if(codex?!args.includes('sandbox_mode="read-only"'):!args.includes("plan"))process.exit(4);
+        }
+        if(prompt.endsWith("Finish")){
+          if(!prompt.includes("still on disk")||!args.includes(id))process.exit(5);
+          fs.appendFileSync("notes.txt","next step\n");
+          if(codex)out({type:"item.completed",item:{type:"file_change",changes:[{path:"notes.txt",kind:"update"}]}});
+        }
+        if(codex){
+          out({type:"item.completed",item:{type:"agent_message",text:"OK"}});
+          out({type:"turn.completed",usage:{input_tokens:100,output_tokens:10}});
+        }else out({event:"result",result:{status:"SUCCESS",response:"OK"}});
+      }
+    `);
+    const start=()=>f.start(name=>["codex","agy"].includes(name)?{file:process.execPath,args:[helper]}:undefined);
+    const s=await start(), a=(await s.turn({agent,prompt:"Start"})).at(-1);
+    const threadId=a.thread.id,request={agent,threadId,write:true,confirmed:true,prompt:"Edit once"};
+    const cancel=new AbortController();
+    const stream=await s.post(request,cancel.signal),reader=stream.body.getReader();
+    let text="";
+    while(!text.includes('"session"')) {
+      const next=await reader.read();
+      assert.ok(!next.done,text);
+      text+=new TextDecoder().decode(next.value);
+    }
+    cancel.abort();
+    let view;
+    for (let i=0;i<100;i++) {
+      view=await s.get("thread?id="+threadId);
+      if(view.thread.turns.length===2)break;
+      await new Promise(done=>setTimeout(done,50));
+    }
+    const stop=view.thread.turns[1];
+    assert.ok(stop.interrupted&&!stop.ok&&!stop.postHandoffId);
+    assert.equal(stop.writeRecovery.state,"observed");
+    assert.deepEqual(stop.writeRecovery.patch.files,["notes.txt"]);
+    assert.equal(view.checkpoint.id,a.turn.postHandoffId);
+    assert.equal(view.messages[1].prompt,"Edit once");
+    assert.doesNotMatch(JSON.stringify(stop),/single edit|unrelated.txt|No new file edits/);
+    await new Promise(done=>s.ui.server.close(done));
+    const reopened=await start();
+    assert.equal((await reopened.post({...request,prompt:"Finish",confirmed:false})).status,400);
+    const inspect=(await reopened.turn({agent,threadId,prompt:"Inspect"})).at(-1);
+    assert.ok(inspect.turn.ok,inspect.turn.error);
+    assert.equal(inspect.turn.sessionId,a.turn.sessionId);
+    const path=join(f.root,"notes.txt"),saved=readFileSync(path,"utf8");
+    assert.equal(saved,"alpha line\nbravo line\nsingle edit\n");
+    writeFileSync(path,saved+"outside edit\n");
+    const blocked=(await reopened.turn({...request,prompt:"Finish"})).at(-1);
+    assert.equal(blocked.type,"error");
+    assert.match(blocked.error,/changed since/);
+    assert.equal(readFileSync(path,"utf8"),saved+"outside edit\n");
+    writeFileSync(path,saved);
+    const finish=(await reopened.turn({...request,prompt:"Finish"})).at(-1);
+    assert.equal(finish.turn.completedWrite,true);
+    assert.equal(finish.turn.sessionId,a.turn.sessionId);
+    assert.equal(readFileSync(path,"utf8"),saved+"next step\n");
+    assert.equal(readFileSync(join(f.root,"unrelated.txt"),"utf8"),"preserve this local draft\n");
+  });
+}

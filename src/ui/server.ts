@@ -11,7 +11,7 @@ import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
 import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
 import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
-import { isThreadId, listThreads, loadThread, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
+import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
 import { reviewPatch, type PatchRef } from "../harness/review.js";
 import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
 import { routeInProject } from "../context/route.js";
@@ -548,7 +548,7 @@ function projectApi(root: string, opts: UiOptions) {
       const overridden = new Set(harness.overridden);
       return { project: basename(root), branch: checkpointHead(root).branch ?? null, mode: cfg.mode, harnesses: detectHarnesses(root),
         spend: { requests, costUsd, tokens, todayTokens, todayCostUsd, weekCostUsd, unpriced, byModel, byClient },
-        quotas: readProviderQuotas({ roots: resolvedTerminalRoots() }),
+        quotas: readProviderQuotas({ roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots }),
         heldBack: daily.reduce((sum, row) => sum + row.heldBack, 0),
         flaggedReadSavings: { flagged: flagged.length, heldBack: flagged.filter((r) => !r.observedOnly && r.decision !== "allow" && !overridden.has(r) && r.tokensAvoidedEst > 0).length },
         pendingProposals: proposals(memory(safe)).filter(canSee).length,
@@ -665,7 +665,7 @@ function projectApi(root: string, opts: UiOptions) {
       const threads = listThreads(paths.snoutDir, Infinity).map(t => {
         const checkpoints = t.turns.flatMap(turn => {
           const p = turn?.postHandoffId && packets.get(turn.postHandoffId);
-          if (!p || projectHarness(p.sourceHarness) !== turn.agent) return [];
+          if (!p || !matchesCheckpoint(turn, p)) return [];
           linked.add(p.id);
           return [p];
         });
@@ -1032,8 +1032,10 @@ function projectApi(root: string, opts: UiOptions) {
   function turnBin(agent: HarnessAgent) { return resolveSendTargetBin(agent, opts.resolveSendBin); }
   /** Only the explicit thread detail request loads private display history. */
   function threadView(thread: Thread, cfg: Config) {
-    const id = thread.turns.findLast((t) => t.postHandoffId)?.postHandoffId;
-    const loaded = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
+    const last = thread.turns.findLast(t => t.ok);
+    const id = last?.postHandoffId;
+    const packet = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
+    const loaded = last && packet && matchesCheckpoint(last, packet.packet) ? packet : null;
     const view = loaded && handoffView(loaded, root, cfg);
     const rendered = loaded ? targetHandoff("codex", loaded, root, cfg, paths.snoutDir) : null;
     // Recover only the bounded, scrubbed evidence already saved with each checkpoint.
@@ -1041,7 +1043,7 @@ function projectApi(root: string, opts: UiOptions) {
     const turns = thread.turns.map(turn => {
       if (!turn.ok || !turn.postHandoffId) return turn;
       const packet = savedPacket(paths.snoutDir,turn.postHandoffId,cfg);
-      if (!packet || projectHarness(packet.sourceHarness) !== turn.agent) return turn;
+      if (!packet || !matchesCheckpoint(turn, packet)) return turn;
       const step = packet.decisions[0]?.text || "";
       const split = step.startsWith(turn.agent + ": ") ? step.indexOf(" → ") : -1;
       const request = split > 0 ? step.slice(turn.agent.length + 2,split) : packet.objective;
@@ -1051,7 +1053,7 @@ function projectApi(root: string, opts: UiOptions) {
       return { ...turn, task:threadExcerpt(request,100), outcome:threadExcerpt(answer),
         next:packet.openTasks[0] ? threadExcerpt(packet.openTasks[0],140) : undefined };
     });
-    return { thread:{...thread,turns}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+    return { thread:{...thread,pending:undefined,turns}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
       checkpoint: loaded && view && rendered ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.decisions.map((d) => d.text),
         evidence: view.packet.evidence ?? null, investigation: view.packet.investigation ?? null, sourceHarness: view.packet.sourceHarness,
         branch: view.packet.branch ?? null, baseCommit: view.packet.baseCommit ?? null, createdAt: view.packet.createdAt,
@@ -1072,7 +1074,7 @@ function projectApi(root: string, opts: UiOptions) {
     if (!target || !HARNESS_AGENTS.includes(target) || !last?.ok || last.postHandoffId !== id)
       throw new HttpError(409, "This worker result is unavailable or has been superseded. Review the latest turn.");
     const loaded = loadLatestHandoff(root, paths.snoutDir, { id, cfg });
-    if (!loaded || loaded.packet.id !== id || projectHarness(loaded.packet.sourceHarness) !== last.agent)
+    if (!loaded || !matchesCheckpoint(last, loaded.packet))
       throw new HttpError(409, "The original worker checkpoint is unavailable.");
     const { prompt, tokensEst, drift } = targetHandoff(target, loaded, root, cfg, paths.snoutDir);
     const preview = display(prompt);
@@ -1135,7 +1137,7 @@ function projectApi(root: string, opts: UiOptions) {
       agent = available.find((a) => a === route.profile.harness) ?? available[0]!;
       let tier = effortTier ?? route.tier;
       let quotaReason: string | null = null;
-      const quotas = readProviderQuotas({ roots: resolvedTerminalRoots() });
+      const quotas = readProviderQuotas({ roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots });
       const lowQuotaOf = (a: HarnessAgent) => {
         const q = quotas[a];
         if (!q) return null;
@@ -1251,6 +1253,7 @@ function projectApi(root: string, opts: UiOptions) {
     const line = (value: unknown) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n"); };
     const controller = new AbortController();
     const sentAt = new Date().toISOString(), replies: string[] = [];
+    let snapshot: Thread | undefined;
     let replyBytes = 0;
     let finished = false;
     res.on("close", () => { if (!finished) controller.abort(); });
@@ -1259,6 +1262,10 @@ function projectApi(root: string, opts: UiOptions) {
     try {
       const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
         { projectOnly: true, config: safe, attachment, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
+          onSnapshot: interrupted => {
+            if (conversations.saveTurn(interrupted, { sentAt, prompt: display(prompt), replies: [],
+                auto: body.agent === "auto", model, effort: rawEffort })) snapshot = interrupted;
+          },
           resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: event => {
             if (event.type === "text") {
               const value = display(event.text);
@@ -1273,6 +1280,7 @@ function projectApi(root: string, opts: UiOptions) {
         sentAt, prompt:display(prompt), replies:result.identityMismatch ? [] : replies,
         auto:body.agent === "auto", model, effort:rawEffort,
       });
+      if (snapshot) conversations.discardSnapshot(snapshot);
       const proposedMemories = result.turn.ok && !result.identityMismatch
         ? proposeVerifiedTurnMemories(safe, result.thread, result.turn, prompt)
         : 0;

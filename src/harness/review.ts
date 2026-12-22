@@ -72,7 +72,7 @@ function testRun(item: Record<string,unknown>): TestRun | undefined {
 
 export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
   const files = new Set(previous?.files);
-  let dirty:Set<string>|undefined, index="", invalid=false, changed=false, shellBlocked=false;
+  let dirty:Set<string>|undefined, index="", invalid=false, changed=false, shellBlocked=false, shellRan=false;
   let check:TestRun|undefined;
   try {
     const start = changes(root);
@@ -98,12 +98,26 @@ export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
     }
     if (item.type==="command_execution") {
       shellBlocked ||= item.exit_code === -1;
+      if (item.exit_code === 0) shellRan = true;
       const run = testRun(item);
       if (run) check={...run,digest:capture()?.digest};
       else if (check) check.digest=undefined;
     }
   }
   function finish(): WorkReceipt {
+    // Some Codex runs (especially on Windows) edit tracked/new files via shell commands rather than file_change events.
+    // Reconcile newly modified workspace files against the pre-turn baseline while still enforcing full reviewPatch safety.
+    if (!changed && !invalid && !shellBlocked && shellRan && dirty) {
+      try {
+        const after = changes(root);
+        for (const file of [...after.tracked, ...after.added]) {
+          if (dirty.has(file) && !previous?.files.includes(file)) continue;
+          if (/^(?:\.snout|\.codex|\.agents)\//i.test(file)) continue;
+          files.add(file);
+          changed = true;
+        }
+      } catch { invalid = true; }
+    }
     const patch = capture();
     if (!changed || (patch && previous?.digest===patch.digest))
       return {state:"blocked",message:shellBlocked ? "Shell failed to start. No edit recorded." : "No new file edits recorded."};
@@ -114,4 +128,54 @@ export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
     return {state:"changed",patch,check,message:check.passed+" tests passed at run time."};
   }
   return {observe,finish};
+}
+
+// Recovery is an observation of the workspace, never evidence that the agent
+// authored a patch, passed tests or has permission to write again.
+export type WriteRecovery = { state: "unverified" } | { state: "observed"; patch: PatchRef; contents: string };
+
+function dirtyPaths(root: string) {
+  const {tracked,added} = changes(root);
+  return [...tracked,...added].filter(p => !/^\.snout(?:\/|$)/i.test(p)).sort();
+}
+
+function contents(root: string, cfg: Config, files: string[]) {
+  if (files.length > 16) throw Error("Too many files to reconcile.");
+  const digests = files.map(file => {
+    const local = projectTextFile(root,file,256 * 1024,cfg);
+    if (!local || lstatSync(resolve(root,file)).isSymbolicLink() ||
+        relative(root,local.abs).replaceAll("\\","/") !== file) throw Error("Cannot verify file.");
+    return [file, createHash("sha256").update(readFileSync(local.abs)).digest("hex")];
+  });
+  return hash(JSON.stringify(digests));
+}
+
+export function recoveryMatches(root:string, cfg:Config, state:WriteRecovery): boolean {
+  if (state.state !== "observed") return false;
+  try {
+    const {files,index,digest} = state.patch;
+    return reviewPatch(root,cfg,files,index).ref.digest === digest && contents(root,cfg,files) === state.contents;
+  } catch { return false; }
+}
+
+/** A cancellation can beat the provider's file-change event. Compare against
+ * the pre-turn index and exclude unrelated edits already in the working tree. */
+export function watchWrites(root:string, cfg:Config, prior?:WriteRecovery): () => WriteRecovery | undefined {
+  const unknown = { state:"unverified" } as const;
+  try {
+    const index = indexOfProject(root);
+    const carried = prior?.state === "observed" ? prior.patch.files : [];
+    const existing = dirtyPaths(root).filter(p => !carried.includes(p));
+    const original = contents(root,cfg,existing);
+    return () => {
+      try {
+        if (indexOfProject(root) !== index || contents(root,cfg,existing) !== original) return unknown;
+        const files = dirtyPaths(root).filter(p => !existing.includes(p));
+        if (carried.some(p => !files.includes(p))) return unknown;
+        if (!files.length) return prior;
+        const patch = reviewPatch(root,cfg,files,index).ref;
+        return {state:"observed",patch,contents:contents(root,cfg,files)};
+      } catch { return unknown; }
+    };
+  } catch { return () => unknown; }
 }

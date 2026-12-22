@@ -39,6 +39,7 @@ export { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type 
 export { loadRepoProfile, saveRepoProfile, clearRepoProfile, detectRepoProfile, updateRepoProfileFromFacts, renderRepoProfile, type RepoProfile, type RepoProfileFacts, type VerifiedCommand, type CommandKind } from "./context/profile.js";
 export { desktopConfigFile } from "./agents/mcp-init.js";
 export { startUiServer, type UiOptions } from "./ui/server.js";
+export { parseAntigravityUsage, readProviderQuotas } from "./ui/terminal-sync.js";
 export { codexRows } from "./compact/codex.js";
 export { sessionFacts, codexSessionFacts, geminiSessionFacts, antigravitySessionFacts, testCommand, PASSED, stopsSession } from "./compact/memory.js";
 export { fromInternal } from "./agents/adapt.js";
@@ -62,6 +63,6 @@ export { COVER_ALONE, COVER_WITH_MEANING, historyTerms, MEANING_ALONE as HISTORY
 export { closeSymbolIndex, extractFileSymbols, extractSymbolBlock, renderCodeSearch, searchSymbols, symbolIndexFile, type SymbolEntry, type SymbolHit } from "./map/symbols.js";
 export { closeDocIndex, docIndexFile, extractDocBlock, extractDocSections, renderDocSearch, searchDocSections, type DocHit, type DocSection } from "./map/docs.js";
 export { inferTaskStage, queryContext, renderContextPacket, type ContextDrop, type ContextItem, type ContextPacket, type ContextQuery, type ContextSourceKind, type TaskStage } from "./context/engine.js";
-export { checkHandoffDrift, extractStructuredEvidence, handoffFromFacts, handoffMarkdownPath, handoffsDir, listHandoffs, loadLatestHandoff, renderHandoff, renderHandoffMarkdown, writeHandoff, type HandoffDecision, type HandoffDrift, type HandoffEvidence, type HandoffFileRef, type HandoffInput, type HandoffPacket, type HandoffTestStatus, type LoadedHandoff } from "./context/handoff.js";
+export { adaptiveHandoffBudget, checkHandoffDrift, extractStructuredEvidence, handoffFromFacts, handoffMarkdownPath, handoffsDir, listHandoffs, loadLatestHandoff, renderHandoff, renderHandoffMarkdown, targetHandoff, writeHandoff, type HandoffDecision, type HandoffDrift, type HandoffEvidence, type HandoffFileRef, type HandoffInput, type HandoffPacket, type HandoffTestStatus, type LoadedHandoff } from "./context/handoff.js";
 export { MAX_PEER_DELTA_TOKENS, PEER_ACTIVITY_FILE, readPeerActivity, recordPeerActivity, renderPeerDelta, type PeerActivityEvent, type PeerActivityInput, type PeerDeltaResult, type PeerFileRef } from "./memory/peer-bus.js";
 export { compareArms, entryCostUsd, entryTokens, readTrialLog, renderEconomicsReport, summarizeArm, type AblationArm, type ArmComparison, type ArmEconomics, type CostEntry, type CostRole, type EconomicsComparison, type TrialRecord } from "./ledger/economics.js";

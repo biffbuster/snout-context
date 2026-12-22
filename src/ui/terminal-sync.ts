@@ -9,10 +9,12 @@
  * - Every title, message, tool argument, and handoff brief is scrubbed for secrets and local paths.
  * - Never writes into external CLI directories or auto-imports into private display history.
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { resolveSendTargetBin } from "../context/send.js";
 import { estimateTokens } from "../ledger/tokens.js";
 import { scrub } from "../memory/history.js";
 import { claudeRoot, claudeSlug, codexRoot, type SpendRow } from "../spend/usage.js";
@@ -23,8 +25,8 @@ export type TerminalAgent = "claude" | "codex" | "antigravity";
 
 export interface TerminalRoots {
   claude: string;
-  codex: string;
-  antigravity: string;
+  codex: string | string[];
+  antigravity: string | string[];
 }
 
 export interface TerminalEvent {
@@ -70,11 +72,27 @@ const MAX_SESSIONS = 15;
 const MAX_EVENTS = 60;
 export const TERMINAL_KEY = /^ts_[a-f0-9]{16}$/;
 
+const asDirs = (value: string | string[] | undefined): string[] => {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const dir of list) {
+    if (!dir) continue;
+    const key = resolve(dir).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(dir);
+  }
+  return out;
+};
+
 export function defaultTerminalRoots(): TerminalRoots {
+  const geminiHome = process.env.GEMINI_HOME || join(homedir(), ".gemini");
+  const codexSessions = codexRoot();
   return {
     claude: claudeRoot(),
-    codex: codexRoot(),
-    antigravity: join(process.env.GEMINI_HOME || join(homedir(), ".gemini"), "antigravity-cli", "brain"),
+    codex: [codexSessions, join(dirname(codexSessions), "archived_sessions")],
+    antigravity: [join(geminiHome, "antigravity-cli", "brain"), join(geminiHome, "antigravity", "brain")],
   };
 }
 
@@ -198,10 +216,11 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
     }
   }
 
-  // 2. Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl (scan recent files first)
-  if (roots.codex && existsSync(roots.codex)) {
+  // 2. Codex CLI & Desktop App: ~/.codex/sessions/... and ~/.codex/archived_sessions/... (scan recent files first)
+  const codexDirs = asDirs(roots.codex).filter((d) => existsSync(d));
+  if (codexDirs.length) {
     const files: { file: string; mtimeMs: number; size: number }[] = [];
-    scanJsonlFiles(roots.codex, 3, files);
+    for (const dir of codexDirs) scanJsonlFiles(dir, 3, files);
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const f of files.slice(0, 60)) {
       let cwd: string | null = null;
@@ -227,38 +246,40 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
     }
   }
 
-  // 3. Antigravity CLI: ~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl
-  if (roots.antigravity && existsSync(roots.antigravity)) {
-    const bst = safeStatNoSymlink(roots.antigravity);
-    if (bst && bst.isDirectory()) {
+  // 3. Antigravity CLI & Desktop App: ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain
+  const agyDirs = asDirs(roots.antigravity).filter((d) => existsSync(d));
+  if (agyDirs.length) {
+    const agyFiles: { file: string; mtimeMs: number; size: number }[] = [];
+    for (const rootDir of agyDirs) {
+      const bst = safeStatNoSymlink(rootDir);
+      if (!bst || !bst.isDirectory()) continue;
       let entries: Dirent[] = [];
-      try { entries = readdirSync(roots.antigravity, { withFileTypes: true }); } catch { entries = []; }
-      const agyFiles: { file: string; mtimeMs: number; size: number }[] = [];
+      try { entries = readdirSync(rootDir, { withFileTypes: true }); } catch { entries = []; }
       for (const e of entries) {
         if (!e.isDirectory() || e.isSymbolicLink()) continue;
-        const tr = join(roots.antigravity, e.name, ".system_generated", "logs", "transcript.jsonl");
+        const tr = join(rootDir, e.name, ".system_generated", "logs", "transcript.jsonl");
         const tst = safeStatNoSymlink(tr);
         if (tst && tst.isFile() && tst.size > 0 && tst.size <= MAX_SCAN_FILE_BYTES) {
           agyFiles.push({ file: tr, mtimeMs: tst.mtimeMs, size: tst.size });
         }
       }
-      agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const f of agyFiles.slice(0, 30)) {
-        try {
-          const sample = readHeadUtf8(f.file, 32_768) + "\n" + readTailUtf8(f.file, f.size, 65_536);
-          const hit = textMentionsProject(sample, normDirs);
-          if (hit.matched) {
-            found.push({
-              key: keyFor("antigravity", f.file),
-              agent: "antigravity",
-              file: f.file,
-              mtimeMs: f.mtimeMs,
-              size: f.size,
-              worktree: hit.worktree,
-            });
-          }
-        } catch { /* skip unreadable transcript */ }
-      }
+    }
+    agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const f of agyFiles.slice(0, 40)) {
+      try {
+        const sample = readHeadUtf8(f.file, 32_768) + "\n" + readTailUtf8(f.file, f.size, 65_536);
+        const hit = textMentionsProject(sample, normDirs);
+        if (hit.matched) {
+          found.push({
+            key: keyFor("antigravity", f.file),
+            agent: "antigravity",
+            file: f.file,
+            mtimeMs: f.mtimeMs,
+            size: f.size,
+            worktree: hit.worktree,
+          });
+        }
+      } catch { /* skip unreadable transcript */ }
     }
   }
 
@@ -465,6 +486,7 @@ export interface ProviderQuota {
   planType: string | null;
   primary: QuotaWindow | null;
   secondary: QuotaWindow | null;
+  extraWindows?: { label: string; window: QuotaWindow }[];
   observedAt: string;
 }
 
@@ -484,17 +506,80 @@ function normalizeQuotaWindow(raw: any, nowMs: number): QuotaWindow | null {
   };
 }
 
+/** Parse tab/column output from `agy usage` into a structured Antigravity ProviderQuota. */
+export function parseAntigravityUsage(text: string, nowMs = Date.now()): ProviderQuota | null {
+  let primary: QuotaWindow | null = null;
+  let secondary: QuotaWindow | null = null;
+  const extraWindows: { label: string; window: QuotaWindow }[] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\t+|\s{2,}/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length < 3) continue;
+    const pool = parts[0]!;
+    const windowName = parts[1]!;
+    const pctMatch = /^(\d{1,3})%$/.exec(parts[2]!);
+    if (!pctMatch) continue;
+    const rawRem = Math.max(0, Math.min(100, Number(pctMatch[1])));
+    const resetStr = parts[3] && !Number.isNaN(Date.parse(parts[3])) ? new Date(parts[3]).toISOString() : null;
+    const resetPassed = resetStr !== null && Date.parse(resetStr) <= nowMs;
+    const remainingPct = resetPassed ? 100 : rawRem;
+    const isWeekly = /week/i.test(windowName);
+    const window: QuotaWindow = {
+      remainingPct,
+      usedPct: 100 - remainingPct,
+      windowMinutes: isWeekly ? 10080 : 300,
+      resetsAt: resetStr,
+      resetPassed,
+    };
+    if (/gemini/i.test(pool)) {
+      if (isWeekly) secondary = window;
+      else primary = window;
+    } else {
+      const shortPool = /claude|gpt/i.test(pool) ? "Claude/GPT" : safeText(pool, 16);
+      extraWindows.push({ label: `${shortPool} ${isWeekly ? "Weekly" : "5h"}`, window });
+    }
+  }
+  if (!primary && !secondary && !extraWindows.length) return null;
+  return {
+    agent: "antigravity",
+    planType: null,
+    primary,
+    secondary,
+    ...(extraWindows.length ? { extraWindows } : {}),
+    observedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+let agyQuotaCache: { expiresAt: number; quota: ProviderQuota | null } | null = null;
+
+function readAntigravityQuota(nowMs: number): ProviderQuota | null {
+  if (agyQuotaCache && nowMs < agyQuotaCache.expiresAt) return agyQuotaCache.quota;
+  let quota: ProviderQuota | null = null;
+  try {
+    const bin = resolveSendTargetBin("antigravity");
+    if (bin) {
+      const r = spawnSync(bin.file, [...bin.args, "usage"], { encoding: "utf8", timeout: 4000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+      if (r.status === 0 && r.stdout) quota = parseAntigravityUsage(r.stdout, nowMs);
+    }
+  } catch { /* best-effort read-only telemetry */ }
+  agyQuotaCache = { expiresAt: nowMs + 60_000, quota };
+  return quota;
+}
+
 /**
- * Read account-wide local plan rate-limit telemetry where the CLI records it on disk (e.g. Codex
- * `event_msg:token_count` `rate_limits`). Strictly read-only, zero network calls, zero fake estimates.
+ * Read account-wide local plan rate-limit telemetry where the CLI records it on disk (Codex
+ * Desktop/CLI `event_msg:token_count` `rate_limits`) and optionally via `agy usage`.
+ * Strictly read-only, zero fake estimates.
  */
-export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number } = {}): ProviderQuotas {
+export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number; includeAgyUsage?: boolean } = {}): ProviderQuotas {
   const roots = opts.roots ?? defaultTerminalRoots();
   const nowMs = opts.nowMs ?? Date.now();
   const out: ProviderQuotas = {};
-  if (roots.codex && existsSync(roots.codex)) {
+  const codexDirs = asDirs(roots.codex).filter((d) => existsSync(d));
+  if (codexDirs.length) {
     const files: { file: string; mtimeMs: number; size: number }[] = [];
-    scanJsonlFiles(roots.codex, 3, files);
+    for (const dir of codexDirs) scanJsonlFiles(dir, 3, files);
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
     let bestCodex: { quota: ProviderQuota; tsMs: number } | null = null;
     for (const f of files.slice(0, 20)) {
@@ -529,6 +614,10 @@ export function readProviderQuotas(opts: { roots?: TerminalRoots; nowMs?: number
       }
     }
     if (bestCodex) out.codex = bestCodex.quota;
+  }
+  if (opts.includeAgyUsage) {
+    const agy = readAntigravityQuota(nowMs);
+    if (agy) out.antigravity = agy;
   }
   return out;
 }
