@@ -1,7 +1,7 @@
 /** Workbench-only display history. Never use these files to construct agent inputs,
  * authorize a resume, retrieve memory, or populate a project checkpoint. */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { isThreadId, type Thread } from "../harness/thread.js";
 import { writeAtomic } from "../util/atomic.js";
@@ -78,6 +78,11 @@ export function conversationStore(root: string, configRoot: string) {
   return {
     messages(thread: Thread) {
       return thread.turns.map((_,i) => exchange(read(key(thread,i))) ?? null);
+    },
+    discardSnapshot(thread: Thread) {
+      if (!thread.turns.at(-1)?.interrupted) return;
+      try { unlinkSync(file(key(thread, thread.turns.length - 1), false)); }
+      catch { /* A missing private draft cannot invalidate a committed receipt. */ }
     },
     saveTurn(thread: Thread, data: Exchange) {
       try {

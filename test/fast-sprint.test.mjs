@@ -133,7 +133,12 @@ test("handoff-cross-model and handoff-bloated-session graders reject naive guess
 
 test("offline dry-run exercises all 7 frozen cases for Claude and Codex separately", async (t) => {
   const outRoot = tempDir(t, "snout-sprint-dry-");
-  // Ensure freeze.json matches current files before running dry-run.
+  const freezeFile = fileURLToPath(new URL("../bench/fast-sprint/freeze.json", import.meta.url));
+  const originalFreeze = existsSync(freezeFile) ? readFileSync(freezeFile, "utf8") : null;
+  t.after(() => {
+    if (originalFreeze !== null) writeFileSync(freezeFile, originalFreeze, "utf8");
+  });
+  // Ensure freeze.json matches current files before running dry-run, without leaving it dirty after tests.
   const freezeRes = spawnSync(process.execPath, [RUNNER, "freeze"], { encoding: "utf8", timeout: 10_000, windowsHide: true });
   assert.equal(freezeRes.status, 0, freezeRes.stderr || freezeRes.stdout);
 

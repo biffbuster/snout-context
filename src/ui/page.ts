@@ -29,21 +29,23 @@ export function page(token: string): string {
 <div class="brand-row"><div class="brand"><img class="mark" src="/brand/snout.png" alt="" width="22" height="22"><strong>Snout</strong></div>
 <button type="button" id="hide-sidebar" class="icon-btn" aria-label="Collapse sidebar" title="Collapse sidebar">${icon("M3 4h18v16H3zM10 4v16")}</button></div>
 <div id="navigation" class="sidebar-body">
-<button type="button" id="find-session" aria-controls="panel" aria-keyshortcuts="Control+K Meta+K">${icon("M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0Z")}Search sessions<kbd>Ctrl K</kbd></button>
-<div class="sidebar-scroll">
-<nav class="nav" aria-label="Workspace views">
-<button type="button" data-tab="chat" aria-current="page">${icon("M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")}<span>Sessions</span></button>
-<button type="button" data-tab="memory">${icon("M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5")}<span>Context</span></button>
-</nav>
-<div class="project-bar"><span>Projects</span><button type="button" id="new-task" title="New coordinator session" aria-label="New coordinator session">${icon("M12 4v16M4 12h16")}</button></div>
-<details class="host-tree" open><summary>${icon("M3 4h18v7H3zM3 14h18v6H3zM6 8h2M6 17h2")}Local host<span class="host-light"></span></summary>
-<details open class="repo-tree"><summary id="project" class="project">Loading project…</summary>
-<div id="open-sessions"></div>
-<details class="tree-section" open><summary>Recent sessions</summary><div id="thread-rail" class="thread-rail"></div></details>
-<details class="tree-section sessions-sidebar"><summary>Saved handoffs</summary><div id="session-rail" class="session-rail"></div></details>
-</details></details>
-<details open class="tree-section agents-sidebar"><summary>Agents</summary><div id="agent-rail" class="agent-rail"></div></details>
+<div class="rail-top nav">
+<button type="button" id="project" class="project" aria-expanded="false" aria-controls="rail-picker">
+${icon("M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z")}
+<span class="project-identity grow"><strong id="rail-project">Loading project…</strong><span class="rail-branch">${icon("M6 3v12M6 15a3 3 0 1 1 0 6a3 3 0 0 1 0-6M9 17q9 0 9-8M18 3a3 3 0 1 0 0 6a3 3 0 0 0 0-6")}<span id="rail-branch" class="mono"></span></span></span>
+${icon("m8 9 4-4 4 4m-8 6 4 4 4-4")}</button>
+<label class="rail-search">${icon("M21 21l-5-5M18 10a8 8 0 1 1-16 0a8 8 0 1 1 16 0")}<input type="search" id="find-session" placeholder="Search sessions" aria-label="Search sessions" aria-keyshortcuts="Control+K Meta+K" maxlength="160" autocomplete="off"><kbd>Ctrl K</kbd></label>
+<button type="button" id="new-task" aria-expanded="false" aria-controls="rail-picker">${icon("M12 5v14M5 12h14")}<span class="grow">New session</span>${icon("m6 9 6 6 6-6")}</button>
+<button type="button" data-tab="memory">${icon("M12 3 2 8l10 5 10-5M2 12l10 5 10-5M2 16l10 5 10-5")}<span class="grow">Context library</span>${icon("m9 6 6 6-6 6")}</button>
 </div>
+<div class="rail-heading"><span id="rail-heading">Sessions</span><span id="rail-count"></span><span class="grow"></span>
+<button type="button" id="rail-filter" aria-expanded="false" aria-controls="rail-picker">${icon("M3 6h18M6 12h12M10 18h4")}<span id="rail-filter-label">All</span></button>
+<button type="button" data-tab="chat" id="rail-back" hidden>${icon("m14 6-6 6 6 6")}Sessions</button></div>
+<div class="sidebar-scroll" id="rail-scroll">
+<div id="thread-rail" class="thread-rail"></div>
+<div id="session-rail" class="session-rail" hidden></div>
+</div>
+<div id="rail-picker" class="rail-picker" hidden></div>
 <section id="usage-rail" class="usage-rail" aria-label="Agent and model usage"></section>
 <div class="tail"><details class="project-tools nav" id="project-tools"><summary>${icon("M4 7h16M4 17h16M8 4v6m8 4v6")}Setup</summary><button type="button" id="setup" class="rail-action">${icon("M4 7h16M4 17h16M8 4v6m8 4v6")}<span>Connect agents</span></button>
 <button type="button" data-tab="overview">${icon("M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z")}<span>Activity</span></button>

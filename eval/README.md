@@ -9,10 +9,16 @@ table, and the caveats stated in the output rather than in a footnote nobody rea
 ## Running it
 
 ```bash
-npm run eval          # the tables
-npm run eval:json     # the same numbers as JSON, for tracking over time
+npm run eval                                     # both unit (71) and held-out (40) splits
+npm run eval:json                                # the same numbers as JSON, for tracking over time
+node eval/run.mjs --split heldout                # held-out generalization split only
+node eval/run.mjs --export-jsonl eval-hf.jsonl   # export Hugging Face Datasets-compatible JSONL
 EVAL_REPEATS=10 npm run eval
 ```
+
+`npm run eval` scores two separate sets:
+- **Unit regression split (`eval/dataset.mjs`, 71 cases):** cases written alongside the tier-0 rules to guard against regressions.
+- **Held-out generalization split (`eval/heldout.mjs`, 40 cases):** separate Go server, Go CLI, TypeScript monorepo, and Python service shapes including adversarial false-deny traps (`internal/lock/mutex.go`, `src/dist_url.ts`, `app/auth/token_validator.py`, `app/config/env_loader.py`). Both splits are independently gated (`false-deny <= 2%`, `flag precision >= 95%`, `acc/covered >= 95%`).
 
 No API key, no network calls. The eval covers the deterministic tier only, so every run
 is reproducible on any machine and the cost column is genuinely zero.

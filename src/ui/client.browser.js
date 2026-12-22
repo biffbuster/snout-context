@@ -157,10 +157,7 @@ function head() {
   renderStatus();
   document.querySelectorAll("[data-tab]").forEach((b) => b.dataset.tab === tab ? b.setAttribute("aria-current","page") : b.removeAttribute("aria-current"));
 }
-function project(data) {
-  const folder = el("span","project-icon"); folder.setAttribute("aria-hidden","true");
-  $("project").replaceChildren(folder,el("div","project-identity",el("div","project-name",data.project),el("div","mono muted",data.branch || "No git branch")));
-}
+function project(data) { paintProject(data); }
 function kpi(label,value,caption) { return el("div","card kpi",el("div","label",label),el("div","number",value),el("small","",caption)); }
 function table(headers,rows) {
   return el("div","table",el("table","",el("thead","",el("tr","",headers.map((s) => el("th","",s)))),
@@ -213,6 +210,24 @@ function currentSession() { return hub?.sessions.find((s) => s.id === selectedSe
 function renderRail() {
   const rail = $("session-rail");
   if (!rail || !hub) return;
+if ($("rail-heading")) {
+    if (tab!=="memory" || railState.worktree) return;
+    const matches = text => text.toLowerCase().includes(railState.query);
+    const handoffs = hub.sessions.filter(s=>matches(cleanObjective(s,160)+" "+name(s.sourceHarness)));
+    const notes = (railState.library?.notes || []).filter(t=>matches(t.search));
+    const nodes = [];
+    if (handoffs.length) nodes.push(el("h3","","Saved handoffs"),...handoffs.map(s=>{
+      const item=button([aiIcon(s.sourceHarness),el("span","thread-title",cleanObjective(s,90)),el("small","",relTime(s.createdAt))],
+        ()=>{ closeNavigation(); return openCheckpointInThread(s.id); },"rail-context");
+      item.title="Continue from saved handoff · "+cleanObjective(s,160);
+      return item;
+    }));
+    if (notes.length) nodes.push(el("h3","","Project notes"),...notes.map(t=>
+      button([el("span","thread-title",t.title),el("small","",t.kind)],()=>{closeNavigation();return railState.library.inspect(t);},"rail-context")));
+    $("rail-count").textContent=num(handoffs.length+notes.length);
+    rail.replaceChildren(...(nodes.length ? nodes : [el("p","rail-empty",railState.query ? "No matching context." : "No handoffs or notes yet.")]));
+    return;
+  }
   const active = currentSession();
   selectedSession = active?.id;
   const groups = [["Needs Attention / Active",hub.sessions.filter((s) => s.status !== "settled")],["Settled",hub.sessions.filter((s) => s.status === "settled")]];
@@ -766,6 +781,8 @@ function showLibrary(profile, data, run) {
       item.search = [item.title,item.detail,item.text,item.evidence,item.lesson?.applies,item.citation,item.source,
         item.via,item.id,item.summary,labels[item.kind],states[item.status]].join(" ").toLowerCase();
     }
+    railState.library = {notes:rows.filter(item=>item.status==="active"),inspect};
+    renderRail();
     // Keep current context above history, newest first within each section.
     rows.sort((a,b) => Number(a.group==="history")-Number(b.group==="history") || Date.parse(b.updated)-Date.parse(a.updated));
     render();
@@ -853,7 +870,7 @@ function showAudit(data) {
 // Chat: one thread per task, any mix of agents. Turns stream as JSON lines from the local harness.
 const compactLayout = typeof matchMedia === "function" ? matchMedia("(max-width: 1040px)") : null;
 // Only repository state is shared. Each tab owns its stream, draft and permissions.
-const shared = {threads:[],agents:[],profiles:null,peers:[],peersErr:false,terminals:[],terminalStream:null,repo:null,agentFilter:"",usageWindow:"7d",panelOpen:false,panelTab:"repo",history:new Map()};
+const shared = {threads:[],agents:[],profiles:null,peers:[],peersErr:false,terminals:[],terminalStream:null,repo:null,panelOpen:false,panelTab:"repo",history:new Map()};
 const panes = [
   {key:"primary",title:"Coordinator",host:content,tabs:[]},
   {key:"upper",title:"Agent 1",host:$("upper-body"),tabs:[]},
@@ -911,6 +928,7 @@ function activate(s) {
 }
 function addSession(pane,agent) {
   const s = createSession(pane,agent);
+  s.explicit = true;
   activate(s);
   return s;
 }
@@ -1033,15 +1051,7 @@ function renderChrome() {
     const selected = bar.querySelector?.(".selected");
     if (selected && selected.offsetLeft+selected.offsetWidth > group.clientWidth) group.scrollLeft = selected.offsetLeft;
   }
-  $("open-sessions")?.replaceChildren(...panes.filter(p => p === panes[0] || !shell?.hasAttribute("data-single") || p.active.id || p.active.draft || p.active.controller).map((pane) => {
-    const s = pane.active, last = s.view?.thread.turns.at(-1);
-    const pick = button([sessionDot(s),aiIcon(currentAgent(s)),el("span","tree-label",sessionTitle(s)),
-      el("span","tree-model",s.controller ? "Working" : last?.model || (last ? agentName(last.agent) : s.model || agentName(s.agent)))],() => activate(s),"open-session");
-    pick.setAttribute("aria-pressed",String(s === chat));
-    pick.title = pane.title+" · "+sessionTitle(s);
-    return pick;
-  }));
-  $("thread-rail")?.querySelectorAll?.(".thread-item").forEach((item) => item.setAttribute("aria-pressed",String(item.dataset.thread === chat.id)));
+  renderThreadRail();
   head(); updateAssignments(); rememberSessions();
 }
 function renderStatus() {
@@ -1272,7 +1282,14 @@ async function loadPeers() {
   catch { shared.peers = []; shared.peersErr = true; }
 }
 async function loadRepo() {
-  try { shared.repo = await api("/api/repo"); }
+  try {
+    shared.repo = await api("/api/repo");
+    if (railState.worktree) {
+      const old=railState.worktree;
+      railState.worktree=shared.repo.worktrees?.find(w=>w.name===old.name && w.branch===old.branch) || null;
+    }
+    paintProject(shared.repo);
+  }
   catch { shared.repo = null; }
 }
 async function openCheckpointInThread(id,preferredAgent) {
@@ -1340,7 +1357,7 @@ async function loadChat(run) {
     }
   }
   if (run !== ticket) return;
-  head(); renderAgentRail(); renderThreadRail(); renderUsageRail(); renderChat();
+  head(); renderThreadRail(); renderUsageRail(); renderChat();
 }
 async function loadTerminals() {
   try {
@@ -1352,16 +1369,12 @@ function stopTerminalStream() {
   if (shared.terminalStream) { try { shared.terminalStream.abort(); } catch {} shared.terminalStream = null; }
 }
 function terminalSessionButton(t) {
-  const tot = (t.tokens?.input || 0) + (t.tokens?.cacheRead || 0) + (t.tokens?.output || 0);
-  const item = el("button","thread-item",
-    el("span","thread-title",cleanDisplayText(t.title,72)),
-    el("span","thread-meta",
-      t.active ? el("span","term-dot live") : null,
-      el("span","thread-logos",aiIcon(t.agent)),
-      el("span","grow",(t.model || name(t.agent)) + (t.worktree ? " · " + t.worktree : "")),
-      el("span","mono",t.active ? "live" : tot ? short(tot) : relTime(t.updatedAt))));
+  const title = cleanDisplayText(t.title,140) || "Terminal session";
+  const item = el("button","thread-item",el("span","thread-logos",aiIcon(t.agent)),
+    el("span","thread-title",title),
+    t.active ? el("span","thread-live",el("span","term-dot live"),"Live") : el("span","thread-time",relTime(t.updatedAt)));
   item.type = "button";
-  item.title = name(t.agent) + " · click to watch live or continue in Snout";
+  item.title = [title,name(t.agent),t.model,t.worktree,"Watch or continue in Snout"].filter(Boolean).join(" · ");
   item.addEventListener("click",() => { void openTerminalMirror(t.key); });
   return item;
 }
@@ -1390,9 +1403,10 @@ async function openTerminalMirror(key) {
     streamBox.scrollTop = streamBox.scrollHeight || 0;
     const nextAgent = shared.agents.find((a) => a !== session.agent) || shared.agents[0] || "auto";
     actionsRow.replaceChildren(
-      button("Continue in Snout (" + agentName(nextAgent) + ") →",() => {
+      button((session.worktree ? "Continue in " + (overview?.project || "active project") : "Continue in Snout") + " (" + agentName(nextAgent) + ") →",() => {
         stopTerminalStream();
         dialog.close();
+        scopeRail(null);
         const pane = panes[0];
         const s = (!pane.active.id && !pane.active.controller && !pane.active.draft && !pane.active.live.length) ? pane.active : addSession(pane,nextAgent);
         s.agent = nextAgent; s.model = ""; s.attach = ""; s.brief = ""; s.focusCp = null;
@@ -1428,155 +1442,257 @@ async function openTerminalMirror(key) {
 function renderUsageRail() {
   const rail = $("usage-rail");
   if (!rail) return;
-  const sp = overview?.spend;
-  if (!sp) {
-    rail.replaceChildren(el("div","usage-head",el("span","usage-title","Usage"),el("span","mono muted","Loading…")));
-    return;
-  }
-  const win = shared.usageWindow || "7d";
-  const pickCost = (slice) => win === "today" ? (slice.today?.costUsd || 0) : win === "7d" ? (slice.weekCostUsd || 0) : (slice.costUsd || 0);
-  const pickTok = (slice) => win === "today" ? (slice.today?.tokens || 0) : (slice.tokens || 0);
-  const totalCost = win === "today" ? (sp.todayCostUsd ?? 0) : win === "7d" ? (sp.weekCostUsd ?? 0) : (sp.costUsd ?? 0);
-  const totalTok = win === "today" ? (sp.todayTokens ?? 0) : (sp.tokens ?? 0);
-  const byClient = new Map((sp.byClient || []).map((c) => [c.key,c]));
-  const agents = [...new Set([...["claude","codex","antigravity"].filter((a) => byClient.has(a) || shared.agents.includes(a)),...byClient.keys()])];
-  const rows = agents.map((agent) => {
-    const slice = byClient.get(agent) || {key:agent,tokens:0,costUsd:0,weekCostUsd:0,today:{tokens:0,costUsd:0,requests:0}};
-    return {agent,cost:pickCost(slice),tokens:pickTok(slice)};
-  });
-  const maxMetric = Math.max(1,...rows.map((r) => r.tokens || (r.cost * 100000)));
-  const tabs = el("div","usage-windows",...[["today","Today"],["7d","7d"],["30d","30d"]].map(([id,label]) => {
-    const b = el("button","usage-win",label);
-    b.type = "button";
-    b.setAttribute("aria-pressed",String(win === id));
-    b.addEventListener("click",() => { shared.usageWindow = id; renderUsageRail(); });
-    return b;
-  }));
-  const agentNodes = rows.length ? rows.map((r) => {
-    const bar = el("meter","usage-bar");
-    bar.min = 0; bar.max = maxMetric; bar.value = r.tokens || (r.cost * 100000);
-    bar.setAttribute("aria-label",name(r.agent) + " usage");
-    const metric = r.cost > 0 ? money(r.cost) : r.tokens > 0 ? short(r.tokens) + " tok" : "0";
-    const row = el("button","usage-agent",
-      el("div","usage-agent-top",aiIcon(r.agent),el("span","usage-agent-name",agentName(r.agent)),
-        r.cost > 0 && r.tokens > 0 ? el("span","mono muted",short(r.tokens)) : null,
-        el("span","mono usage-cost",metric)),
-      bar);
-    row.type = "button";
-    row.title = name(r.agent) + " · " + num(r.tokens) + " tokens · click to filter or open";
-    row.addEventListener("click",() => {
-      shared.agentFilter = shared.agentFilter === r.agent ? "" : r.agent;
-      renderAgentRail(); renderThreadRail();
-    });
-    return row;
-  }) : [el("p","usage-empty","Token usage appears as local AIs run.")];
-  const resetIn = (iso) => {
-    const ms = Date.parse(iso || "") - Date.now();
-    if (!Number.isFinite(ms) || ms <= 0) return "reset";
-    const m = Math.ceil(ms / 60000);
-    if (m < 60) return m + "m";
-    const h = Math.floor(m / 60);
-    return h < 24 ? h + "h " + (m % 60) + "m" : Math.floor(h / 24) + "d " + (h % 24) + "h";
+  const quotas = overview?.quotas || {};
+  const providers = ["codex","claude","gemini"];
+  const valid = w => Number.isFinite(w?.remainingPct) && w.remainingPct >= 0 && w.remainingPct <= 100;
+  const period = w => {
+    const m = w.windowMinutes;
+    if (m === 10080) return "Weekly";
+    if (m === 1440) return "Daily";
+    if (!m) return "Current";
+    return m % 60 ? m + "m" : m / 60 + "h";
   };
-  const quotaRows = [];
-  for (const q of Object.values(overview?.quotas || {})) {
-    if (!q) continue;
-    for (const [label, w] of [[q.primary?.windowMinutes >= 1440 ? "7d" : Math.round((q.primary?.windowMinutes || 300) / 60) + "h", q.primary],
-      [q.secondary?.windowMinutes >= 1440 ? "Weekly" : Math.round((q.secondary?.windowMinutes || 10080) / 60) + "h", q.secondary]]) {
-      if (!w) continue;
-      const tone = w.remainingPct <= 15 ? "bad" : w.remainingPct <= 30 ? "warn" : "good";
-      const bar = el("meter","usage-bar quota-bar " + tone);
-      bar.min = 0; bar.max = 100; bar.value = w.remainingPct;
-      bar.setAttribute("aria-label",agentName(q.agent) + " " + label + " remaining");
-      quotaRows.push(el("div","quota-row",
-        el("div","usage-agent-top",aiIcon(q.agent),el("span","usage-agent-name",agentName(q.agent) + " · " + label),
-          w.resetsAt && !w.resetPassed ? el("span","mono muted",resetIn(w.resetsAt)) : null,
-          el("span","mono quota-pct " + tone,w.remainingPct + "% left")),
-        bar));
+  const reset = w => w?.resetsAt && !w.resetPassed && Date.parse(w.resetsAt) > Date.now()
+    ? "Resets " + new Date(w.resetsAt).toLocaleString(undefined,{weekday:"short",hour:"numeric",minute:"2-digit"}) : "";
+  const extra = (quotas.antigravity?.extraWindows || []).filter(e => valid(e.window));
+  const poolName = e => e.label.replace(/\s+(Weekly|Daily|\d+[hm])$/i,"");
+  const sharedPool = extra.filter(e => /^Claude\s*\/\s*GPT$/i.test(poolName(e)));
+  function meter(label,w) {
+    const bar = el("meter","usage-bar");
+    bar.min = 0; bar.max = 100; bar.value = w.remainingPct;
+    bar.setAttribute("aria-label",label + " remaining");
+    return bar;
+  }
+  function limit(label,w,primary = false) {
+    const pct = w.remainingPct;
+    const tone = pct <= 15 ? "bad" : pct <= 30 ? "warn" : "good";
+    const title = label ? label + " · " + period(w) : period(w);
+    const display = primary || !label ? period(w) : title.replace(/ · Weekly$/," · 7d").replace(/ · Daily$/," · 1d");
+    const row = el("span","usage-limit " + tone,
+      el("span","usage-line",el("span","",display),el("span","usage-pct",pct + "%")),
+      meter(title,w));
+    row.title = [title,pct + "% remaining",reset(w)].filter(Boolean).join(" · ");
+    return row;
+  }
+  // Retain native disclosure state and keyboard focus while quota values refresh.
+  if (rail.children.length !== providers.length + 1) {
+    rail.replaceChildren(el("div","usage-head","Usage","Remaining"),...providers.map(id => {
+      const summary = el("summary","",aiIcon(id),el("span","usage-name",agentName(id)));
+      const group = el("details","usage-provider",summary,el("div","usage-detail"));
+      group.setAttribute("name","usage-provider");
+      return group;
+    }));
+  }
+  providers.forEach((id,i) => {
+    const [summary,detail] = rail.children[i+1].children;
+    const q = id === "gemini" ? quotas.antigravity ?? quotas.gemini : quotas[id];
+    let windows = [q?.primary,q?.secondary].filter(valid);
+    const pooled = id === "claude" && !windows.length && sharedPool.length > 0;
+    if (pooled) windows = sharedPool.map(e => e.window);
+    // Prefer a reported daily limit, then a short window. Never call a 5h limit daily.
+    const rank = w => w.windowMinutes === 1440 ? 0 : w.windowMinutes >= 10080 ? 2 : 1;
+    windows.sort((a,b) => rank(a) - rank(b));
+    const [first,...rest] = windows;
+    const label = pooled ? "Antigravity Claude/GPT" : agentName(id);
+    const info = [];
+    if (pooled) info.push(el("span","usage-note","Antigravity quota shared with GPT. Claude Code didn’t report a separate limit."));
+    if (!first) info.push(el("span","usage-note","No quota reported by " + label + "."));
+    else if (reset(first)) info.push(el("span","usage-note",reset(first)));
+    for (const w of rest) info.push(limit("",w));
+    if (id === "gemini" && extra.length) {
+      info.push(el("span","usage-model-head",aiIcon("antigravity"),"Antigravity"));
+      for (const e of extra) info.push(limit(poolName(e),e.window));
+    }
+    if (!info.length) info.push(el("span","usage-note","No other limits reported."));
+    const metric = first ? limit(label,first,true) : el("span","usage-unavailable","Unavailable");
+    const provider = el("span","usage-name",agentName(id),pooled ? el("span","usage-shared","Shared") : null);
+    summary.replaceChildren(aiIcon(id),provider,metric);
+    summary.title = first ? metric.title : "No quota reported";
+    detail.replaceChildren(...info);
+  });
+}
+// Local views never change the server's project or the destination of a send.
+const railState = { filter:"all", more:false, worktree:null, anchor:null, query:"", library:null };
+const railAgents = {codex:"Astra",antigravity:"Neon",claude:"Claude",gemini:"Gemini",auto:"Auto"};
+function paintProject(data) {
+  const selected = railState.worktree;
+  if (!$("rail-project")) return;
+  const title = selected?.name || data?.project || "Local project";
+  const branch = selected?.branch || (selected ? selected.commit : data?.branch) || "No git branch";
+  $("rail-project").textContent = title;
+  $("rail-branch").textContent = selected ? "Read only · " + branch : branch;
+  $("project").title = title + " · " + branch + (selected ? " · Linked worktree (read only)" : "");
+}
+function dismissPicker(restore = false) {
+  const anchor = railState.anchor;
+  if (!anchor) return;
+  $("rail-picker").hidden = true;
+  anchor.setAttribute("aria-expanded","false");
+  railState.anchor = null;
+  if (restore) anchor.focus?.({preventScroll:true});
+}
+function picker(anchor,children) {
+  const menu = $("rail-picker");
+  if (anchor === railState.anchor) return dismissPicker(true);
+  dismissPicker();
+  railState.anchor = anchor;
+  anchor.setAttribute("aria-expanded","true");
+  menu.replaceChildren(...children);
+  menu.hidden = false;
+  const nav = $("navigation").getBoundingClientRect(), rect = anchor.getBoundingClientRect();
+  menu.style.top = Math.max(2,Math.min(rect.bottom-nav.top+4,nav.height-menu.offsetHeight-3))+"px";
+  menu.querySelector("button:not(:disabled)")?.focus({preventScroll:true});
+}
+function choice(label,action,selected=false) {
+  const b = button([label,selected ? el("span","rail-check","✓") : null].flat(),() => {
+    dismissPicker(true);
+    return action();
+  },"rail-choice");
+  if (selected) b.setAttribute("aria-current","true");
+  return b;
+}
+function resetRail() {
+  railState.filter="all"; railState.more=false; railState.query="";
+  if ($("find-session")) $("find-session").value="";
+  if ($("rail-scroll")) $("rail-scroll").scrollTop=0;
+}
+function scopeRail(worktree) {
+  railState.worktree=worktree;
+  resetRail(); paintProject(overview || shared.repo);
+  renderThreadRail();
+}
+function localProjects() {
+  const repo = shared.repo || overview;
+  if (!repo) return;
+  const current = railState.worktree;
+  const rows = [el("h3","","Active project"),
+    choice([el("span","tree-label",repo.project),el("small","tree-label",repo.branch || "Local")],()=>scopeRail(null),!current)];
+  if (repo.worktrees?.length) {
+    rows.push(el("h3","","Linked worktrees · Read only"));
+    for (const w of repo.worktrees) {
+      const b = choice(el("span","rail-worktree",el("span","tree-label",w.name),el("small","tree-label",w.branch || w.commit || "Detached")),
+        ()=>scopeRail(w),w.name===current?.name && w.branch===current?.branch);
+      b.title = [w.name,w.branch,w.commit].filter(Boolean).join(" · ");
+      rows.push(b);
     }
   }
-  const models = (sp.byModel || []).slice(0,5);
-  const held = overview?.heldBack || 0;
-  const more = el("details","usage-more",
-    el("summary","",el("span","","Models & savings"),held ? el("span","mono saving","−" + short(held) + " tok") : null),
-    models.length ? el("div","usage-model-list",...models.map((m) =>
-      el("div","usage-model-row",aiIcon(m.client),el("span","usage-model-name mono",m.key),
-        el("span","mono muted",short(pickTok(m))),
-        el("span","mono",pickCost(m) > 0 ? money(pickCost(m)) : "–")))) : el("p","usage-empty","No model totals in this window yet."),
-    el("div","usage-links",
-      button("Model tiers",() => openTab("handoffs"),"plain-link"),
-      button("Spend report",() => openTab("overview"),"plain-link")));
-  rail.replaceChildren(...[
-    el("div","usage-head",el("span","usage-title","Usage"),tabs,
-      el("span","mono usage-total",totalCost > 0 ? money(totalCost) : totalTok > 0 ? short(totalTok) : "$0.00")),
-    quotaRows.length ? el("div","quota-list",...quotaRows) : null,
-    el("div","usage-agents",...agentNodes),
-    more].filter(Boolean));
+  picker($("project"),rows);
 }
-function renderAgentRail() {
-  const rail = $("agent-rail");
-  if (!rail) return;
-  const known = ["claude","codex","antigravity","gemini"];
-  const installed = new Set(shared.agents);
-  const sessions = hub?.sessions || [];
-  const running = allSessions().filter((s) => s.controller).map(currentAgent);
-  rail.replaceChildren(...known.map((agent) => {
-    const peerItems = shared.peers.filter((p) => p.agent === agent);
-    const cpItems = sessions.filter((s) => s.sourceHarness === agent);
-    const activeTerm = shared.terminals.find((t) => t.agent === agent && t.active);
-    const recentPeer = peerItems.find((p) => Date.now() - Date.parse(p.ts) < 600000);
-    const isRunning = running.includes(agent) || !!activeTerm;
-    const hasDrift = cpItems.some((s) => s.status === "attention") || peerItems.some((p) => p.driftedFiles?.length);
-    const statusText = isRunning ? "live" : recentPeer ? "active" : installed.has(agent) ? "installed" : cpItems.length ? num(cpItems.length) : "";
-    const statusCls = isRunning || recentPeer ? "agent-status live" : hasDrift ? "agent-status warn" : "agent-status";
-    const row = el("button","agent-row",aiIcon(agent),el("span","grow",name(agent)),
-      statusText ? el("span",statusCls,isRunning || recentPeer ? el("span","agent-dot") : null,statusText) : null);
-    row.title=installed.has(agent) ? "Open "+name(agent)+" in Agents and filter sessions" : "Filter sessions by "+name(agent);
-    row.type = "button"; row.setAttribute("aria-pressed",String(shared.agentFilter === agent));
-    row.addEventListener("click",() => {
-      shared.agentFilter = shared.agentFilter === agent ? "" : agent;
-      if (installed.has(agent) && shared.agentFilter) {
-        const workers=panes.slice(1);
-        const existing=workers.flatMap(p=>p.tabs).find(s=>currentAgent(s)===agent);
-        if (existing) activate(existing);
-        else {
-          const pane=workers.find(p=>!p.active.id && !p.active.controller && !p.active.draft && !p.active.live.length && !p.active.incoming && !p.active.parent) || workers[0];
-          addSession(pane,agent);
-        }
-      }
-      renderAgentRail(); renderThreadRail();
-      if (tab === "chat") renderChat();
-    });
-    const children = cpItems.slice(0,2).map((s) => {
-      const btn = el("button","agent-child",el("span","drift-dot " + (s.status === "attention" ? "attention" : "")),
-        el("span","child-title",cleanObjective(s,56)),el("span","mono",relTime(s.createdAt)));
-      btn.type = "button";
-      btn.addEventListener("click",() => openCheckpointInThread(s.id));
-      return btn;
-    });
-    const group = el("div","agent-group",row);
-    if (children.length) group.append(el("details","agent-children",el("summary","",children.length+" recent handoff"+(children.length === 1 ? "" : "s")),...children));
-    return group;
-  }));
+function newSessionMenu() {
+  const rows = [el("h3","","New session in " + (overview?.project || shared.repo?.project || "this project"))];
+  for (const a of ["auto",...shared.agents]) {
+    const label = railAgents[a] || agentName(a);
+    const running = allSessions().some(s=>s.controller && currentAgent(s)===a) ||
+      shared.terminals.some(t=>t.active && t.agent===a);
+    rows.push(choice([aiIcon(a),el("span","grow",label),
+      running ? el("span","thread-live","Live") : null,
+      a!=="auto" && label!==name(a) ? el("small","",name(a)) : null],()=>{
+        scopeRail(null);
+        addSession(panes[0],a);
+      }));
+  }
+  rows.push(choice("Connect agents",()=>{ closeNavigation(); return openSetup(); }));
+  picker($("new-task"),rows);
+}
+function filterMenu() {
+  const select = (id,label) => choice(label,()=>{
+    railState.filter=id; railState.more=false; $("rail-scroll").scrollTop=0; renderThreadRail();
+  },railState.filter===id);
+  const ids = new Set([...shared.agents,...shared.threads.flatMap(t=>t.agents),
+    ...shared.terminals.map(t=>t.agent),...allSessions().map(currentAgent)]);
+  const rows = [el("h3","","Status"),select("all","All sessions"),select("open","Open"),select("live","Live")];
+  ids.delete("auto");
+  if (ids.size) rows.push(el("h3","","Agent"),...[...ids].map(a=>select(a,[aiIcon(a),name(a)])));
+  picker($("rail-filter"),rows);
+}
+function sessionEntries() {
+  const entries = new Map();
+  const tree = railState.worktree;
+  if (!tree) {
+    for (const t of shared.threads) entries.set(t.id,{id:t.id,title:t.title,agents:t.agents,time:t.updatedAt,failed:!t.ok,model:t.last?.model});
+    for (const s of allSessions()) {
+      // Empty panes aren't conversations. Distinct unsaved drafts have no provider id yet.
+      if (!s.id && !s.explicit && !s.controller && !s.live.length && !s.draft.trim() && !s.focusCp && !s.assignment && !s.terminalKey) continue;
+      const key = s.id || s, saved = entries.get(key);
+      const turns = s.view?.thread.turns || [];
+      const agents = new Set([...(saved?.agents || []),...turns.map(t=>t.agent)]);
+      if (s.controller || !agents.size) agents.add(currentAgent(s));
+      const title = s.view?.thread.title || saved?.title || s.live[0]?.prompt || s.terminalTitle ||
+        s.focusCp?.objective || s.assignment || (s.draft.trim() ? "Unsent draft" :
+          s.agent==="auto" ? "New session" : "New " + (railAgents[s.agent] || name(s.agent)) + " session");
+      entries.set(key,{...saved,id:s.id,session:s,title,agents:[...agents],active:!!s.controller,
+        failed:sessionState(s)==="failed",time:s.live.at(-1)?.at || turns.at(-1)?.ts || saved?.time});
+    }
+  }
+  for (const t of shared.terminals) {
+    if (tree && t.worktree?.toLowerCase()!==tree.name.toLowerCase()) continue;
+    entries.set(t.key,{terminal:t,agents:[t.agent],active:t.active,time:t.updatedAt,title:t.title,model:t.model});
+  }
+  const rank = x=>x.active ? 0 : x.session ? 1 : 2;
+  return [...entries.values()].sort((a,b)=>rank(a)-rank(b) || (Date.parse(b.time)||0)-(Date.parse(a.time)||0));
 }
 function renderThreadRail() {
-  const rail = $("thread-rail");
+  const rail=$("thread-rail");
   if (!rail) return;
-  const threads = (shared.agentFilter ? shared.threads.filter((t) => t.agents.includes(shared.agentFilter)) : shared.threads)
-    .map((t) => ({ kind:"thread", updatedAt:t.updatedAt, node:threadButton(t) }));
-  const terminals = (shared.agentFilter ? shared.terminals.filter((t) => t.agent === shared.agentFilter) : shared.terminals)
-    .slice(0,8).map((t) => ({ kind:"terminal", updatedAt:t.updatedAt, active:t.active, node:terminalSessionButton(t) }));
-  const combined = [...threads,...terminals].sort((a,b) => Number(!!b.active) - Number(!!a.active) || Date.parse(b.updatedAt || "") - Date.parse(a.updatedAt || ""));
-  if (!combined.length) { rail.replaceChildren(el("p","rail-empty",shared.agentFilter ? "No sessions for " + name(shared.agentFilter) + " yet." : "Recent chats across Snout and local CLIs appear here.")); return; }
-  rail.replaceChildren(...combined.map((x) => x.node));
+  const {filter,query,worktree} = railState;
+  const context = tab==="memory" && !worktree;
+  if ($("rail-heading")) {
+    $("rail-heading").textContent = context ? "Context library" : "Sessions";
+    $("rail-filter").hidden=context;
+    $("rail-back").hidden=!context;
+    $("find-session").placeholder=context ? "Search context" : "Search sessions";
+    $("find-session").setAttribute("aria-label",$("find-session").placeholder);
+    $("session-rail").hidden=!context;
+    rail.hidden=context;
+    const label = {all:"All",open:"Open",live:"Live"}[filter] || agentName(filter);
+    $("rail-filter-label").textContent=label;
+    $("rail-filter").setAttribute("aria-label","Filter sessions · "+label);
+    $("rail-filter").classList.toggle("active",filter!=="all");
+  }
+  if (context) return renderRail();
+  const rows = sessionEntries().filter(x=>{
+    if (filter==="open" ? !(x.active || x.session) : filter==="live" ? !x.active : filter!=="all" && !x.agents.includes(filter)) return false;
+    return !query || [x.title,x.model,x.terminal?.worktree,...x.agents.flatMap(a=>[name(a),railAgents[a]])].join(" ").toLowerCase().includes(query);
+  });
+  if ($("rail-count")) $("rail-count").textContent=num(rows.length);
+  const nodes=[];
+  if (worktree) {
+    nodes.push(el("p","rail-empty","Viewing linked terminals only. New work stays in " + (overview?.project || "the active project") + "."),
+      button("← All project sessions",()=>scopeRail(null),"rail-more"));
+    if (worktree.latestHandoff) nodes.push(el("p","rail-empty","Latest handoff · " + cleanObjective(worktree.latestHandoff,100)));
+  }
+  if (!rows.length) {
+    nodes.push(el("p","rail-empty",query || filter!=="all" ? "No matching sessions." : "No sessions yet."));
+    if (query || filter!=="all") nodes.push(button("Clear filters",()=>{resetRail();renderThreadRail();},"rail-more"));
+  }
+  const capacity = Math.max(5,Math.floor((($("rail-scroll")?.clientHeight || 200)-40)/34));
+  const count = Math.max(capacity,rows.filter(x=>x.active || x.session).length);
+  for (const x of railState.more || query ? rows : rows.slice(0,count)) {
+    nodes.push(x.terminal ? terminalSessionButton(x.terminal) : threadButton(x));
+  }
+  if (rows.length>count && !query) {
+    const more = button(railState.more ? "Show fewer" : "Show "+(rows.length-count)+" more",()=>{
+      railState.more=!railState.more;
+      renderThreadRail();
+      rail.querySelector?.(".rail-expand")?.focus({preventScroll:true});
+    },"rail-more rail-expand");
+    more.setAttribute("aria-expanded",String(railState.more));
+    nodes.push(more);
+  }
+  rail.replaceChildren(...nodes);
 }
 function threadButton(t) {
-  const item = el("button","thread-item",el("span","thread-title",t.title),
-    el("span","thread-meta",el("span","thread-logos",...t.agents.map((a) => aiIcon(a))),
-      el("span","grow",t.last?.model || t.turns+(t.turns === 1 ? " turn" : " turns"),t.ok ? "" : " · failed"),
-      el("span","mono",t.unpriced === t.turns ? "–" : money(t.costUsd))));
-  item.type = "button"; item.dataset.thread = t.id; item.setAttribute("aria-pressed",String(t.id === chat.id));
-  item.addEventListener("click",() => openThread(t.id));
+  const title = cleanDisplayText(t.title,140) || "Saved session";
+  if (!t.session && t.updatedAt) t={...t,time:t.updatedAt,model:t.last?.model,failed:!t.ok,session:allSessions().find(s=>s.id===t.id)};
+  const state = t.active ? "Live" : t.failed ? "Failed" : t.session ? "Open" : relTime(t.time);
+  const item = el("button","thread-item",el("span","thread-logos",...t.agents.map(a=>aiIcon(a))),
+    el("span","thread-title",title),el("span",t.active ? "thread-live" : t.failed ? "thread-failed" : "thread-time",
+      t.active ? el("span","term-dot live") : null,state));
+  item.title = [title,...t.agents.map(agentName),t.model,state].filter(Boolean).join(" · ");
+  item.type="button";
+  if (t.id) item.dataset.thread=t.id;
+  item.setAttribute("aria-pressed",String(tab==="chat" && t.session===chat));
+  item.addEventListener("click",()=>t.session ? activate(t.session) : openThread(t.id));
   return item;
 }
 async function openThread(id,preferredPane) {
@@ -2052,7 +2168,9 @@ function bindSession(chat) {
       renderRouteBanner();
     }
     box.addEventListener("input",() => {
+      const hadDraft = !!chat.draft.trim();
       chat.draft = box.value;
+      if (!chat.id && !!chat.draft.trim()!==hadDraft) renderThreadRail();
       if (!box.value.trim() && !chat.write) { chat.manualPick = false; chat.autoHint = null; }
       applyPromptRoute();
     });
@@ -2251,7 +2369,7 @@ function bindSession(chat) {
       ...(chosenContextIds.length ? {contextIds:chosenContextIds} : {}),
       ...(live.forNeon ? {draftFor:"antigravity"} : {}),...(chat.model ? {model:chat.model} : {}),...(chat.effort !== "auto" ? {effort:chat.effort} : {}),...(chat.id ? {threadId:chat.id} : {}),...attachBody,...(chat.write ? {write:true,confirmed:true} : {})};
     chat.write = false; chat.contextIds = []; chat.contextTokens = 0; chat.terminalKey = ""; chat.terminalTitle = ""; chat.terminalTokens = 0;
-    say(""); renderAgentRail(); renderChat();
+    say(""); renderChat();
     let started = false;
     try {
       const r = await fetch("/api/threads/turn",{method:"POST",headers:{"X-Snout-Token":token,"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",signal:controller.signal});
@@ -2289,7 +2407,7 @@ function bindSession(chat) {
       chat.controller = null;
       await syncAfterTurn(live);
       await rememberSessions();
-      renderAgentRail(); renderThreadRail(); renderChat(); renderPanel();
+      renderThreadRail(); renderChat(); renderPanel();
 
     }
   }
@@ -2367,7 +2485,7 @@ function renderPanel() {
     shared.repo?.branch ? el("span","mono muted panel-branch",shared.repo.branch) : null,close);
   const subview = shared.panelTab === "handoff" || shared.panelTab === "cost";
   const selected = subview ? "context" : shared.panelTab;
-  const tabs = el("div","panel-tabs",...[["repo","Repo"],["peers","Activity"],["context","Score"],["files","Files"],["docs","Docs"]].map(([id,label]) => {
+  const tabs = el("div","panel-tabs",...[["repo","Repo"],["peers","Activity"],["sessions","Sessions"],["context","Score"],["files","Files"],["docs","Docs"]].map(([id,label]) => {
     const b = el("button","panel-tab",label); b.type = "button"; b.setAttribute("aria-pressed",String(selected === id));
     b.addEventListener("click",() => { shared.panelTab = id; renderPanel(); });
     return b;
@@ -2445,7 +2563,7 @@ function peersPanel() {
       detail: t.durationMs ? seconds(t.durationMs) : "",
     });
   }
-  const peers = shared.agentFilter ? shared.peers.filter((p) => p.agent === shared.agentFilter) : shared.peers;
+  const peers = shared.peers;
   for (const p of peers) {
     timeline.push({
       ts: p.ts,
@@ -2647,15 +2765,19 @@ async function load() {
   } catch (e) { if (run === ticket) { content.replaceChildren(empty("This view could not be loaded.")); say(e.message,true); } }
 }
 function closeNavigation() {
+  dismissPicker();
   $("navigation")?.removeAttribute("data-open");
   $("nav-toggle")?.setAttribute("aria-expanded","false");
 }
 function openTab(next) {
   closeNavigation();
+  if (next !== tab) { resetRail(); railState.library=null; }
+  if (next==="memory" || next==="chat") { railState.worktree=null; paintProject(overview || shared.repo); }
   if (shared.panelOpen) setPanelOpen(false);
   if (tab !== next) content.replaceChildren();
   if (next !== "chat") shell?.setAttribute("data-mobile","primary");
   tab = next;
+  renderThreadRail();
   return load();
 }
 document.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click",() => openTab(b.dataset.tab)));
@@ -2669,16 +2791,52 @@ $("context-toggle")?.addEventListener("click",() => {
   if (shared.panelOpen) closeInspector();
   else showInspector(shared.panelTab);
 });
-$("find-session")?.addEventListener("click",() => showInspector("sessions",true));
+function focusRailSearch() {
+  if (shared.panelOpen) closeInspector();
+  shell?.removeAttribute("data-rail-hidden");
+  $("navigation")?.setAttribute("data-open","");
+  $("nav-toggle")?.setAttribute("aria-expanded","true");
+  $("find-session")?.focus?.();
+  $("find-session")?.select?.();
+}
+$("find-session")?.addEventListener("input",e=>{
+  railState.query=e.currentTarget.value.toLowerCase().trim();
+  railState.more=false;
+  if ($("rail-scroll")) $("rail-scroll").scrollTop=0;
+  renderThreadRail();
+});
+$("find-session")?.addEventListener("keydown",e=>{
+  if (e.key==="Escape" && railState.query) {
+    e.stopPropagation(); e.preventDefault(); railState.query=""; e.currentTarget.value=""; renderThreadRail();
+  }
+});
+$("rail-filter")?.addEventListener("click",filterMenu);
+$("project")?.addEventListener("click",localProjects);
+document.addEventListener?.("pointerdown",e=>{
+  if (railState.anchor && !railState.anchor.contains(e.target) && !$("rail-picker").contains(e.target)) dismissPicker();
+});
+$("rail-picker")?.addEventListener("keydown",e=>{
+  if (e.key!=="ArrowDown" && e.key!=="ArrowUp") return;
+  e.preventDefault();
+  const choices=Array.from(e.currentTarget.querySelectorAll("button"));
+  choices[(choices.indexOf(document.activeElement)+(e.key==="ArrowDown" ? 1 : -1)+choices.length)%choices.length]?.focus();
+});
+$("navigation")?.addEventListener("focusout",e=>{
+  if (railState.anchor && e.relatedTarget && !railState.anchor.contains(e.relatedTarget) && !$("rail-picker").contains(e.relatedTarget)) dismissPicker();
+});
+if (typeof ResizeObserver==="function" && $("rail-scroll")) {
+  new ResizeObserver(()=>renderThreadRail()).observe($("rail-scroll"));
+}
 $("panel-backdrop")?.addEventListener("click",closeInspector);
 document.addEventListener?.("keydown",(event) => {
   if (dialog.open) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault(); showInspector("sessions",true);
+    event.preventDefault(); dismissPicker(); focusRailSearch();
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
-    event.preventDefault(); $("new-task")?.click?.();
+    event.preventDefault(); focusRailSearch(); $("new-task")?.click?.();
   } else if (event.key === "Escape") {
-    if (shared.panelOpen) closeInspector();
+    if (railState.anchor) dismissPicker(true);
+    else if (shared.panelOpen) closeInspector();
     else if ($("project-tools")?.open) $("project-tools").open=false;
     else if (shell?.hasAttribute("data-changes")) $("toggle-changes")?.click();
     else closeNavigation();
@@ -2708,7 +2866,7 @@ function setupLayout() {
     else {
       primary.changesOpen=!shell.hasAttribute("data-changes");
       shell.removeAttribute("data-zoom");
-      shared.agentFilter=""; renderAgentRail(); renderThreadRail();
+      renderThreadRail();
       shell.setAttribute("data-single","");
       focusSession(primary);
     }
@@ -2729,7 +2887,7 @@ function setupLayout() {
     else {
       shell.removeAttribute("data-zoom");
       toggle("data-single"); const single = shell.hasAttribute("data-single");
-      if (single) { shared.agentFilter=""; focusSession(panes[0].active); renderAgentRail(); renderThreadRail(); }
+      if (single) focusSession(panes[0].active);
       renderChrome();
       try { localStorage.setItem("snout-agent-panes",single ? "closed" : "open"); } catch {}
     }
@@ -2773,12 +2931,12 @@ function setupLayout() {
 }
 setupLayout();
 $("refresh").addEventListener("click",() => {
-  if (tab !== "overview") void Promise.all([loadOverview(),loadHub(),loadRepo(),loadPeers(),loadTerminals()]).then(() => { renderThreadRail(); renderAgentRail(); renderPanel(); }).catch((e) => say(e.message,true));
+  if (tab !== "overview") void Promise.all([loadOverview(),loadHub(),loadRepo(),loadPeers(),loadTerminals()]).then(() => { renderThreadRail(); renderPanel(); }).catch((e) => say(e.message,true));
   void load();
 });
 $("return-session")?.addEventListener("click",() => activate(panes[0].active));
 $("setup")?.addEventListener("click",() => { void openSetup().catch((e) => say(e.message,true)); });
-$("new-task")?.addEventListener("click",() => addSession(panes[0]));
+$("new-task")?.addEventListener("click",newSessionMenu);
 let theme = "dark";
 try { const saved = localStorage.getItem("snout-theme"); if (saved === "light" || saved === "dark") theme = saved; } catch { /* Theme still works when local storage is disabled. */ }
 function applyTheme() {
@@ -2802,8 +2960,7 @@ if (document.addEventListener && $("session-rail")) {
     try {
       await Promise.all([loadHub(),loadRepo(),loadPeers(),loadTerminals()]); renderStatus();
       if (tab === "overview") renderSession();
-      if (!$("agent-rail")?.contains?.(document.activeElement)) renderAgentRail();
-      if (!$("thread-rail")?.contains?.(document.activeElement)) renderThreadRail();
+      if (!$("rail-scroll")?.contains?.(document.activeElement)) renderThreadRail();
       const panel = $("panel");
       if (shared.panelTab === "sessions" && panel && !panel.contains?.(document.activeElement)) renderPanel();
     } catch (e) { say(e.message,true); }

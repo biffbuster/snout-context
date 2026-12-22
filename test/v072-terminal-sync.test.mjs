@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFile
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { closeDocIndex, startUiServer } from "../dist/lib.mjs";
+import { closeDocIndex, parseAntigravityUsage, startUiServer } from "../dist/lib.mjs";
 
 const claudeSlug = (dir) => resolve(dir).replace(/[^A-Za-z0-9]/g, "-");
 
@@ -187,4 +187,53 @@ test("readProviderQuotas reads local Codex limits, resets expired windows, and a
   assert.equal(lines[0].agent, "claude");
   assert.match(lines[0].quotaReason || "", /Codex 7d limit is at 12% left/);
   assert.equal(lines.at(-1).turn.ok, true);
+});
+
+test("terminal sync reads Antigravity Desktop + CLI brain dirs, Codex archived sessions, and parses agy usage quotas", async (t) => {
+  const f = fixture(t);
+  const agyDesktopDir = join(f.root, "..", "agy-desktop");
+  const codexArchiveDir = join(f.root, "..", "codex-archived");
+  const now = new Date().toISOString();
+
+  // Desktop Antigravity app transcript in separate brain root
+  const deskConv = join(agyDesktopDir, "desk-2222", ".system_generated", "logs");
+  mkdirSync(deskConv, { recursive: true });
+  writeFileSync(join(deskConv, "transcript.jsonl"), [
+    { type: "USER_INPUT", created_at: now, content: `<USER_REQUEST>\nAudit ${f.root}\\app.ts in desktop app\n</USER_REQUEST>` },
+    { type: "PLANNER_RESPONSE", created_at: now, model: "gemini-4-neon-high", input_tokens: 4000, cache_read_tokens: 1000, output_tokens: 200, content: "Desktop audit ready." },
+  ].map(JSON.stringify).join("\n") + "\n");
+
+  // Archived Codex Desktop session in archived_sessions root
+  mkdirSync(codexArchiveDir, { recursive: true });
+  writeFileSync(join(codexArchiveDir, "rollout-archived.jsonl"), [
+    { type: "session_meta", timestamp: now, payload: { cwd: f.root } },
+    { type: "turn_context", timestamp: now, payload: { cwd: f.root, model: "gpt-6.1-sol" } },
+    { type: "response_item", timestamp: now, payload: { type: "message", role: "user", content: [{ text: "Archived Codex Desktop task" }] } },
+    { type: "response_item", timestamp: now, payload: { type: "message", role: "assistant", content: [{ text: "Archived Codex reply." }] } },
+  ].map(JSON.stringify).join("\n") + "\n");
+
+  f.termRoots.antigravity = [f.termRoots.antigravity, agyDesktopDir];
+  f.termRoots.codex = [f.termRoots.codex, codexArchiveDir];
+  const s = await f.start();
+  const list = await s.get("terminal/sessions");
+  assert.ok(list.sessions.some((x) => x.agent === "antigravity" && x.title.includes("desktop app")), "discovers Antigravity Desktop App transcript");
+  assert.ok(list.sessions.some((x) => x.agent === "codex" && x.title.includes("Archived Codex Desktop")), "discovers archived Codex Desktop transcript");
+
+  const ov = await s.get("overview");
+  assert.ok(ov.spend.byClient.some((c) => c.key === "antigravity" && c.tokens >= 5200), "counts Antigravity Desktop App spend");
+
+  // Parse live `agy usage` TSV output cleanly
+  const sampleUsage = [
+    "Gemini Models\tWeekly Limit Remaining\t23%\t2099-12-22T01:57:14Z",
+    "Gemini Models\tFive Hour Limit Remaining\t95%\t2099-12-21T01:49:56Z",
+    "Claude and GPT models\tWeekly Limit Remaining\t44%\t2099-12-25T23:42:04Z",
+    "Claude and GPT models\tFive Hour Limit Remaining\t100%\t",
+  ].join("\n");
+  const parsed = parseAntigravityUsage(sampleUsage, Date.parse("2026-12-20T15:00:00Z"));
+  assert.equal(parsed.agent, "antigravity");
+  assert.equal(parsed.primary.remainingPct, 95);
+  assert.equal(parsed.secondary.remainingPct, 23);
+  assert.equal(parsed.extraWindows.length, 2);
+  assert.equal(parsed.extraWindows[0].label, "Claude/GPT Weekly");
+  assert.equal(parsed.extraWindows[0].window.remainingPct, 44);
 });

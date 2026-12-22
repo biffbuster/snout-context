@@ -259,3 +259,141 @@ test("cross-agent workbench handoff preserves multi-sentence user decisions and 
     closeIndex(s.indexFile);
   }
 });
+
+test("codex shell-based edits without file_change events still record a verified work receipt while empty shell runs stay blocked", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "snout-codex-shell-edit-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 75 }));
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: root, windowsHide: true }).status, 0);
+  assert.equal(spawnSync("git", ["config", "user.name", "Test"], { cwd: root, windowsHide: true }).status, 0);
+  assert.equal(spawnSync("git", ["config", "user.email", "test@example.com"], { cwd: root, windowsHide: true }).status, 0);
+  writeFileSync(join(root, "app.go"), "package main\nfunc main() {}\n");
+  assert.equal(spawnSync("git", ["add", "app.go"], { cwd: root, windowsHide: true }).status, 0);
+  assert.equal(spawnSync("git", ["commit", "-q", "-m", "init"], { cwd: root, windowsHide: true }).status, 0);
+
+  const fake = join(root, "..", `codex-shell-edit-${Date.now()}.cjs`);
+  t.after(() => rmSync(fake, { force: true }));
+  writeFileSync(fake, [
+    'const args = process.argv.slice(2);',
+    'const prompt = args.at(-1) || "";',
+    'console.log(JSON.stringify({ type: "thread.started", thread_id: "11111111-2222-3333-4444-555555555555" }));',
+    'if (prompt.includes("edit-via-shell")) {',
+    '  require("fs").writeFileSync("app.go", "package main\\nfunc main() { println(1) }\\n");',
+    '  console.log(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "pwsh -Command edit", exit_code: 0, aggregated_output: "" } }));',
+    '} else {',
+    '  console.log(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "git status", exit_code: 0, aggregated_output: "" } }));',
+    '}',
+    'console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "done" } }));',
+    'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 } }));',
+  ].join("\n"));
+  const resolveBin = (name) => name === "codex" ? { file: process.execPath, args: [fake] } : undefined;
+
+  const empty = await runThreadTurn(root, { agent: "codex", prompt: "noop", write: true }, { resolveBin, projectOnly: true });
+  assert.equal(empty.turn.ok, false);
+  assert.equal(empty.turn.work?.state, "blocked");
+
+  const edited = await runThreadTurn(root, { agent: "codex", prompt: "edit-via-shell", write: true }, { resolveBin, projectOnly: true });
+  assert.equal(edited.turn.ok, true);
+  assert.equal(edited.turn.work?.state, "changed");
+  assert.deepEqual(edited.turn.work?.patch?.files, ["app.go"]);
+});
+
+test("an interrupted switch never lends a provisional provider ID to the manual retry", async t => {
+  const {root,resolveBin,calls} = fixture(t);
+  const options = {resolveBin,projectOnly:true,rejoin:true};
+  const a = await runThreadTurn(root,{agent:"codex",prompt:"Diagnose payment retries"},options);
+  const threadId = a.thread.id;
+  const request = {threadId,agent:"antigravity",prompt:"Verify the guards"};
+  const controller = new AbortController();
+  const stopped = await runThreadTurn(root,request,{...options,signal:controller.signal,
+    onEvent:e=>{ if (e.type==="session") controller.abort(); }});
+  assert.equal(stopped.turn.interrupted,true);
+  assert.equal(stopped.turn.ok,false);
+  assert.equal(stopped.turn.sessionId,undefined);
+  assert.equal(stopped.turn.postHandoffId,undefined);
+  const retry = await runThreadTurn(root,request,options);
+  assert.equal(retry.turn.handoffId,a.turn.postHandoffId);
+  assert.ok(!calls()[2].args.includes("--conversation"));
+  assert.match(calls()[2].args.at(-1),/Diagnose payment retries/);
+  const failed = await runThreadTurn(root,{threadId,agent:"codex",prompt:"Return"},
+    {...options,signal:AbortSignal.abort()});
+  assert.equal(failed.turn.ok,false);
+  assert.equal(failed.turn.handoffId,retry.turn.postHandoffId);
+  const result = await runThreadTurn(root,{threadId,agent:"codex",prompt:"Return"},options);
+  assert.equal(result.turn.sessionId,a.turn.sessionId);
+  assert.equal(result.turn.rejoined,true);
+  assert.equal(result.turn.handoffId,retry.turn.postHandoffId);
+  assert.match(calls().at(-1).args.at(-1),/antigravity done/);
+});
+
+test("missing, malformed, edited or misattributed checkpoints stop dispatch, including first switches", async t => {
+  const {root,resolveBin,calls} = fixture(t);
+  const options = {resolveBin,projectOnly:true};
+  const a = await runThreadTurn(root,{agent:"codex",prompt:"Keep paid terminal"},options);
+  const file = join(root,".snout","handoffs",a.turn.postHandoffId+".json");
+  const packet = JSON.parse(readFileSync(file,"utf8"));
+  const req = {threadId:a.thread.id,agent:"antigravity",prompt:"Review"};
+  assert.match(a.turn.checkpointDigest,/^[a-f0-9]{64}$/);
+  for (const changed of [undefined,"{",JSON.stringify({...packet,id:"ho_invalid_id"}),
+    JSON.stringify({...packet,sourceHarness:"claude"}),JSON.stringify({...packet,objective:"Start over"})]) {
+    if (changed===undefined) rmSync(file); else writeFileSync(file,changed);
+    await assert.rejects(runThreadTurn(root,req,options),/checkpoint is unavailable or changed/);
+    assert.equal(calls().length,1);
+  }
+  writeFileSync(file,JSON.stringify(packet));
+  assert.equal((await runThreadTurn(root,req,options)).turn.handoffId,packet.id);
+});
+
+test("a stopped Snout process leaves a recoverable draft and no automatic dispatch or duplicate request", async t => {
+  const {root,resolveBin,calls} = fixture(t);
+  const options = {resolveBin,projectOnly:true,rejoin:true};
+  const a = await runThreadTurn(root,{agent:"codex",prompt:"Trace checkout"},options);
+  const threadId = a.thread.id, dir = join(root,".snout");
+  const req = {threadId,agent:"antigravity",prompt:"PRIVATE_REVIEW_REQUEST"};
+  const requestId = "recovery-attempt-0001";
+  const script = 'import {runThreadTurn} from '+JSON.stringify(new URL("../dist/lib.mjs",import.meta.url).href)+
+    '; await runThreadTurn(process.cwd(),'+JSON.stringify(req)+
+    ',{requestId:"'+requestId+'",attachment:"PRIVATE_ATTACHMENT",projectOnly:true,onSnapshot(){process.exit(75)}})';
+  const crash = spawnSync(process.execPath,["--input-type=module","-e",script],{cwd:root,windowsHide:true,encoding:"utf8"});
+  assert.equal(crash.status,75,crash.stderr);
+  const raw = readFileSync(join(dir,"threads",threadId+".json"),"utf8");
+  assert.doesNotMatch(raw,/PRIVATE_ATTACHMENT|PRIVATE_REVIEW_REQUEST/);
+  const saved = loadThread(dir,threadId);
+  assert.equal(saved.pending,undefined);
+  assert.equal(saved.turns.length,2);
+  assert.deepEqual(saved.turns[0],a.turn);
+  assert.equal(saved.turns[1].interrupted,true);
+  assert.equal(saved.turns[1].handoffId,a.turn.postHandoffId);
+  assert.equal(saved.turns[1].postHandoffId,undefined);
+  await assert.rejects(runThreadTurn(root,req,{...options,requestId}),/already has a receipt/);
+  assert.equal(calls().length,1);
+  const retry = await runThreadTurn(root,req,options);
+  assert.equal(retry.turn.handoffId,a.turn.postHandoffId);
+  assert.equal(retry.thread.turns.length,3);
+  assert.equal(calls().length,2);
+});
+
+test("a second sender cannot start while the first turn is pending", async t => {
+  const {root,resolveBin,calls} = fixture(t);
+  const options = {resolveBin,projectOnly:true};
+  const a = await runThreadTurn(root,{agent:"codex",prompt:"Find checkout"},options);
+  const req = {threadId:a.thread.id,agent:"antigravity",prompt:"Review"};
+  const started = runThreadTurn(root,req,options);
+  await assert.rejects(runThreadTurn(root,req,options),/already running/);
+  assert.equal((await started).turn.ok,true);
+  assert.equal(calls().length,2);
+});
+
+test("a checkpoint written concurrently by a different session cannot replace this thread's evidence", async t => {
+  const {root,resolveBin} = fixture(t);
+  const {writeHandoff} = await import("../dist/lib.mjs");
+  const dir=join(root,".snout");
+  let other;
+  const a = await runThreadTurn(root,{agent:"codex",prompt:"Inspect checkout"},{resolveBin,projectOnly:true,
+    onEvent:e=>{
+      if(e.type==="session") other=writeHandoff(root,dir,{sourceHarness:"codex",objective:"Separate task"},{sessionId:"another-session"});
+    }});
+  assert.ok(other && a.turn.postHandoffId);
+  assert.notEqual(a.turn.postHandoffId,other.id);
+  const packet = JSON.parse(readFileSync(join(dir,"handoffs",a.turn.postHandoffId+".json"),"utf8"));
+  assert.equal(packet.objective,"Inspect checkout");
+});
