@@ -261,7 +261,7 @@ test("cross-agent workbench handoff preserves multi-sentence user decisions and 
 });
 
 test("codex shell-based edits without file_change events still record a verified work receipt while empty shell runs stay blocked", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "snout-codex-shell-edit-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "snout-codex-shell-edit-")));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 75 }));
   assert.equal(spawnSync("git", ["init", "-q"], { cwd: root, windowsHide: true }).status, 0);
   assert.equal(spawnSync("git", ["config", "user.name", "Test"], { cwd: root, windowsHide: true }).status, 0);
