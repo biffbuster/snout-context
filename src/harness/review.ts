@@ -150,12 +150,17 @@ function contents(root: string, cfg: Config, files: string[]) {
   return hash(JSON.stringify(digests));
 }
 
-export function recoveryMatches(root:string, cfg:Config, state:WriteRecovery): boolean {
-  if (state.state !== "observed") return false;
+export function recoveryPreview(root:string, cfg:Config, state:WriteRecovery): string | undefined {
+  if (state.state !== "observed") return;
   try {
     const {files,index,digest} = state.patch;
-    return reviewPatch(root,cfg,files,index).ref.digest === digest && contents(root,cfg,files) === state.contents;
-  } catch { return false; }
+    const current = reviewPatch(root,cfg,files,index);
+    if (current.ref.digest === digest && contents(root,cfg,files) === state.contents) return current.diff;
+  } catch { /* Missing or unsafe files cannot be verified. */ }
+}
+
+export function recoveryMatches(root:string, cfg:Config, state:WriteRecovery): boolean {
+  return recoveryPreview(root,cfg,state) !== undefined;
 }
 
 /** A cancellation can beat the provider's file-change event. Compare against

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { addObservation, buildTurnInvocation, closeIndex, handoffMarkdownPath, listThreads, loadThread, memoryMarkdownPath, parseAntigravityLine, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, storesFor, syncMemoryMarkdown, threadTotals } from "../dist/lib.mjs";
+import { addObservation, writeHandoff, buildTurnInvocation, closeIndex, handoffMarkdownPath, listThreads, loadThread, memoryMarkdownPath, parseAntigravityLine, parseClaudeLine, parseCodexLine, readRouteOutcomes, runThreadTurn, runTurn, storesFor, syncMemoryMarkdown, threadTotals } from "../dist/lib.mjs";
 
 const SECRET = "ghp_" + "a".repeat(30);
 
@@ -396,4 +396,109 @@ test("a checkpoint written concurrently by a different session cannot replace th
   assert.notEqual(a.turn.postHandoffId,other.id);
   const packet = JSON.parse(readFileSync(join(dir,"handoffs",a.turn.postHandoffId+".json"),"utf8"));
   assert.equal(packet.objective,"Inspect checkout");
+});
+
+test("multi-turn handoff preserves opening ticket diagnosis and follow-up review ID without mid-word clipping or pasted code noise", async (t) => {
+  const { root } = fixture(t);
+  const fake = join(root, "..", `handoff-ids-${Date.now()}.cjs`);
+  t.after(() => rmSync(fake, { force: true }));
+  const seenPrompts = [];
+  const seenLog = join(root, "..", `seen-${Date.now()}.jsonl`);
+  t.after(() => rmSync(seenLog, { force: true }));
+  writeFileSync(fake, [
+    'const [agent, logFile, ...args] = process.argv.slice(2);',
+    'const prompt = args.at(-1) || "";',
+    'require("fs").appendFileSync(logFile, JSON.stringify({ agent, prompt }) + "\\n");',
+    'if (agent === "codex") {',
+    '  console.log(JSON.stringify({ type: "thread.started", thread_id: "11111111-2222-3333-4444-555555555555" }));',
+    '  const reply = prompt.includes("CLOUD-68")',
+    '    ? "Verified CLOUD-68 and LIME-38 guards."',
+    '    : "LIME-38: Timeout Pay Timeout Pay Success Timeout. Final Timeout wrongly resets paid state back to retryable.";',
+    '  console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: reply } }));',
+    '  console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 } }));',
+    '} else {',
+    '  console.log(JSON.stringify({ event: "init", conversation_id: "22222222-2222-3333-4444-555555555555", init: { model: "gemini-4-neon" } }));',
+    '  console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "CLOUD-68 LIME-38 current=retryable expected=paid submissions=2 keys=1" } }));',
+    '}',
+  ].join("\n"));
+  const resolveBin = (name) => name === "codex" || name === "agy"
+    ? { file: process.execPath, args: [fake, name === "agy" ? "antigravity" : "codex", seenLog] }
+    : undefined;
+
+  const t1 = await runThreadTurn(root, {
+    agent: "codex",
+    prompt: "Checkout LIME-38. Trace: Timeout Pay Timeout Pay Success Timeout. Identify the risk in the current code. Start your reply with the ticket and trace, then give a brief diagnosis in under 30 words.",
+  }, { resolveBin, projectOnly: true });
+  const t2 = await runThreadTurn(root, {
+    threadId: t1.thread.id,
+    agent: "antigravity",
+    prompt: [
+      "Review CLOUD-68. Verify the diagnosis and return the exact status counts.",
+      "No tools, file access, edits or delegation.",
+      "Current checkout.cjs:",
+      "'use strict';",
+      "module.exports = { checkout, pay, timeout, success };",
+    ].join("\n"),
+  }, { resolveBin, projectOnly: true });
+  await runThreadTurn(root, {
+    threadId: t1.thread.id,
+    agent: "codex",
+    prompt: "Continue the original checkout and return both codes.",
+  }, { resolveBin, projectOnly: true, rejoin: true });
+
+  for (const line of readFileSync(seenLog, "utf8").trim().split("\n")) seenPrompts.push(JSON.parse(line));
+  assert.equal(seenPrompts.length, 3);
+  // Turn 2 (reviewer) receives the full turn-1 diagnosis, not just sentence 1
+  assert.match(seenPrompts[1].prompt, /LIME-38/);
+  assert.match(seenPrompts[1].prompt, /resets paid state back to retryable/);
+  // Turn 3 (returning agent) receives clean review ID + verdict with zero mid-word ellipsis or pasted code noise
+  assert.match(seenPrompts[2].prompt, /CLOUD-68/);
+  assert.match(seenPrompts[2].prompt, /LIME-38/);
+  assert.match(seenPrompts[2].prompt, /current=retryable expected=paid/);
+  assert.doesNotMatch(seenPrompts[2].prompt, /use strict|module\.exports/);
+  assert.doesNotMatch(seenPrompts[2].prompt, /[A-Za-z]…[A-Za-z]/, "no mid-word head…tail slicing in handoff decisions");
+  assert.ok(t2.turn.postHandoffId);
+});
+
+test("session hooks survive concurrent work and review checkpoints from another session", async t => {
+  const {root,resolveBin}=fixture(t), dir=join(root,".snout");
+  let threadId, expected;
+  for (const review of [false,true]) {
+    const result=await runThreadTurn(root,{agent:"codex",prompt:"Check the totals",threadId},{
+      projectOnly:true,resolveBin,onEvent(event) {
+        if (event.type!=="session") return;
+        const input={sourceHarness:"codex",objective:"Verify the checkout total"};
+        const hook=writeHandoff(root,dir,input,{sessionId:event.sessionId,review});
+        const other=writeHandoff(root,dir,input,{sessionId:"other-session",review});
+        // Make the ordering deterministic even on a coarse clock.
+        other.createdAt=new Date(Date.parse(hook.createdAt)+1).toISOString();
+        writeFileSync(join(dir,"handoffs",other.id+".json"),JSON.stringify(other));
+        expected=hook.id;
+      }
+    });
+    assert.ok(expected && result.turn.ok);
+    assert.equal(result.turn.postHandoffId,expected);
+    assert.equal(expected.endsWith("_review"),review);
+    threadId=result.thread.id;
+  }
+  const unchanged=await runThreadTurn(root,{agent:"codex",prompt:"Continue",threadId},{projectOnly:true,resolveBin});
+  assert.ok(unchanged.turn.ok);
+  assert.doesNotMatch(unchanged.turn.postHandoffId,/^ho_auto_/);
+});
+
+test("a hook at the expected path must still match the agent, session and turn", async t => {
+  const {root,resolveBin}=fixture(t), dir=join(root,".snout");
+  for (const overrides of [{sourceHarness:"claude"},{sessionId:"wrong"},{createdAt:"2099-01-01T00:00:00.000Z"}]) {
+    let written=false;
+    const result=await runThreadTurn(root,{agent:"codex",prompt:"Inspect totals"},{
+      projectOnly:true,resolveBin,onEvent(event) {
+        if (event.type!=="session") return;
+        const hook=writeHandoff(root,dir,{sourceHarness:"codex",objective:"Ignore me"},{sessionId:event.sessionId});
+        writeFileSync(join(dir,"handoffs",hook.id+".json"),JSON.stringify({...hook,...overrides}));
+        written=true;
+      }
+    });
+    assert.ok(written && result.turn.ok);
+    assert.doesNotMatch(result.turn.postHandoffId,/^ho_auto_/);
+  }
 });

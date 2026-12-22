@@ -186,7 +186,7 @@ test("turn requests are checked before any agent starts", async (t) => {
 });
 
 // The shipped client against the live server, in a minimal DOM: no markup parser, so text stays text.
-function client(s, overview) {
+function client(s, overview, crypto) {
   class Element {
     constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.value = ""; }
     append(...nodes) { this.children.push(...nodes); }
@@ -205,7 +205,7 @@ function client(s, overview) {
   const ids = Object.fromEntries(["primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "terminal-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
     .map((id) => [id, new Element("div")]));
   const nav = ["chat", "overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
-  const context = createContext({ Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
+  const context = createContext({ crypto, Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
     navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: () => null, setItem: () => {} },
     document: { documentElement: new Element("html"), createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
       querySelector: () => ({ content: s.token }), querySelectorAll: () => nav },
@@ -1147,15 +1147,34 @@ for (const agent of ["codex","antigravity"]) {
     const start=()=>f.start(name=>["codex","agy"].includes(name)?{file:process.execPath,args:[helper]}:undefined);
     const s=await start(), a=(await s.turn({agent,prompt:"Start"})).at(-1);
     const threadId=a.thread.id,request={agent,threadId,write:true,confirmed:true,prompt:"Edit once"};
-    const cancel=new AbortController();
-    const stream=await s.post(request,cancel.signal),reader=stream.body.getReader();
-    let text="";
-    while(!text.includes('"session"')) {
-      const next=await reader.read();
-      assert.ok(!next.done,text);
-      text+=new TextDecoder().decode(next.value);
+    if (agent==="codex") {
+      const live=client(s,undefined,{randomUUID:()=>"interrupted-12345678"}), host=live.ids.content;
+      const row=()=>live.all(live.ids["thread-rail"]).find(n=>n.dataset.thread===threadId);
+      await live.wait(row,"saved thread");
+      await row().emit("click");
+      await live.wait(()=>host.textContent.includes("OK"),"open saved thread");
+      await live.button(host,"Read only").emit("click");
+      await live.button(live.ids.dialog,"Confirm").emit("click");
+      const box=live.all(host).find(n=>n.tagName==="textarea");
+      box.value="Edit once";
+      await box.emit("input");
+      const sending=live.button(host,"Send ↑").emit("click");
+      await live.wait(()=>readFileSync(join(f.root,"notes.txt"),"utf8").includes("single edit"),"edit on disk");
+      await live.button(host,"Stop").emit("click");
+      await sending;
+      await live.wait(()=>live.button(host,"Inspect changes"),"inspect without reloading");
+      assert.ok(live.button(host,"Read only"));
+    } else {
+      const cancel=new AbortController();
+      const stream=await s.post(request,cancel.signal),reader=stream.body.getReader();
+      let text="";
+      while(!text.includes('"session"')) {
+        const next=await reader.read();
+        assert.ok(!next.done,text);
+        text+=new TextDecoder().decode(next.value);
+      }
+      cancel.abort();
     }
-    cancel.abort();
     let view;
     for (let i=0;i<100;i++) {
       view=await s.get("thread?id="+threadId);
@@ -1171,10 +1190,38 @@ for (const agent of ["codex","antigravity"]) {
     assert.doesNotMatch(JSON.stringify(stop),/single edit|unrelated.txt|No new file edits/);
     await new Promise(done=>s.ui.server.close(done));
     const reopened=await start();
+    const preview=(expectedTurns=2)=>fetch(reopened.ui.url+"/api/threads/work",{
+      method:"POST",headers:{"X-Snout-Token":reopened.token,"Content-Type":"application/json"},
+      body:JSON.stringify({threadId,action:"recovery",expectedTurns,files:["unrelated.txt"]})
+    });
+    assert.equal((await preview(1)).status,409);
+    const data=await (await preview()).json();
+    assert.deepEqual(data.files,["notes.txt"]);
+    assert.match(data.preview,/\+single edit/);
+    assert.doesNotMatch(data.preview,/unrelated|local draft/);
+    assert.equal(data.fingerprint,undefined);
+    const c=client(reopened), host=c.ids.content;
+    const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===threadId);
+    await c.wait(row,"interrupted thread");
+    await row().emit("click");
+    await c.wait(()=>c.button(host,"Inspect changes"),"interrupted changes action");
+    const draft=c.all(host).find(n=>n.tagName==="textarea");
+    draft.value="My next instruction";
+    await draft.emit("input");
+    await c.button(host,"Inspect changes").emit("click");
+    await c.wait(()=>c.ids.dialog.textContent.includes("+single edit"),"local diff");
+    assert.doesNotMatch(c.ids.dialog.textContent,/Allow edits|Send to Neon|Patch verified/);
+    assert.equal(draft.value,"My next instruction");
+    assert.equal((await reopened.get("thread?id="+threadId)).thread.turns.length,2);
+    const file=join(f.root,"notes.txt"), original=readFileSync(file,"utf8");
+    writeFileSync(file,original+"external edit");
+    assert.equal((await preview()).status,409);
+    writeFileSync(file,original);
     assert.equal((await reopened.post({...request,prompt:"Finish",confirmed:false})).status,400);
     const inspect=(await reopened.turn({agent,threadId,prompt:"Inspect"})).at(-1);
     assert.ok(inspect.turn.ok,inspect.turn.error);
     assert.equal(inspect.turn.sessionId,a.turn.sessionId);
+    assert.equal((await preview(3)).status,409);
     const path=join(f.root,"notes.txt"),saved=readFileSync(path,"utf8");
     assert.equal(saved,"alpha line\nbravo line\nsingle edit\n");
     writeFileSync(path,saved+"outside edit\n");
