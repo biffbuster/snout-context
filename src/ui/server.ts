@@ -9,7 +9,7 @@ import { agentHooksFile, detectHarnesses, initAgent, projectHarness, type Projec
 import { addMcp, mcpConfigFile } from "../agents/mcp-init.js";
 import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
-import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
+import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, previewBudget, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
 import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
 import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
 import { recoveryPreview, reviewPatch, type PatchRef } from "../harness/review.js";
@@ -198,11 +198,11 @@ function projectApi(root: string, opts: UiOptions) {
         const { packet: p, drift } = h;
         return { id: p.id, objective: p.objective, sourceHarness: p.sourceHarness, branch: p.branch ?? null,
           baseCommit: p.baseCommit ?? null, createdAt: p.createdAt, updatedAt: p.createdAt,
-          status: drift.driftedFiles.length || drift.branchChanged || drift.commitChanged ? "attention" : p.openTasks.length ? "active" : "settled",
-          drift, changedFiles: p.changedFiles, openTasks: p.openTasks, hardConstraints: p.hardConstraints,
+          status: p.blockers?.length || drift.driftedFiles.length || drift.branchChanged || drift.commitChanged ? "attention" : p.openTasks.length ? "active" : "settled",
+          drift, changedFiles: p.changedFiles, openTasks: p.openTasks, blockers: p.blockers, hardConstraints: p.hardConstraints,
           decisions: p.decisions, evidence: p.evidence ?? null, investigation: p.investigation ?? null,
           triedAndFailed: p.triedAndFailed, testStatus: p.testStatus ?? null,
-          tokensEst: targetHandoff("codex", h, root, safe, paths.snoutDir).tokensEst };
+          tokensEst: targetHandoff("codex", h, root, safe, paths.snoutDir, previewBudget(h.packet)).tokensEst };
       });
       const ledger = safeFile(root, paths.ledger, safe, { max: Number.MAX_SAFE_INTEGER });
       const activity = new Map<string, { sessionId: string; client: string; model: string | null; reads: number; withheldTokens: number; lastSeen: string }>();
@@ -371,8 +371,8 @@ function projectApi(root: string, opts: UiOptions) {
       mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
       const loaded = loadLatestHandoff(root, paths.snoutDir, { id, cfg: safe });
       if (!loaded || loaded.packet.id !== id) throw new HttpError(404, "Checkpoint no longer exists.");
-      const rendered = targetHandoff("codex", loaded, root, safe, paths.snoutDir);
-      return { ...handoffView(loaded, root, safe), tokensEst: rendered.tokensEst, preview: rendered.prompt };
+      const rendered = targetHandoff("codex", loaded, root, safe, paths.snoutDir, previewBudget(loaded.packet));
+      return { ...handoffView(loaded, root, safe), tokenBudget: previewBudget(loaded.packet), tokensEst: rendered.tokensEst, preview: rendered.prompt };
     },
     "POST /api/threads/work": (body,_url,_cfg,safe) => {
       const id=text(body,"threadId",60)!;
@@ -586,7 +586,7 @@ function projectApi(root: string, opts: UiOptions) {
     "GET /api/handoffs": (_, _url, _cfg, safe) => {
       const handoffs = recent(safe, 20);
       const latest = handoffs[0];
-      const preview = latest && targetHandoff("codex", latest, root, safe);
+      const preview = latest && targetHandoff("codex", latest, root, safe, paths.snoutDir, previewBudget(latest.packet));
       return { handoffs, latest: latest && preview ? { ...latest, preview: preview.prompt, tokensEst: preview.tokensEst } : null };
     },
     "POST /api/handoffs/render": (body, _url, _cfg, safe) => {
@@ -596,7 +596,7 @@ function projectApi(root: string, opts: UiOptions) {
       const objective = text(body, "objective", 2_000, false);
       if (!target || target === "vscode" || (source && !from) || (id && !HANDOFF_ID.test(id)) || (id && objective)) throw new HttpError(400, "Choose a valid harness and either an objective or a checkpoint.");
       checkRecords(".snout/handoffs");
-      return prepareHandoff(paths, safe, { target, id, from, objective: objective && display(objective) });
+      return prepareHandoff(paths, safe, { workbench:true, target, id, from, objective: objective && display(objective) });
     },
     "POST /api/route": (body, _url, cfg) => routeInProject(root, text(body, "task", 8_000)!, text(body, "from", 32, false), cfg.routeProfiles),
     "POST /api/send": async (body, _url, cfg, safe) => {
@@ -671,7 +671,7 @@ function projectApi(root: string, opts: UiOptions) {
       const packets = new Map(listHandoffs(paths.snoutDir, { cfg: safe }).map(p => [p.id, p]));
       const linked = new Set<string>();
       const summary = (p: HandoffPacket) =>
-        threadExcerpt(p.evidence?.verdict || p.investigation || p.decisions[0]?.text || p.openTasks[0] || "", 220);
+        threadExcerpt(p.evidence?.verdict || p.investigation || p.agentSteps?.[0] || p.decisions[0]?.text || p.openTasks[0] || "", 220);
       const threads = listThreads(paths.snoutDir, Infinity).map(t => {
         const checkpoints = t.turns.flatMap(turn => {
           const p = turn?.postHandoffId && packets.get(turn.postHandoffId);
@@ -708,7 +708,7 @@ function projectApi(root: string, opts: UiOptions) {
         checkRecords(".snout/handoffs");
         const loaded = loadLatestHandoff(root, paths.snoutDir, { id: resolvedId, cfg: safe });
         if (loaded && loaded.packet.id === resolvedId) {
-          const rendered = targetHandoff(target, loaded, root, safe, paths.snoutDir);
+          const rendered = targetHandoff(target, loaded, root, safe, paths.snoutDir, previewBudget(loaded.packet));
           handoffBlock = {
             id: loaded.packet.id,
             tokensEst: rendered.tokensEst,
@@ -1047,14 +1047,14 @@ function projectApi(root: string, opts: UiOptions) {
     const packet = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
     const loaded = last && packet && matchesCheckpoint(last, packet.packet) ? packet : null;
     const view = loaded && handoffView(loaded, root, cfg);
-    const rendered = loaded ? targetHandoff("codex", loaded, root, cfg, paths.snoutDir) : null;
+    const rendered = loaded ? targetHandoff("codex", loaded, root, cfg, paths.snoutDir, previewBudget(loaded.packet)) : null;
     // Recover only the bounded, scrubbed evidence already saved with each checkpoint.
     // Avoid running a Git status/drift scan for every historical receipt.
     const turns = thread.turns.map(turn => {
       if (!turn.ok || !turn.postHandoffId) return turn;
       const packet = savedPacket(paths.snoutDir,turn.postHandoffId,cfg);
       if (!packet || !matchesCheckpoint(turn, packet)) return turn;
-      const step = packet.decisions[0]?.text || "";
+      const step = packet.agentSteps?.[0] || packet.decisions[0]?.text || "";
       const split = step.startsWith(turn.agent + ": ") ? step.indexOf(" → ") : -1;
       const request = split > 0 ? step.slice(turn.agent.length + 2,split) : packet.objective;
       const evidence = packet.evidence;
@@ -1064,12 +1064,13 @@ function projectApi(root: string, opts: UiOptions) {
         next:packet.openTasks[0] ? threadExcerpt(packet.openTasks[0],140) : undefined };
     });
     return { thread:{...thread,pending:undefined,turns}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
-      checkpoint: loaded && view && rendered ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.decisions.map((d) => d.text),
+      checkpoint: loaded && view && rendered ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.agentSteps ?? [],
+        decisions: view.packet.decisions.map(d => d.text),
         evidence: view.packet.evidence ?? null, investigation: view.packet.investigation ?? null, sourceHarness: view.packet.sourceHarness,
         branch: view.packet.branch ?? null, baseCommit: view.packet.baseCommit ?? null, createdAt: view.packet.createdAt,
-        openTasks: view.packet.openTasks, changedFiles: view.packet.changedFiles.map((f) => f.path),
+        openTasks: view.packet.openTasks, blockers: view.packet.blockers, changedFiles: view.packet.changedFiles.map((f) => f.path),
         testStatus: view.packet.testStatus ?? null, drift: view.drift,
-        tokensEst: rendered.tokensEst, preview: rendered.prompt } : null };
+        tokenBudget: previewBudget(view.packet), tokensEst: rendered.tokensEst, preview: rendered.prompt } : null };
   }
   /** Bind review to both saved turns and the currently rendered evidence, including live drift. */
   function workerResult(parent: string, worker: string, id: string, cfg: Config) {
@@ -1086,10 +1087,10 @@ function projectApi(root: string, opts: UiOptions) {
     const loaded = loadLatestHandoff(root, paths.snoutDir, { id, cfg });
     if (!loaded || !matchesCheckpoint(last, loaded.packet))
       throw new HttpError(409, "The original worker checkpoint is unavailable.");
-    const { prompt, tokensEst, drift } = targetHandoff(target, loaded, root, cfg, paths.snoutDir);
+    const { prompt, tokensEst, drift, packet } = targetHandoff(target, loaded, root, cfg, paths.snoutDir, previewBudget(loaded.packet));
     const preview = display(prompt);
     const fingerprint = createHash("sha256").update(JSON.stringify([parent, worker, id, target, destination?.updatedAt, last.ts, preview, drift])).digest("hex");
-    return { target, preview, tokensEst, drift, fingerprint };
+    return { target, preview, tokensEst, drift, fingerprint, openTasks: packet.openTasks, blockers: packet.blockers };
   }
   /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
   function workPreview(thread:Thread,action:unknown,cfg:Config) {
@@ -1199,6 +1200,7 @@ function projectApi(root: string, opts: UiOptions) {
       }
     }
     let attachment = "";
+    let attachedWork: Pick<HandoffPacket, "openTasks" | "blockers"> | undefined;
     if (returnFrom) {
       if (!threadId || !attachId || brief || terminalKey || body.write || body.agent === "auto")
         throw new HttpError(400, "Review worker results in a saved read-only session.");
@@ -1206,6 +1208,7 @@ function projectApi(root: string, opts: UiOptions) {
       if (agent !== result.target || result.fingerprint !== body.fingerprint)
         throw new HttpError(409, "Session or evidence changed. Review the result again.");
       attachment = result.preview;
+      attachedWork = result;
     } else if ((threadId && (attachId || brief || terminalKey)) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
       throw new HttpError(400, "Attach one checkpoint, brief, or terminal session on a new thread only.");
     } else if (terminalKey) {
@@ -1218,9 +1221,14 @@ function projectApi(root: string, opts: UiOptions) {
       checkRecords(".snout/handoffs");
       mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
       try {
-        const prepared = prepareHandoff(paths, safe, { target: agent, id: attachId });
+        const prepared = prepareHandoff(paths, safe, { workbench:true, target: agent, id: attachId });
         if (prepared.packet.id !== attachId) throw new Error("Checkpoint mismatch.");
         attachment = prepared.prompt;
+        // Stale advice remains visible in the original, drift-marked preview.
+        const { branchChanged, commitChanged, driftedFiles } = prepared.drift;
+        attachedWork = branchChanged || commitChanged || driftedFiles.length
+          ? { openTasks: prepared.packet.openTasks, blockers: prepared.packet.blockers }
+          : prepared.packet;
       } catch { throw new HttpError(400, "Choose an available checkpoint."); }
     } else if (brief) {
       const file = archiveRel(brief) && /\.(?:md|txt|rst)$/i.test(brief) && safeFile(root, join(root, brief), safe, { max: 8192 });
@@ -1271,7 +1279,7 @@ function projectApi(root: string, opts: UiOptions) {
     for (const key of locks) pendingTurns.add(key);
     try {
       const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
-        { projectOnly: true, config: safe, attachment, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
+        { projectOnly: true, config: safe, attachment, attachedWork, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
           onSnapshot: interrupted => {
             if (conversations.saveTurn(interrupted, { sentAt, prompt: display(prompt), replies: [],
                 auto: body.agent === "auto", model, effort: rawEffort })) snapshot = interrupted;

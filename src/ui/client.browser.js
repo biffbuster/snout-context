@@ -342,6 +342,7 @@ function renderSession(follow = false) {
     el("p","session-title text",session ? cleanObjective(session,130) : "Review saved checkpoints, changed files and verification history."),
     sessionStream,
     el("div","session-facts",block("Open tasks",list(session?.openTasks,"No open tasks recorded.")),
+      session?.blockers?.length ? block("Blockers",list(session.blockers,"")) : null,
       block("Changed files",sessionFiles(session)),
       block("Verified commands",p?.verifiedCommands.length ? el("div","actions",p.verifiedCommands.map((c) => badge(c.command,"good"))) : empty("No passing runs recorded yet.")),
       block("Pinned gotchas",list(p?.gotchas,"No pinned gotchas.")))].filter(Boolean));
@@ -728,7 +729,8 @@ function showLibrary(profile, data, run) {
       list("Evidence",[p.evidence?.verdict,p.evidence?.rootCause,p.evidence?.verifyCmd,...(p.evidence?.locations || []),
         ...(p.evidence?.edgeCases || []),p.investigation].filter(Boolean)),
       list("Decisions",p.decisions.map(d => d.text)),list("Constraints",p.hardConstraints),
-      list("Open tasks",p.openTasks),list("Attempts",p.triedAndFailed),list("Errors",p.unresolvedErrors),
+      list("Agent history (unverified)",p.agentSteps),
+      list("Open tasks",p.openTasks),list("Blockers",p.blockers || []),list("Attempts",p.triedAndFailed),list("Errors",p.unresolvedErrors),
       list("Next steps",p.nextPointers),p.changedFiles.length ? sessionFiles({...p,drift:changes}) : null,
       p.testStatus ? description(p.testStatus.command+" · "+p.testStatus.result) : null);
   }
@@ -1299,12 +1301,12 @@ async function openCheckpointInThread(id,preferredAgent) {
     const p = data.packet;
     const chat = addSession(pane);
     chat.focusCp = {
-      id: p.id, objective: p.objective, steps: (p.decisions || []).map((d) => d.text),
+      id: p.id, objective: p.objective, steps: p.agentSteps || [], decisions: (p.decisions || []).map(d => d.text),
       evidence: p.evidence || null, investigation: p.investigation || null,
       sourceHarness: p.sourceHarness, branch: p.branch || null, baseCommit: p.baseCommit || null,
-      createdAt: p.createdAt, openTasks: p.openTasks || [],
+      createdAt: p.createdAt, openTasks: p.openTasks || [], blockers: p.blockers || [],
       changedFiles: (p.changedFiles || []).map((f) => f.path),
-      testStatus: p.testStatus || null, drift: data.drift, tokensEst: data.tokensEst, preview: data.preview,
+      testStatus: p.testStatus || null, drift: data.drift, tokenBudget: data.tokenBudget, tokensEst: data.tokensEst, preview: data.preview,
     };
     chat.attach = p.id;
     const alt = preferredAgent || shared.agents.find((a) => a !== p.sourceHarness);
@@ -1945,11 +1947,13 @@ function bindSession(chat) {
     const driftedSet = new Set((cp.drift?.driftedFiles || []).map((f) => f.path));
     const files = [...new Set([...(ev?.locations || []).map((l) => l.split(":")[0]),...(cp.changedFiles || [])])].slice(0,8);
     const checklist = [];
-    if (ev?.verdict) checklist.push({ok:true,text:"Summary: " + ev.verdict});
+    for (const d of (cp.decisions || []).slice(0,2)) checklist.push({text:"Decision: " + d.replace(/^Decision:\s*/i,"")});
+    if (ev?.verdict) checklist.push({text:"Agent assessment (unverified): " + ev.verdict});
     if (cp.testStatus) checklist.push({ok:!!cp.testStatus.passed,text:"Last test (" + (cp.testStatus.passed ? "passed" : "failed") + "): " + cp.testStatus.command});
-    for (const s of (cp.steps || []).slice(0,2)) checklist.push({ok:true,text:s});
+    if (!ev?.verdict && cp.steps?.length) checklist.push({text:"Agent history (unverified): " + cp.steps[0]});
     for (const e of (ev?.edgeCases || []).slice(0,2)) checklist.push({ok:false,text:"Watch out for: " + e});
-    for (const o of (cp.openTasks || []).slice(0,2)) checklist.push({ok:false,text:"Next step: " + o});
+    for (const b of cp.blockers || []) checklist.push({ok:false,text:"Blocker: " + b});
+    for (const o of cp.openTasks || []) checklist.push({ok:false,text:"Next step: " + o});
     const nextAgent = shared.agents.find((a) => a !== cp.sourceHarness) || shared.agents[0];
     const when = cp.createdAt ? relTime(cp.createdAt) : "";
     return el("section","handoff-brief",
@@ -1959,7 +1963,7 @@ function bindSession(chat) {
           when ? el("span","mono","· " + when + (when === "now" ? "" : " ago")) : null,
           cp.branch ? el("span","mono","· " + cp.branch) : null),
         el("div","actions",
-          badge("Compact · " + num(cp.tokensEst) + " tok",cp.tokensEst <= 450 ? "good" : "warn"),
+          badge("Brief · " + num(cp.tokensEst) + " tok",cp.tokensEst <= (cp.tokenBudget || 450) ? "good" : "warn"),
           friendlySync(cp.drift),
           nextAgent && !chat.id ? button("Continue with " + agentName(nextAgent) + " →",() => {
             chat.attach = cp.id; chat.agent = nextAgent; chat.model = "";
@@ -1970,7 +1974,7 @@ function bindSession(chat) {
       ev?.rootCause ? el("p","handoff-prose",cleanDisplayText(ev.rootCause,240)) : (!compact && cp.investigation && cleanDisplayText(cp.investigation,220) ? el("p","handoff-prose",cleanDisplayText(cp.investigation,220)) : null),
       checklist.length ? el("div","checklist-box",
         el("div","checklist-head",el("span","","Carried forward automatically"),el("span","",checklist.length + (checklist.length === 1 ? " note" : " notes"))),
-        ...checklist.map((item) => el("div","checklist-row",el("span","check-icon " + (item.ok ? "ok" : "open"),item.ok ? "✓" : "○"),el("span","text",cleanDisplayText(item.text,180))))) : null,
+        ...checklist.map((item) => el("div","checklist-row",el("span","check-icon" + (item.ok === undefined ? "" : item.ok ? " ok" : " open"),item.ok === undefined ? "•" : item.ok ? "✓" : "○"),el("span","text",cleanDisplayText(item.text,180))))) : null,
       ev?.verifyCmd ? el("div","verify-bar",el("code","",ev.verifyCmd),button("Copy test cmd",() => copy(ev.verifyCmd,"Verify command copied."),"ghost compact-button")) : null,
       files.length ? el("div","file-pills",...files.slice(0,5).map((f) => el("span","file-pill " + (driftedSet.has(f) ? "drifted" : ""),
         el("span","drift-dot " + (driftedSet.has(f) ? "attention" : "")),f,driftedSet.has(f) ? " · edited" : "")),
@@ -2620,15 +2624,16 @@ function contextPanel() {
   if (health) { meter.min = 0; meter.max = 100; meter.value = health.healthScore; meter.setAttribute("aria-label","Context health score"); }
   const mode = overview?.mode;
   const modeText = mode === "enforce" ? "Auto-trimming" : "Watching only";
+  const budget = cp?.tokenBudget || 450;
   const budgetMeter = cp ? el("meter","health-meter budget-meter") : null;
-  if (budgetMeter && cp) { budgetMeter.min = 0; budgetMeter.max = 450; budgetMeter.value = Math.min(450,cp.tokensEst); budgetMeter.setAttribute("aria-label","Handoff token budget"); }
+  if (budgetMeter && cp) { budgetMeter.min = 0; budgetMeter.max = budget; budgetMeter.value = Math.min(budget,cp.tokensEst); budgetMeter.setAttribute("aria-label","Handoff token budget"); }
   return [
     health ? el("div","health-card",el("div","row",el("h3","","Context score"),badge(modeText,mode === "enforce" ? "good" : "")),
       el("div","health-value",el("strong","mono",num(health.healthScore)),el("span","muted mono","/ 100")),meter,
       el("p","note","Higher means less noise sent to your AIs. Snout spots ~" + num(health.estimatedSaveableTokensPerSession) + " tokens of noisy files per session."),
       button("Check noisy files →",() => openTab("audit"),"plain-link")) : null,
     cp ? section("Next handoff ready",
-      panelRow(el("span","mono grow",num(cp.tokensEst) + " / 450 tokens"),friendlySync(cp.drift)),
+      panelRow(el("span","mono grow",num(cp.tokensEst) + " / " + num(budget) + " tokens"),friendlySync(cp.drift)),
       budgetMeter,
       el("p","note text",cleanDisplayText(cp.evidence?.verdict,160) || cleanObjective(cp,120)),
       el("div","actions panel-actions",
@@ -2737,10 +2742,13 @@ function handoffPanel() {
   return [
     panelRow(el("span","grow",cp.sourceHarness ? "From " + name(cp.sourceHarness) : "Saved handoff"),friendlySync(cp.drift)),
     section("TASK",el("p","text",cleanObjective(cp,160))),
-    ev?.verdict ? section("SUMMARY",el("p","text",cleanDisplayText(ev.verdict,240))) : null,
-    ev?.rootCause ? section("WHY IT HAPPENED",el("p","text",cleanDisplayText(ev.rootCause,240))) : null,
+    ev?.verdict ? section("AGENT ASSESSMENT (UNVERIFIED)",el("p","text",cleanDisplayText(ev.verdict,240))) : null,
+    ev?.rootCause ? section("POSSIBLE CAUSE",el("p","text",cleanDisplayText(ev.rootCause,240))) : null,
     ev?.verifyCmd ? section("HOW TO TEST",el("div","verify-bar",el("code","",ev.verifyCmd),button("Copy",() => copy(ev.verifyCmd,"Verify command copied."),"ghost compact-button"))) : null,
-    section("STEPS CARRIED",cp.steps.length ? el("ol","timeline",...cp.steps.map((s) => el("li","text",s))) : empty("No decisions recorded yet.")),
+    cp.blockers?.length ? section("BLOCKERS",el("ul","file-list",...cp.blockers.map(b => el("li","text",b)))) : null,
+    cp.openTasks?.length ? section("OPEN TASKS",el("ol","timeline",...cp.openTasks.map(t => el("li","text",t)))) : null,
+    cp.decisions?.length ? section("DECISIONS",el("ul","file-list",...cp.decisions.map(d => el("li","text",d)))) : null,
+    cp.steps?.length ? section("AGENT HISTORY (UNVERIFIED)",el("ol","timeline",...cp.steps.map(s => el("li","text",s)))) : null,
     section("FILES TOUCHED",cp.changedFiles.length ? el("ul","file-list",...cp.changedFiles.map((f) => el("li","mono",f))) : empty("No files edited yet.")),
     cp.testStatus ? section("LAST TEST",panelRow(el("span","mono grow",cp.testStatus.command),badge(cp.testStatus.passed ? "Passed" : "Failed",cp.testStatus.passed ? "good" : "warn"))) : null,
     el("p","note",num(cp.tokensEst) + " tokens — Snout checks if any of these files changed before handing them to the next AI."),

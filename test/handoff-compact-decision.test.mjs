@@ -652,3 +652,36 @@ test("verification keeps numeric results with their steps and the concrete cause
   }
   assert.equal(cli(["handoff", "load", "--id", packet.id, "--json"]).packet.investigation, finding);
 });
+
+test("role- and domain-prefixed standing decisions survive extraction into handoffs", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const file = join(root, "role-decisions.jsonl");
+  const maintainer = "Maintainer decision for the implementer in the next session: keep the public router signature unchanged and add HandoffReg_ROUTER_42.";
+  const team = "Team policy for auth routes: reject expired tokens with HTTP 401.";
+  const security = "Security requirement: never log bearer headers in middleware.";
+  const prompt = [
+    "Investigate the router failure and leave the working tree clean.",
+    maintainer,
+    team,
+    security,
+    "What is the team policy for retries?",
+    "Team policy changed yesterday without notice.",
+  ].join("\n");
+  const rows = [
+    { type: "user", message: { content: prompt } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Root cause located in src/export.py." }] } },
+  ];
+  writeFileSync(file, rows.map(JSON.stringify).join("\n"));
+  const facts = sessionFacts(file, root);
+  assert.deepEqual(facts.decisions, [maintainer, team, security]);
+  const packet = handoffFromFacts(root, snoutDir, facts, {
+    agent: "claude",
+    model: "claude-sonnet-5-5",
+    branch: "main",
+    session: "role-prefix",
+  });
+  assert.ok(packet);
+  assert.deepEqual(packet.decisions.map((item) => item.text), [maintainer, team, security]);
+  const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
+  assert.match(compact.prompt, /HandoffReg_ROUTER_42/);
+});

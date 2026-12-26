@@ -223,6 +223,13 @@ const WEAK_MARKERS = [
 const GENERATOR_HINT =
   /\b((?:auto-?)?generat\w*|codegen|protoc|openapi|swagger|graphql-codegen|prisma|thrift|grpc|bindgen|sqlc|jooq|wsdl|xsd|scaffold)\b/i;
 
+/**
+ * PEM private-key header at the start of a file (allowing an optional UTF-8 BOM, blank lines,
+ * or OpenSSL `Bag Attributes` metadata). Anchoring at the start catches `.key`/`.pkcs8`/unnamed
+ * key files while avoiding false positives on source or docs that embed sample key strings.
+ */
+const PEM_PRIVATE_KEY = /^\uFEFF?(?:[ \t]*(?:Bag Attributes|Key Attributes|subject=|issuer=|localKeyID:|friendlyName:)[^\n]*\n|[ \t]*\n)*-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----\r?(?:\n|$)/;
+
 /** How many lines from the top a generator banner may appear. */
 const BANNER_LINES = 6;
 
@@ -356,6 +363,28 @@ const RULES: readonly Rule[] = [
       /(^|\/)(__snapshots__|cassettes)(\/|$)/.test(s.rel) || name.endsWith(".snap")
         ? marginal("snapshot", `${safePath(s.rel)} is a recorded snapshot or fixture; useful only when the task is specifically about it.`)
         : null,
+  },
+
+  // 8a. Private-key material detected from the first 2 KB when the path itself did not
+  // match `redact` (for example `certs/staging.key` or a `.pkcs8`/extensionless key).
+  // Placed right before `binary-content` so cheaper path rules still pay zero disk I/O
+  // and this reuses the same 2 KB head read.
+  {
+    label: "secret",
+    run: (s) => {
+      if (matchesAny(s.rel, s.cfg.redactExempt)) return null;
+      const head = decode(s.head());
+      if (!head || !PEM_PRIVATE_KEY.test(head)) return null;
+      return {
+        verdict: "ask",
+        tier: 0,
+        rule: "secret",
+        value: 0,
+        confidence: 1,
+        reason: `${safePath(s.rel)} begins with a PEM private key header. snout never sends this file anywhere and does not classify it; confirm before it enters the transcript.`,
+        warn: true,
+      };
+    },
   },
 
   // 8b. Binary content, detected from the bytes rather than the name.

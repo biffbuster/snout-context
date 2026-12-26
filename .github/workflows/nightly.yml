@@ -8,9 +8,19 @@ on:
   workflow_dispatch:
 
 jobs:
-  # The full CI suite: every OS and Node version, eval gate, committed bundle, latency.
-  ci:
-    uses: ./.github/workflows/ci.yml
+  # Fast Linux sanity pass on main (full Linux/macOS/Windows matrix already gates every PR and push in ci.yml,
+  # avoiding nightly macOS arm64 runner-capacity queue timeouts on unchanged code).
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.x"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run eval
 
   # Does the latest Claude Code / Codex release still speak the hook contract Snout relies on?
   # Catches a renamed hook field the night it ships, before users notice Snout went quiet.

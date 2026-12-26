@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { missingSessionSources } from "./compat-session.mjs";
 
 const PLATFORM = `${process.platform === "win32" ? "win32" : process.platform}-${process.arch}`;
 
@@ -33,7 +34,6 @@ const AGENTS = {
       additionalContext: "repo brief, recall and map",
       updatedToolOutput: "Squeeze output rewriting",
       transcript_path: "memory cards and spend",
-      '"startup","resume","clear","compact"': "SessionStart source (brief on startup and clear)",
     },
   },
   codex: {
@@ -91,6 +91,29 @@ for (const [name, a] of Object.entries(AGENTS)) {
     if (missing.length) failed = true;
   } catch (e) {
     console.log(`::warning::${name} ${version}: could not fetch or read the ${PLATFORM} build (${String(e.message).split("\n")[0]})`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Check the public SDK separately from the CLI. Their latest versions can differ.
+if (!only || only === "claude") {
+  const dir = mkdtempSync(join(tmpdir(), "compat-claude-sdk-"));
+  let tgz;
+  try {
+    tgz = npm("pack", "@anthropic-ai/claude-agent-sdk@latest", "--ignore-scripts", "--silent", "--pack-destination", dir).split("\n").pop();
+    const types = execFileSync("tar", ["-xOf", join(dir, tgz), "package/sdk.d.ts"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    const missing = missingSessionSources(types);
+    const line = `${tgz} SessionStart sources: ${missing.length ? "MISSING " + missing.join(", ") : "all required values present"}`;
+    console.log(missing.length ? `::error::${line}` : line);
+    summary(`- ${line}`);
+    if (missing.length) failed = true;
+  } catch (e) {
+    // Match the native probes' warning policy for registry outages only.
+    const line = `Claude SessionStart source check failed: ${String(e.message).split("\n")[0]}`;
+    console.log(`::${tgz ? "error" : "warning"}::${line}`);
+    summary(`- ${line}`);
+    if (tgz) failed = true;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
