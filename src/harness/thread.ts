@@ -22,6 +22,7 @@ import { containedPath, inside } from "../util/project-file.js";
 import { safeText } from "../util/safe.js";
 import { projectHarness } from "../agents/init.js";
 import { observeEdits, recoveryMatches, reviewPatch, watchWrites, type WriteRecovery, type PatchRef, type WorkReceipt } from "./review.js";
+import { pendingWork, type PendingWork } from "./pending.js";
 import { runTurn, type TurnOptions, type TurnSummary } from "./run.js";
 import { HARNESS_AGENTS, type HarnessAgent, type HarnessTokens } from "./stream.js";
 
@@ -59,6 +60,8 @@ interface PendingTurn { nonce: string; pid: number; receipt: ThreadTurn }
 export interface Thread { pending?: PendingTurn; v: 1; parentId?: string; id: string; title: string; createdAt: string; updatedAt: string; turns: ThreadTurn[] }
 export interface ThreadTurnRequest { threadId?: string; agent: HarnessAgent; prompt: string; model?: string; write?: boolean }
 export interface ThreadOptions extends TurnOptions {
+  /** Only from an explicitly selected, validated checkpoint. Never parse arbitrary attachments. */
+  attachedWork?: PendingWork & Partial<Pick<HandoffPacket, "decisions" | "agentSteps">>;
   /** Private display storage only. Never include attachments or assembled context. */
   onSnapshot?: (interrupted: Thread) => void;
   review?: PatchRef; apply?: PatchRef; config?: Config; projectOnly?: boolean; attachment?: string; rejoin?: boolean; parentId?: string; returnedFrom?: string; draftFor?: "antigravity"; requestId?: string }
@@ -256,6 +259,19 @@ function compactAsk(text: string, maxChars: number, alreadyCaptured: string[] = 
   return ordered.map((idx, pos) => (pos === 0 ? "" : idx === ordered[pos - 1]! + 1 ? " " : " … ") + segments[idx]).join("");
 }
 
+// Reproduction steps and comments in a pasted issue are evidence, not
+// standing instructions. Keep the original prompt available to the agent.
+function outsideIssueBody(prompt: string): string {
+  const lines = prompt.split(/\r?\n/);
+  let quoted = false;
+  return lines.filter((line, index) => {
+    if (/^(?:(?:github|gitlab) )?(?:issue|bug report) #\d+:/i.test(line) &&
+        /^#\s/.test(lines[index + 1] ?? "")) quoted = true;
+    if (/^(?:#{1,3}\s+)?(?:my request|my instructions|end (?:of )?issue|user instructions)\b/i.test(line)) quoted = false;
+    return !quoted;
+  }).join("\n");
+}
+
 export async function runThreadTurn(projectDir: string, request: ThreadTurnRequest, options: ThreadOptions = {}) {
   const { agent, prompt, model, write } = request;
   if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
@@ -404,38 +420,55 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
           return created >= startedAt && created <= finishedAt &&
             !previous.some(old => old.id === p.id && old.createdAt === p.createdAt);
         });
+        const { work: pending, prose } = pendingWork(summary.reply, [beforePacket, options.attachedWork, after], threadExcerpt);
+        // A selected checkpoint starts a new thread. Never extract decisions from
+        // the attachment text or promote a delegated worker's answer.
+        const prior = beforePacket ?? (!last && !options.returnedFrom ? options.attachedWork : undefined);
+        const carried = prior?.decisions ?? [];
         if (after) {
-          turn.postHandoffId = after.id;
-          turn.checkpointDigest = digest(after);
+          const decisions = [...after.decisions, ...carried.filter(d => !after.decisions.some(a => a.text === d.text))].slice(0, 12);
+          const agentSteps = [...new Set([...(after.agentSteps ?? []), ...(prior?.agentSteps ?? [])])].slice(0, MAX_STEPS);
+          // A provider owns its mutable Stop checkpoint. Link it unchanged when possible,
+          // otherwise snapshot the additional thread state under a separate immutable ID.
+          const same = decisions.length === after.decisions.length &&
+            JSON.stringify(agentSteps) === JSON.stringify(after.agentSteps ?? []) &&
+            JSON.stringify(after.openTasks) === JSON.stringify(pending.openTasks) &&
+            JSON.stringify(after.blockers ?? []) === JSON.stringify(pending.blockers);
+          const packet = same ? after : writeHandoff(paths.projectDir, paths.snoutDir, { ...after, ...pending, decisions, agentSteps }, { cfg });
+          turn.postHandoffId = packet.id;
+          turn.checkpointDigest = digest(packet);
         } else {
           const { dirty, branch } = workingState(paths.projectDir);
           // Carry earlier decisions, constraints, and the opening ask forward without clipping user decisions to 60 chars.
-          const carried = beforePacket?.decisions.map((d) => d.text) ?? [];
           const carriedRules = beforePacket?.hardConstraints ?? [];
-          const explicitDecisions = promptDecisions(prompt);
-          const explicitRules = promptRules(prompt);
+          const instructions = outsideIssueBody(prompt);
+          const explicitDecisions = promptDecisions(instructions);
+          const explicitRules = promptRules(instructions);
           const rawAsk = withoutStops(threadExcerpt(prompt, 1200)).text.trim();
           // On turn 1 with a long opening prompt, avoid duplicating the prompt prefix inside step so objective retains full room inside <=450 tokens.
           const longOpening = !beforePacket && rawAsk.length > 140;
           const askLimit = explicitDecisions.length ? 80 : 120;
           const askText = withoutStops(threadExcerpt(prompt, askLimit)).text.trim() || threadExcerpt(prompt, askLimit);
           const replyLimit = longOpening ? 180 : explicitDecisions.length ? 180 : Math.max(200, 420 - askText.length);
+          const summaryText = prose || (summary.reply.trim() ? "Checklist updated." : "");
           const step = longOpening
-            ? `${agent}: ${conciseReply(summary.reply, replyLimit)}`
-            : `${agent}: ${askText} → ${threadExcerpt(summary.reply, replyLimit) || "(no reply)"}`;
+            ? `${agent}: ${conciseReply(summaryText, replyLimit)}`
+            : `${agent}: ${askText} → ${threadExcerpt(summaryText, replyLimit) || "(no reply)"}`;
           const explicitBytes = explicitDecisions.reduce((n, d) => n + Buffer.byteLength(d) + 6, 0);
           const stepBytes = Buffer.byteLength(step) + 6;
           // Stay strictly within Workbench's 600-token compact bodyBudget (~1320 bytes minus ~375 header/framing) so both schemas and decisions survive intact.
           const objBudget = Math.max(360, Math.min(820, 920 - explicitBytes - stepBytes));
           const objective = beforePacket?.objective || compactAsk(rawAsk, objBudget, explicitDecisions) || thread.title;
-          const evidence = extractStructuredEvidence(summary.reply);
-          const decisions = [...new Set([...explicitDecisions, step, ...carried])].slice(0, MAX_STEPS);
+          const evidence = extractStructuredEvidence(summary.reply, projectDir);
+          // Only explicit decisions belong here. Preserve file references for drift checks.
+          const decisions = [...explicitDecisions, ...carried.filter(d => !explicitDecisions.includes(d.text))].slice(0, MAX_STEPS);
+          const agentSteps = [step, ...(prior?.agentSteps ?? [])].slice(0, MAX_STEPS);
           const hardConstraints = [...new Set([...explicitRules, ...carriedRules])].slice(0, 6);
           const packet = writeHandoff(paths.projectDir, paths.snoutDir, {
             sourceHarness: agent, sourceModel: summary.model, objective, branch,
             ...(evidence ? { evidence } : {}),
             ...(hardConstraints.length ? { hardConstraints } : {}),
-            decisions,
+            decisions, agentSteps, ...pending,
             changedFiles: [...dirty].filter((file) => !inside(paths.snoutDir, resolve(paths.projectDir, file))),
           }, { cfg });
           turn.postHandoffId = packet.id;

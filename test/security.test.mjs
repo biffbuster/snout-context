@@ -105,6 +105,28 @@ test("DEFECT: files ABOUT secrets were treated as secrets", () => {
   assert.equal(classify(root, "certs/server.pem", "-----BEGIN").rule, "secret");
 });
 
+test("PEM private keys are caught by content regardless of extension without flagging source or docs", () => {
+  const root = repo();
+  const rsa = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n";
+  const pkcs8 = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----\n";
+  const bag = "Bag Attributes\n    friendlyName: staging\n-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----\n";
+  for (const [rel, body] of [
+    ["certs/staging.key", rsa],
+    ["certs/tls.pkcs8", pkcs8],
+    ["certs/export.txt", bag],
+  ]) {
+    const d = classify(root, rel, body);
+    assert.equal(d?.rule, "secret", `${rel} must be caught as a secret`);
+    assert.equal(d?.verdict, "ask", `${rel} must prompt before entering context`);
+  }
+  // Source tests and markdown docs that embed sample PEM headers must stay readable (zero false-deny).
+  assert.equal(classify(root, "test/tls.test.ts", `const SAMPLE = \`\n${rsa}\`;\nexport const ok = true;\n`), null);
+  assert.equal(classify(root, "docs/tls.md", `# TLS setup\n\n\`\`\`pem\n${rsa}\`\`\`\n`), null);
+  // Explicit redactExempt still overrides the content check.
+  const exemptCfg = { ...DEFAULTS, redactExempt: [...DEFAULTS.redactExempt, "certs/staging.key"] };
+  assert.equal(tier0({ absPath: file(root, "certs/staging.key", rsa), projectDir: root, cfg: exemptCfg }), null);
+});
+
 test("DEFECT: 'do not edit' in a hand-written comment was classified generated", () => {
   // In enforce mode that was a DENY on maintained source: the false deny that makes a
   // context gate untrustworthy.

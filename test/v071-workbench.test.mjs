@@ -116,6 +116,7 @@ test("a chat turn streams agent events, resumes on the same agent and hands off 
   assert.equal(done.turn.ok, true);
   assert.equal(done.turn.costUsd, 0.004);
   assert.equal(done.checkpoint.steps.length, 1);
+  assert.deepEqual(done.checkpoint.decisions, []);
   const id = done.thread.id;
 
   const again = await s.turn({ prompt: "Now the second line.", agent: "claude", threadId: id });
@@ -343,7 +344,7 @@ test("the shipped client opens on Chat, streams a turn, lists the thread and sho
     box.value = text;
     await c.button(c.ids.content, "Send ↑").emit("click");
   };
-  await send("Read notes.txt and reply with its first line.", "claude");
+  await send("Read notes.txt and reply with its first line.\nDecision: Preserve letter case.", "claude");
   await c.wait(() => c.ids.content.textContent.includes("alpha line"), "first turn");
   assert.match(c.ids.content.textContent, /alpha line/);
   assert.match(c.ids.content.textContent, /Read\[local path\]/);
@@ -354,7 +355,9 @@ test("the shipped client opens on Chat, streams a turn, lists the thread and sho
   assert.match(c.ids.content.textContent, /bravo line/);
   assert.match(c.ids.heading.textContent, /Claude→Codex·2 turns/);
   await c.button(c.ids.content, "Details").emit("click");
-  assert.match(c.ids.panel.textContent, /STEPS CARRIED/);
+  assert.match(c.ids.panel.textContent, /DECISIONSDecision: Preserve letter case\./);
+  assert.match(c.ids.panel.textContent, /AGENT HISTORY \(UNVERIFIED\)/);
+  assert.doesNotMatch(c.ids.content.textContent, /✓(?:claude|codex):/);
   assert.match(c.ids.panel.textContent, /claude: Read notes\.txt/);
 });
 
@@ -1237,3 +1240,54 @@ for (const agent of ["codex","antigravity"]) {
     assert.equal(readFileSync(join(f.root,"unrelated.txt"),"utf8"),"preserve this local draft\n");
   });
 }
+
+test("a selected handoff marks only a passing test as checked and leaves stale advice behind", async t => {
+  const f = fixture(t);
+  const source = writeHandoff(f.root,join(f.root,".snout"),{
+    objective:"Review note formatting", sourceHarness:"claude", changedFiles:["notes.txt"],
+    decisions:["Preserve letter case."], agentSteps:["claude: Try uppercase."],
+    testStatus:{command:"node --test",result:"1 passed",passed:true},
+  });
+  const s = await f.start(), c = client(s);
+  const pick = () => c.all(c.ids.content).find(n => n.tagName === "button" && n.textContent.includes("Review note formatting"));
+  await c.wait(pick,"saved handoff");
+  await pick().emit("click");
+  await c.wait(() => c.ids.content.textContent.includes("Agent history (unverified)"),"handoff preview");
+  const rows = c.all(c.ids.content).filter(n => n.className === "checklist-row").map(n => n.textContent);
+  assert.ok(rows.some(row => row.includes("Decision: Preserve letter case.")));
+  assert.ok(rows.some(row => row.includes("Try uppercase.")));
+  assert.deepEqual(rows.filter(row => row.startsWith("✓")),["✓Last test (passed): node --test"]);
+  writeFileSync(join(f.root,"notes.txt"),"Different notes.\n");
+  const next = (await s.turn({agent:"codex",prompt:"Read notes.txt.",handoffId:source.id})).at(-1);
+  assert.deepEqual(next.checkpoint.decisions,[]);
+  assert.doesNotMatch(next.checkpoint.preview,/Try uppercase/);
+});
+
+test("selected checkpoint carries tasks and blockers through a new thread, reload and agent switch", async t => {
+  const {root, start} = fixture(t, {antigravity:true});
+  const source = writeHandoff(root,join(root,".snout"),{
+    sourceHarness:"antigravity", objective:"Check cart", openTasks:["Keep the retry key"],
+    blockers:["Review required"], decisions:["Preserve the retry key."],
+    agentSteps:["claude: Consider replacing the retry key."],
+  });
+  const s = await start();
+  const first = (await s.turn({agent:"codex",prompt:"Read the notes.",handoffId:source.id})).at(-1);
+  assert.deepEqual(first.checkpoint.openTasks,source.openTasks);
+  assert.deepEqual(first.checkpoint.decisions, ["Preserve the retry key."]);
+  assert.ok(first.checkpoint.steps.includes(source.agentSteps[0]));
+  assert.deepEqual(first.checkpoint.blockers,source.blockers);
+  await new Promise(done=>s.ui.server.close(done));
+  const reopened = await start();
+  const threadId = first.thread.id;
+  const saved = await reopened.get("thread?id="+threadId);
+  assert.match(saved.checkpoint.preview,/Review required/);
+  const next = (await reopened.turn({threadId,agent:"antigravity",prompt:"Review the notes."})).at(-1);
+  assert.equal(next.turn.handoffId,first.checkpoint.id);
+  assert.ok(next.checkpoint.tokenBudget >= next.checkpoint.tokensEst);
+  assert.deepEqual(next.checkpoint.blockers,source.blockers);
+  assert.deepEqual(next.checkpoint.decisions, ["Preserve the retry key."]);
+  assert.match(next.checkpoint.preview, /Agent history \(unverified\):[\s\S]*Consider replacing/);
+  assert.deepEqual(next.checkpoint.openTasks,source.openTasks);
+  const sessions = await reopened.get("sessions");
+  assert.equal(sessions.sessions.find(s=>s.id===next.checkpoint.id).status,"attention");
+});

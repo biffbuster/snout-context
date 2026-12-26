@@ -864,7 +864,7 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           const dirty = packet.changedFiles.some((f) => ws.dirty.has(f.path));
           const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
           return (branchMatches || dirty) &&
-            !!(dirty || isReview(packet) || packet.decisions.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+            !!(dirty || isReview(packet) || packet.decisions.length || packet.agentSteps?.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
             continuesWork(prompt, files);
         };
         let handoff = (continuing || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
