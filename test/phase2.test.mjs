@@ -204,7 +204,8 @@ test("engine.ts: the first code excerpt respects tight budgets with accurate lin
   }
 });
 
-test("engine.ts: read one source once per lookup, then see same-length edits immediately", () => {
+for (const fallback of [false, true]) test("engine.ts: read one source once per lookup, then see same-length edits immediately" + (fallback ? " without SQLite" : ""), () => {
+  const indexMode = process.env.SNOUT_INDEX;
   const { root, cfgDir } = makeRepo();
   const src = join(root, "src/receipts.ts");
   const save = n => writeFileSync(src, [
@@ -217,6 +218,11 @@ test("engine.ts: read one source once per lookup, then see same-length edits imm
   });
   const original = fs.readFileSync;
   try {
+    if (fallback) {
+      process.env.SNOUT_INDEX = "off";
+      // Lower-ranked matches must not crowd the winning file out of the cache.
+      for (let i = 0; i < 9; i++) writeFileSync(join(root, "src", "archive-" + i + ".ts"), "export function oldFee() { return 0; }");
+    }
     save(41);
     lookup(); // Warm the symbol index outside the measured call.
     const canonical = fs.realpathSync(src);
@@ -235,6 +241,8 @@ test("engine.ts: read one source once per lookup, then see same-length edits imm
   } finally {
     fs.readFileSync = original;
     syncBuiltinESMExports();
+    if (indexMode === undefined) delete process.env.SNOUT_INDEX;
+    else process.env.SNOUT_INDEX = indexMode;
     closeSymbolIndex(root, cfgDir);
     rmSync(root, { recursive: true, force: true });
   }

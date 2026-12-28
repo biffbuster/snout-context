@@ -159,7 +159,7 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
   // Channel 1: Exact syntax-aware symbol index (highest reliability, zero staleness).
   if (req.scope !== "docs" && req.includeSymbols !== false && ctx.projectDir) {
     const sources = new Map<string, string[]>();
-    const symHits = findSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir }, cited);
+    const symHits = findSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir }, cited, sources);
     for (const hit of symHits) {
       const id = `sym:${hit.path}:${hit.startLine}-${hit.endLine}`;
       if (readSet.has(normPath(hit.path)) || readSet.has(normPath(id))) {

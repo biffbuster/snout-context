@@ -8200,7 +8200,7 @@ function queryTokens(query) {
 function searchSymbols(projectDir, query, opts = {}) {
   return findSymbols(projectDir, query, opts);
 }
-function findSymbols(projectDir, query, opts, preferred) {
+function findSymbols(projectDir, query, opts, preferred, sources) {
   const trimmed = query.trim();
   if (!trimmed) return [];
   const limit = Math.max(1, Math.min(30, opts.limit ?? 8));
@@ -8228,6 +8228,9 @@ function findSymbols(projectDir, query, opts, preferred) {
     seen.add(k);
     raw.push({ ...row, score, matchKind });
   };
+  const priority = { exact: 2, "exact-ci": 1, prefix: 0, bm25: 0 };
+  const cited = (hit) => priority[hit.matchKind] && preferred?.has(hit.path) ? 1 : 0;
+  const compare = (a, b) => priority[b.matchKind] - priority[a.matchKind] || cited(b) - cited(a) || b.score - a.score || a.path.localeCompare(b.path) || a.startLine - b.startLine;
   if (db) {
     try {
       syncSymbols(db, projectDir, root, cfg);
@@ -8263,6 +8266,7 @@ function findSymbols(projectDir, query, opts, preferred) {
       closeSymbolIndex(projectDir, opts.configDir);
     }
   } else {
+    const snapshots = /* @__PURE__ */ new Map();
     const toks = queryTokens(trimmed);
     const qLc = trimmed.toLowerCase();
     for (const rel of listFiles(projectDir)) {
@@ -8271,7 +8275,9 @@ function findSymbols(projectDir, query, opts, preferred) {
         const file2 = projectTextFile(root, rel, MAX_FILE_BYTES, cfg);
         if (!file2) continue;
         checked.set(rel, true);
-        for (const s of extractFileSymbols(rel, readFileSync17(file2.abs, "utf8"))) {
+        const text3 = readFileSync17(file2.abs, "utf8");
+        const previous = raw.length;
+        for (const s of extractFileSymbols(rel, text3)) {
           const sLc = s.symbol.toLowerCase();
           if (s.symbol === trimmed) add(s, 100, "exact");
           else if (sLc === qLc) add(s, 90, "exact-ci");
@@ -8282,13 +8288,19 @@ function findSymbols(projectDir, query, opts, preferred) {
             if (hits > 0) add(s, hits / Math.max(1, toks.length) * 50, "bm25");
           }
         }
+        if (sources && raw.length > previous) {
+          raw.sort(compare);
+          raw.splice(limit);
+          const keep = new Set(raw.map((hit) => hit.path));
+          for (const path of snapshots.keys()) if (!keep.has(path)) snapshots.delete(path);
+          if (keep.has(rel)) snapshots.set(rel, { abs: file2.abs, text: text3 });
+        }
       } catch {
       }
     }
+    for (const { abs, text: text3 } of snapshots.values()) sources?.set(abs, scrubLines(text3).split(/\r?\n/));
   }
-  const priority = { exact: 2, "exact-ci": 1, prefix: 0, bm25: 0 };
-  const cited = (hit) => priority[hit.matchKind] && preferred?.has(hit.path) ? 1 : 0;
-  raw.sort((a, b) => priority[b.matchKind] - priority[a.matchKind] || cited(b) - cited(a) || b.score - a.score || a.path.localeCompare(b.path) || a.startLine - b.startLine);
+  raw.sort(compare);
   return raw.slice(0, limit);
 }
 function extractSymbolBlock(projectDir, hit, opts = {}) {
@@ -8769,7 +8781,7 @@ function queryContext(ctx, req) {
   const dropped = [];
   if (req.scope !== "docs" && req.includeSymbols !== false && ctx.projectDir) {
     const sources = /* @__PURE__ */ new Map();
-    const symHits = findSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir }, cited);
+    const symHits = findSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir }, cited, sources);
     for (const hit of symHits) {
       const id = `sym:${hit.path}:${hit.startLine}-${hit.endLine}`;
       if (readSet.has(normPath(hit.path)) || readSet.has(normPath(id))) {

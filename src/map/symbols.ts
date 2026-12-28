@@ -395,7 +395,7 @@ export function searchSymbols(projectDir: string, query: string, opts: SymbolSea
 }
 
 // File hints only order existing matches. Never use them to open a file.
-export function findSymbols(projectDir: string, query: string, opts: SymbolSearchOptions, preferred?: ReadonlySet<string>): SymbolHit[] {
+export function findSymbols(projectDir: string, query: string, opts: SymbolSearchOptions, preferred?: ReadonlySet<string>, sources?: Map<string, string[]>): SymbolHit[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
   const limit = Math.max(1, Math.min(30, opts.limit ?? 8));
@@ -420,6 +420,13 @@ export function findSymbols(projectDir: string, query: string, opts: SymbolSearc
     seen.add(k);
     raw.push({ ...row, score, matchKind });
   };
+
+  // FTS scores depend on corpus size. Keep a direct definition ahead of
+  // mentions before applying the limit, even when a signature repeats its name.
+  const priority: Record<SymbolHit["matchKind"], number> = { exact: 2, "exact-ci": 1, prefix: 0, bm25: 0 };
+  const cited = (hit: SymbolHit) => priority[hit.matchKind] && preferred?.has(hit.path) ? 1 : 0;
+  const compare = (a: SymbolHit, b: SymbolHit) => priority[b.matchKind] - priority[a.matchKind] || cited(b) - cited(a) ||
+    b.score - a.score || a.path.localeCompare(b.path) || a.startLine - b.startLine;
 
   if (db) {
     try {
@@ -461,7 +468,9 @@ export function findSymbols(projectDir: string, query: string, opts: SymbolSearc
       closeSymbolIndex(projectDir, opts.configDir);
     }
   } else {
-    // Fallback without node:sqlite: in-memory scan
+    // Without SQLite the search itself reads each source. Keep snapshots only
+    // for the top matches of this query, never a copy of the whole project.
+    const snapshots = new Map<string, { abs: string; text: string }>();
     const toks = queryTokens(trimmed);
     const qLc = trimmed.toLowerCase();
     for (const rel of listFiles(projectDir)) {
@@ -470,7 +479,9 @@ export function findSymbols(projectDir: string, query: string, opts: SymbolSearc
         const file = projectTextFile(root, rel, MAX_FILE_BYTES, cfg);
         if (!file) continue;
         checked.set(rel, true);
-        for (const s of extractFileSymbols(rel, readFileSync(file.abs, "utf8"))) {
+        const text = readFileSync(file.abs, "utf8");
+        const previous = raw.length;
+        for (const s of extractFileSymbols(rel, text)) {
           const sLc = s.symbol.toLowerCase();
           if (s.symbol === trimmed) add(s, 100, "exact");
           else if (sLc === qLc) add(s, 90, "exact-ci");
@@ -481,16 +492,19 @@ export function findSymbols(projectDir: string, query: string, opts: SymbolSearc
             if (hits > 0) add(s, (hits / Math.max(1, toks.length)) * 50, "bm25");
           }
         }
+        if (sources && raw.length > previous) {
+          raw.sort(compare);
+          raw.splice(limit);
+          const keep = new Set(raw.map(hit => hit.path));
+          for (const path of snapshots.keys()) if (!keep.has(path)) snapshots.delete(path);
+          if (keep.has(rel)) snapshots.set(rel, { abs: file.abs, text });
+        }
       } catch { /* unreadable */ }
     }
+    for (const { abs, text } of snapshots.values()) sources?.set(abs, scrubLines(text).split(/\r?\n/));
   }
 
-  // FTS scores depend on corpus size. Keep a direct definition ahead of
-  // mentions before applying the limit, even when a signature repeats its name.
-  const priority: Record<SymbolHit["matchKind"], number> = { exact: 2, "exact-ci": 1, prefix: 0, bm25: 0 };
-  const cited = (hit: SymbolHit) => priority[hit.matchKind] && preferred?.has(hit.path) ? 1 : 0;
-  raw.sort((a, b) => priority[b.matchKind] - priority[a.matchKind] || cited(b) - cited(a) ||
-    b.score - a.score || a.path.localeCompare(b.path) || a.startLine - b.startLine);
+  raw.sort(compare);
   return raw.slice(0, limit);
 }
 
