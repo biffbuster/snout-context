@@ -60,6 +60,21 @@ function exchange(origin, path, { method, token, headers = {}, body } = {}) {
   });
 }
 
+test("first recovery in Workbench needs a goal or actual work before saving a checkpoint", async (t) => {
+  const f = fixture(t);
+  const ui = await f.start();
+  const preview = (body) => ui.call("handoffs/render", { body: { target: "codex", ...body } });
+  const empty = await preview({});
+  assert.equal(empty.status, 400, empty.body);
+  assert.match(empty.body, /No work to resume/i);
+  assert.equal((await ui.call("handoffs")).json.latest, null);
+  const first = await preview({ objective: "Check shipping totals" });
+  assert.equal(first.status, 200, first.body);
+  assert.match(first.json.prompt, /Check shipping totals/);
+  assert.equal((await preview({})).json.packet.id, first.json.packet.id);
+  assert.equal((await ui.call("handoffs")).json.handoffs.length, 1);
+});
+
 test("UI binds loopback and requires an exact Host, same Origin and per-process API token", async (t) => {
   const f = fixture(t), ui = await f.start();
   assert.equal(ui.server.address().address, "127.0.0.1");

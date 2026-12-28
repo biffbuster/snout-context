@@ -41,6 +41,8 @@ export interface ThreadTurn {
   durationMs: number;
   /** The provider confirmed its previous conversation ID on a switch back. */
   rejoined?: boolean;
+  /** Opaque local mirror reference. Never used as a provider conversation ID. */
+  sourceTerminal?: string;
   work?: WorkReceipt;
   draftFor?: "antigravity";
   returnedFrom?: string;
@@ -62,6 +64,11 @@ export interface ThreadTurnRequest { threadId?: string; agent: HarnessAgent; pro
 export interface ThreadOptions extends TurnOptions {
   /** Only from an explicitly selected, validated checkpoint. Never parse arbitrary attachments. */
   attachedWork?: PendingWork & Partial<Pick<HandoffPacket, "decisions" | "agentSteps">>;
+  /** A saved checkpoint explicitly picked for the first turn, validated by the server. */
+  sourceCheckpoint?: { handoffId: string; handoffTokensEst: number };
+  sourceTerminal?: string;
+  /** Resolved server-side from a reviewed project transcript, never a browser-supplied ID. */
+  nativeResume?: string;
   /** Private display storage only. Never include attachments or assembled context. */
   onSnapshot?: (interrupted: Thread) => void;
   review?: PatchRef; apply?: PatchRef; config?: Config; projectOnly?: boolean; attachment?: string; rejoin?: boolean; parentId?: string; returnedFrom?: string; draftFor?: "antigravity"; requestId?: string }
@@ -298,7 +305,9 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
   const previousTurn = switching && options.rejoin
     ? thread.turns.findLast(t => t.agent === agent && t.ok)
     : last?.agent === agent ? last : undefined;
-  const resume = previousTurn?.sessionId;
+  if (options.nativeResume && (write || (previousTurn && previousTurn.sessionId !== options.nativeResume)))
+    throw new Error("Review the linked conversation in read-only mode before continuing.");
+  const resume = previousTurn?.sessionId ?? options.nativeResume;
   if (options.rejoin && previousTurn && !resume)
     throw new Error("Missing conversation ID. Open a new session with a reviewed checkpoint.");
   const checkpoint = last?.postHandoffId;
@@ -334,11 +343,14 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
   const inspectStoppedWrite = write && options.projectOnly ? watchWrites(paths.projectDir,cfg,recovery) : undefined;
   const file = threadFile(paths.snoutDir, thread.id);
   mkdirSync(threadsDir(paths.snoutDir), { recursive: true });
+  const transfer = handoff ? { handoffId: handoff.packet.id, handoffTokensEst: handoff.tokensEst }
+    : !existing && options.attachment ? options.sourceCheckpoint : undefined;
   const receipt: ThreadTurn = {
     ts: now, agent, ...(model ? { model } : {}), shape: route.shape, tier, ok: false,
     interrupted: true, exitCode: 130, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, durationMs: 0,
     ...(options.requestId ? { requestId: options.requestId } : {}),
-    ...(handoff ? { handoffId: handoff.packet.id } : {}),
+    ...transfer,
+    ...(options.sourceTerminal ? { sourceTerminal: options.sourceTerminal } : {}),
     ...(inspectStoppedWrite ? { writeRecovery: {state:"unverified" as const} } : {}),
     error: "Turn interrupted before confirmation. Review any changes before sending again.",
   };
@@ -402,8 +414,9 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
       ...(options.returnedFrom ? {returnedFrom:options.returnedFrom} : {}),
       ...(options.draftFor ? {draftFor:options.draftFor} : {}),
       ...(options.requestId ? {requestId:options.requestId} : {}),
-      ...(switching && resume && summary.ok && summary.sessionId === resume ? { rejoined: true } : {}),
-      ...(handoff ? { handoffId: handoff.packet.id, handoffTokensEst: handoff.tokensEst } : {}), ...(summary.error ? { error: summary.error } : {}) };
+      ...(options.sourceTerminal ? { sourceTerminal: options.sourceTerminal } : {}),
+      ...((switching || options.nativeResume) && resume && summary.ok && summary.sessionId === resume ? { rejoined: true } : {}),
+      ...transfer, ...(summary.error ? { error: summary.error } : {}) };
 
     try {
       recordRouteOutcome(paths.projectDir, paths.snoutDir, { v: 1, ts: turn.ts, shape: route.shape, tier, harness: agent,

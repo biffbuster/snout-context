@@ -9,7 +9,7 @@ import { agentHooksFile, detectHarnesses, initAgent, projectHarness, type Projec
 import { addMcp, mcpConfigFile } from "../agents/mcp-init.js";
 import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from "../audit/context.js";
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
-import { checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, previewBudget, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
+import { autoHandoffId, checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, previewBudget, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
 import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
 import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
 import { recoveryPreview, reviewPatch, type PatchRef } from "../harness/review.js";
@@ -39,7 +39,7 @@ import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
 import { conversationStore, MAX_EXCHANGE_BYTES } from "./conversations.js";
 import { BRAND_IMAGES, page, UI_FONTS, uiAssets } from "./page.js";
-import { antigravitySpendRows, defaultTerminalRoots, fileStamp, listTerminalSessions, readProviderQuotas, readTerminalSession, TERMINAL_KEY, type TerminalRoots } from "./terminal-sync.js";
+import { antigravitySpendRows, defaultTerminalRoots, fileStamp, nativeIdentity, listTerminalSessions, readProviderQuotas, readTerminalSession, TERMINAL_KEY, type TerminalRoots } from "./terminal-sync.js";
 
 const HOST = "127.0.0.1";
 export const UI_PORT = 4317;
@@ -183,6 +183,54 @@ function projectApi(root: string, opts: UiOptions) {
   const terminalDirs = () => [root, ...siblingWorktreeRoots(root).slice(0, 8)];
   const resolvedTerminalRoots = (): TerminalRoots =>
     opts.terminalRoots ?? (opts.spendRoots ? { claude: opts.spendRoots.claude, codex: opts.spendRoots.codex, antigravity: "" } : defaultTerminalRoots());
+  function mirrorRoots(): TerminalRoots {
+    checkRecords(".snout/threads");
+    const localNeonSessions = new Set<string>();
+    for (const thread of listThreads(paths.snoutDir,50)) {
+      thread.turns.forEach((turn,index) => {
+        if (turn.agent === "antigravity" && turn.ok && turn.sessionId && !localNeonSessions.has(turn.sessionId) &&
+            conversations.hasReceipt(thread,index)) localNeonSessions.add(turn.sessionId);
+      });
+    }
+    return { ...resolvedTerminalRoots(), localNeonSessions };
+  }
+  async function neonStatus(id: string) {
+      const bin = turnBin("antigravity");
+      if (!bin || (!opts.resolveSendBin && !/^agy(?:\.exe)?$/i.test(basename(bin.file)))) return {state:"unavailable"};
+      try {
+        if (inside(root,realpathSync(bin.file))) return {state:"unavailable"};
+        const {stdout} = await promisify(execFile)(bin.file,[...bin.args,"conversations","list","--limit","0"],{
+          cwd:dirname(bin.file),encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512*1024,
+        });
+        const lines = stdout.split(/\r?\n/);
+        if (!lines.some(line => /^\s*ID\s+SIZE\s+MODIFIED\s+STATUS\b/i.test(line))) return {state:"unavailable"};
+        const row = lines.find(line => line.trim().split(/\s+/)[0]?.toLowerCase() === id.toLowerCase());
+        if (!row) return {state:"missing"};
+        const status = row.match(/\d{4}-\d\d-\d\d\s+\d\d:\d\d\s+(\w+)/)?.[1]?.toLowerCase();
+        return {state:status === "active" ? "busy" : status === "idle" ? "unverified" : "unavailable"};
+      } catch { return {state:"unavailable"}; }
+  }
+
+  type Mirror = NonNullable<ReturnType<typeof readTerminalSession>>;
+  function terminalLink(found: Mirror) {
+    const { meta, detail } = found;
+    const id = nativeIdentity(meta, root, resolvedTerminalRoots());
+    const version = createHash("sha256").update(JSON.stringify([meta.key, meta.size, meta.mtimeMs, detail.handoffBrief])).digest("hex");
+    checkRecords(".snout/threads");
+    const related = listThreads(paths.snoutDir, Infinity).filter(t => t.turns.some(turn =>
+      turn.ok && (turn.sourceTerminal === meta.key || (id && turn.agent === meta.agent && turn.sessionId === id))));
+    const owner = id && related.find(t => t.turns.some(v => v.ok && v.agent === meta.agent && v.sessionId === id));
+    const linked = owner || related[0];
+    let verified = !!id;
+    if (meta.agent === "antigravity" && id && !owner) {
+      checkRecords(".snout/handoffs");
+      const packet = savedPacket(paths.snoutDir, autoHandoffId(id), load());
+      verified = !!packet?.auto && packet.sessionId === id && projectHarness(packet.sourceHarness) === meta.agent;
+    }
+    const conflict = linked?.turns.some(v => v.ok && v.agent === meta.agent && v.sessionId !== id);
+    const canResume = verified && !conflict && !detail.active && !linked?.pending && !!turnBin(meta.agent);
+    return { id, view: { ...detail, version, canResume, linkedThread: linked?.id } };
+  }
   const activeTerminalCleanups = new Set<() => void>();
   const canSee = (o: Observation) => o.project === stores.project && admit({ ...o, status: "active" }, [viewer], stores.project);
   const expose = (o: Observation) => ({
@@ -355,14 +403,14 @@ function projectApi(root: string, opts: UiOptions) {
       };
     },
     "GET /api/terminal/sessions": () => ({
-      sessions: listTerminalSessions(terminalDirs(), { roots: resolvedTerminalRoots() }),
+      sessions: listTerminalSessions(terminalDirs(), { roots: mirrorRoots() }),
     }),
     "GET /api/terminal/session": (_, url) => {
       const key = url.searchParams.get("key") ?? "";
       if (!TERMINAL_KEY.test(key)) throw new HttpError(400, "Choose a valid terminal session.");
-      const found = readTerminalSession(terminalDirs(), key, { roots: resolvedTerminalRoots() });
+      const found = readTerminalSession(terminalDirs(), key, { roots: mirrorRoots() });
       if (!found) throw new HttpError(404, "Terminal session is no longer available.");
-      return { session: found.detail };
+      return { session: terminalLink(found).view };
     },
     "GET /api/handoff": (_, url, _cfg, safe) => {
       const id = url.searchParams.get("id") ?? "";
@@ -398,20 +446,7 @@ function projectApi(root: string, opts: UiOptions) {
       const id = text(body,"id",64)!;
       if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
         throw new HttpError(400,"Enter the full Antigravity conversation ID.");
-      const bin = turnBin("antigravity");
-      if (!bin || (!opts.resolveSendBin && !/^agy(?:\.exe)?$/i.test(basename(bin.file)))) return {state:"unavailable"};
-      try {
-        if (inside(root,realpathSync(bin.file))) return {state:"unavailable"};
-        const {stdout} = await promisify(execFile)(bin.file,[...bin.args,"conversations","list","--limit","0"],{
-          cwd:dirname(bin.file),encoding:"utf8",windowsHide:true,timeout:5000,maxBuffer:512*1024,
-        });
-        const lines = stdout.split(/\r?\n/);
-        if (!lines.some(line => /^\s*ID\s+SIZE\s+MODIFIED\s+STATUS\b/i.test(line))) return {state:"unavailable"};
-        const row = lines.find(line => line.trim().split(/\s+/)[0]?.toLowerCase() === id.toLowerCase());
-        if (!row) return {state:"missing"};
-        const status = row.match(/\d{4}-\d\d-\d\d\s+\d\d:\d\d\s+(\w+)/)?.[1]?.toLowerCase();
-        return {state:status === "active" ? "busy" : status === "idle" ? "unverified" : "unavailable"};
-      } catch { return {state:"unavailable"}; }
+      return neonStatus(id);
     },
     "POST /api/threads/result-preview": (body, _url, _cfg, safe) => {
       return workerResult(text(body,"threadId",64)!,text(body,"returnFrom",64)!,text(body,"handoffId",68)!,safe);
@@ -1183,6 +1218,11 @@ function projectApi(root: string, opts: UiOptions) {
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
     const attachId = text(body, "handoffId", 68, false), brief = text(body, "brief", 512, false), terminalKey = text(body, "terminalKey", 32, false);
     const returnFrom = text(body,"returnFrom",64,false);
+    const resumeOriginal = body.resumeOriginal === true;
+    if (body.resumeOriginal !== undefined && (!resumeOriginal || !terminalKey || !body.terminalVersion ||
+        body.write || body.agent === "auto" || body.parentId || body.workAction || body.draftFor || body.returnFrom))
+      throw new HttpError(400,"Choose a reviewed, read-only original session.");
+    let nativeResume: string | undefined;
     let selectedContextBlock = "";
     if (body.contextIds !== undefined) {
       if (!Array.isArray(body.contextIds) || body.contextIds.length > 8 || !body.contextIds.every((x) => typeof x === "string" && ID.test(x))) {
@@ -1201,6 +1241,7 @@ function projectApi(root: string, opts: UiOptions) {
     }
     let attachment = "";
     let attachedWork: Pick<HandoffPacket, "openTasks" | "blockers"> | undefined;
+    let sourceCheckpoint: { handoffId: string; handoffTokensEst: number } | undefined;
     if (returnFrom) {
       if (!threadId || !attachId || brief || terminalKey || body.write || body.agent === "auto")
         throw new HttpError(400, "Review worker results in a saved read-only session.");
@@ -1209,13 +1250,25 @@ function projectApi(root: string, opts: UiOptions) {
         throw new HttpError(409, "Session or evidence changed. Review the result again.");
       attachment = result.preview;
       attachedWork = result;
-    } else if ((threadId && (attachId || brief || terminalKey)) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
+    } else if ((threadId && (attachId || brief || (terminalKey && !resumeOriginal))) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
       throw new HttpError(400, "Attach one checkpoint, brief, or terminal session on a new thread only.");
     } else if (terminalKey) {
       if (!TERMINAL_KEY.test(terminalKey)) throw new HttpError(400, "Choose a valid terminal session.");
-      const found = readTerminalSession(terminalDirs(), terminalKey, { roots: resolvedTerminalRoots() });
+      const found = readTerminalSession(terminalDirs(), terminalKey, { roots: mirrorRoots() });
       if (!found || !found.detail.handoffBrief) throw new HttpError(400, "Choose an available terminal session.");
-      attachment = found.detail.handoffBrief;
+      const link = terminalLink(found);
+      if (body.terminalVersion !== undefined && body.terminalVersion !== link.view.version)
+        throw new HttpError(409,"The original conversation changed. Reopen it to review the latest messages.");
+      if (resumeOriginal) {
+        if (!link.id || !link.view.canResume || agent !== found.meta.agent || link.view.linkedThread !== threadId)
+          throw new HttpError(409,"The original session is active, unverified or already linked. Reopen it before sending.");
+        if (agent === "antigravity") {
+          const status = await neonStatus(link.id);
+          if (status.state !== "unverified" || fileStamp(found.meta.file) !== found.meta.size + ":" + found.meta.mtimeMs)
+            throw new HttpError(409,"Neon must be idle and unchanged. Refresh the original session.");
+        }
+        nativeResume = link.id;
+      } else attachment = found.detail.handoffBrief;
     } else if (attachId) {
       if (!HANDOFF_ID.test(attachId)) throw new HttpError(400, "Choose a valid checkpoint.");
       checkRecords(".snout/handoffs");
@@ -1224,6 +1277,7 @@ function projectApi(root: string, opts: UiOptions) {
         const prepared = prepareHandoff(paths, safe, { workbench:true, target: agent, id: attachId });
         if (prepared.packet.id !== attachId) throw new Error("Checkpoint mismatch.");
         attachment = prepared.prompt;
+        sourceCheckpoint = { handoffId: prepared.packet.id, handoffTokensEst: prepared.tokensEst };
         // Stale advice remains visible in the original, drift-marked preview.
         const { branchChanged, commitChanged, driftedFiles } = prepared.drift;
         attachedWork = branchChanged || commitChanged || driftedFiles.length
@@ -1260,7 +1314,12 @@ function projectApi(root: string, opts: UiOptions) {
     if (selectedContextBlock) {
       attachment = attachment ? `${attachment}\n\n${selectedContextBlock}` : selectedContextBlock;
     }
-    const locks = [threadId,requestId].filter(Boolean).map(id => root+"|"+id);
+    const prior = current?.turns.findLast(t => t.agent === agent && t.ok);
+    if (nativeResume && prior && prior.sessionId !== nativeResume)
+      throw new HttpError(409,"This thread already uses a different conversation for that agent.");
+    const previousAgent = current?.turns.findLast(t => t.ok)?.agent;
+    const providerId = nativeResume || (body.agent !== "auto" || agent === previousAgent ? prior?.sessionId : undefined);
+    const locks = [threadId,requestId,providerId && "provider|" + agent + "|" + providerId].filter(Boolean).map(id => root+"|"+id);
     if (locks.some(id => pendingTurns.has(id)) || (returnFrom && pendingTurns.has(root+"|"+returnFrom)))
       throw new HttpError(409,"A turn is already running. Wait for it to finish.");
     if (requestId && (current ? [current] : listThreads(paths.snoutDir,50)).some(t => t.turns.some(v => v.requestId === requestId)))
@@ -1271,6 +1330,7 @@ function projectApi(root: string, opts: UiOptions) {
     const line = (value: unknown) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n"); };
     const controller = new AbortController();
     const sentAt = new Date().toISOString(), replies: string[] = [];
+    let confirmedSession = !providerId;
     let snapshot: Thread | undefined;
     let replyBytes = 0;
     let finished = false;
@@ -1279,12 +1339,14 @@ function projectApi(root: string, opts: UiOptions) {
     for (const key of locks) pendingTurns.add(key);
     try {
       const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
-        { projectOnly: true, config: safe, attachment, attachedWork, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
+        { projectOnly: true, config: safe, attachment, attachedWork, sourceCheckpoint, sourceTerminal:terminalKey, nativeResume, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
           onSnapshot: interrupted => {
             if (conversations.saveTurn(interrupted, { sentAt, prompt: display(prompt), replies: [],
                 auto: body.agent === "auto", model, effort: rawEffort })) snapshot = interrupted;
           },
           resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: event => {
+            if (providerId && event.type === "session") confirmedSession = event.sessionId === providerId;
+            if (!confirmedSession) return;
             if (event.type === "text") {
               const value = display(event.text);
               replyBytes += Buffer.byteLength(value);
@@ -1315,9 +1377,10 @@ function projectApi(root: string, opts: UiOptions) {
   function terminalLive(req: IncomingMessage, res: ServerResponse, url: URL) {
     const key = url.searchParams.get("key") ?? "";
     if (!TERMINAL_KEY.test(key)) throw new HttpError(400, "Choose a valid terminal session.");
-    const dirs = terminalDirs(), roots = resolvedTerminalRoots();
+    const dirs = terminalDirs(), roots = mirrorRoots();
     const initial = readTerminalSession(dirs, key, { roots });
     if (!initial) throw new HttpError(404, "Terminal session is no longer available.");
+    const snapshot = terminalLink(initial).view;
     req.setTimeout(0);
     res.setTimeout(0);
     res.writeHead(200, { ...SECURITY, "Content-Type": "application/x-ndjson; charset=utf-8" });
@@ -1325,7 +1388,7 @@ function projectApi(root: string, opts: UiOptions) {
       if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(responseData(value)) + "\n");
     };
     let lastStamp = fileStamp(initial.meta.file);
-    emit({ type: "snapshot", session: initial.detail });
+    emit({ type: "snapshot", session: snapshot });
     let closed = false;
     let watcher: FSWatcher | null = null;
     const check = () => {
@@ -1333,8 +1396,11 @@ function projectApi(root: string, opts: UiOptions) {
       const nextStamp = fileStamp(initial.meta.file);
       if (nextStamp === lastStamp) return;
       lastStamp = nextStamp;
-      const updated = readTerminalSession(dirs, key, { roots });
-      if (updated) emit({ type: "update", session: updated.detail });
+      try {
+        const updated = readTerminalSession(dirs, key, { roots });
+        if (updated) emit({ type: "update", session: terminalLink(updated).view });
+        else cleanup();
+      } catch { cleanup(); }
     };
     try {
       watcher = watch(initial.meta.file, { persistent: false }, () => check());

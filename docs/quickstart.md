@@ -1,6 +1,24 @@
 # Quickstart
 
-## Install
+Snout lets you resume a coding task in a fresh session or another agent in the same project.
+Start in the default observe mode. It records work locally and leaves output unchanged.
+
+## Start in the Windows Workbench preview
+
+If you have the local preview bundle, double-click **Snout Workbench.exe**, select the project folder and click **Open Snout**. You need Node.js and a signed-in supported agent CLI on the machine.
+
+- Choose **New session** and an agent to start fresh.
+- Choose **From a saved handoff…** to inspect a checkpoint and open a draft.
+- Choose **Hand off** in a conversation to switch agents. Review the context, then choose **Prepare handoff** and **Send**.
+- In the sidebar, select a local conversation. **Open draft** copies its reviewed brief into a separate chat. **Open linked chat** returns to the saved Workbench thread.
+- **Resume original** prepares a read-only reply in an eligible provider conversation. Check the agent, project and message before choosing **Send**. Finish work in the other app first. Reopen the original after two quiet minutes if you see recent activity.
+- After restarting Workbench, open the same project and select the saved chat. The latest handoff follows the thread when you switch agents. Each returning agent resumes its own provider session.
+
+Snout reads recent local excerpts and uses installed CLIs to send messages. A desktop window may need to reload to display the provider's latest history. Older or unverified sessions remain available for a separate draft when Snout can find their transcripts. [See scope and validation](workbench-milestone.md).
+
+## Connect one agent
+
+For Claude Code, install the plugin.
 
 ```bash
 claude plugin marketplace add biffbuster/snout-context
@@ -8,6 +26,47 @@ claude plugin install snout@snout-context
 ```
 
 Restart Claude Code, or run `/reload-plugins`.
+
+For Codex with the Snout CLI, run these commands in the project you want to resume.
+
+```bash
+npm install -g usesnout
+snout init codex
+```
+
+Open Codex in the project, review and approve the Snout hooks in `/hooks`, then start a fresh
+session. If you already use the Codex plugin, follow [its setup](integrations.md#codex-cli).
+
+To switch between Codex and Antigravity, run `snout init agy` in the **same checkout**
+and review `/hooks` in Antigravity. Each linked worktree has separate local records.
+
+## Try your first recovery
+
+1. Ask the agent for a small edit in a project with a test. Give it a decision to keep
+   and one thing to leave open. For example, “Fix tax rounding. Keep prices in cents.
+   Run the pricing test and leave refunds for later.”
+2. Let the agent finish. Open a fresh session in the same project and say
+   `continue`. You can also switch to another connected agent.
+3. Check the goal, decision, changed files, last test result and next step. If a file
+   changed since the checkpoint, inspect it before editing. Rerun the test on the current files.
+
+In either terminal, run `snout handoff list`, then `snout handoff load --id <id>` to
+read the selected checkpoint. Use `--json` for the full record. Preview a transfer with
+`snout handoff to agy --id <id> --print` or replace `agy` with `codex`. Check the ID
+in the preview before sharing it.
+
+A checkpoint summarizes work. Each agent keeps its own chat history. To see both sides
+of a new conversation together, start it in `snout ui` and switch agents in that thread.
+Reopen Workbench from the same checkout to read it again.
+
+Before the first hook runs, `snout doctor` may show `.snout MISSING`. Snout creates its
+records when work starts. If the list is still empty after an edit, check the project
+path in `snout doctor` and confirm hook approval in both agents.
+To save a goal by hand, use `snout handoff export --objective "Check refunds"`.
+Only include a test if you have its command, result and explicit pass or fail status.
+A manual report records what you entered. Snout does not run that command.
+
+## Setup details
 
 Local capture needs no Snout account or API key. When Snout first creates `.snout/`, it adds
 `.snout/` to the local `.git/info/exclude` if that file exists and is writable. Setup leaves
@@ -23,13 +82,7 @@ config path.
 Use `snout --help` for core commands and `snout help --all` for the full reference.
 Re-run `snout init` to apply the current project MCP profile after updating Snout.
 
-## Check it is working
-
-```text
-snout doctor
-```
-
-`decisions` climbs as the agent reads files. If it stays at 0 after several reads, see
+In `snout doctor`, `decisions` counts file-read decisions. If it stays at 0 after several reads, see
 [troubleshooting.md](troubleshooting.md).
 
 ## See what it found

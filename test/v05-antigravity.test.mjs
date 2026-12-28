@@ -188,6 +188,26 @@ test("SessionStart and lifecycle events resolve the workspace from stdin when la
   assert.deepEqual(f.agy("PreInvocation", "empty", { lastUserInput: " " }), empty);
 });
 
+test("a continuation never adopts a rewritten checkpoint or a checkpoint hidden by settings", (t) => {
+  for (const hidden of [false, true]) {
+    const f = fixture(t, { memoryLeftOff: !hidden });
+    const save = (objective) => writeHandoff(f.root, f.snout, {
+      objective, sourceHarness: "codex", decisions: ["Keep the original cutoff."], changedFiles: [file],
+    }, { sessionId: "source" });
+    const first = save("Check dispatch limits");
+    const message = f.prompt("antigravity", "receiver", "continue");
+    assert.equal(message.includes(first.id), !hidden);
+    if (!hidden) assert.equal(save("Different work under the same automatic ID").id, first.id);
+    const transcriptPath = f.recording([user(0, "continue"), planner(1, [plainTool("edit_file", join(f.root, file))])]);
+    f.agy("Stop", "receiver", { transcriptPath, fullyIdle: true });
+    const result = loadLatestHandoff(f.root, f.snout).packet;
+    assert.equal(result.sourceHarness, "antigravity");
+    assert.equal(result.objective, "continue");
+    assert.deepEqual(result.decisions, []);
+    assert.deepEqual(result.nextPointers, []);
+  }
+});
+
 test("PreInvocation injects one bounded drift-aware handoff and deduplicates independent model calls", (t) => {
   const f = fixture(t);
   writeHandoff(f.root, f.snout, { objective: goal, hardConstraints: [rule], changedFiles: [file],

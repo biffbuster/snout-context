@@ -1299,6 +1299,7 @@ async function openCheckpointInThread(id,preferredAgent) {
   try {
     const data = await api("/api/handoff?id=" + encodeURIComponent(id));
     const p = data.packet;
+    if (p.id !== id) throw Error("The selected handoff is unavailable.");
     const chat = addSession(pane);
     chat.focusCp = {
       id: p.id, objective: p.objective, steps: p.agentSteps || [], decisions: (p.decisions || []).map(d => d.text),
@@ -1311,8 +1312,9 @@ async function openCheckpointInThread(id,preferredAgent) {
     chat.attach = p.id;
     const alt = preferredAgent || shared.agents.find((a) => a !== p.sourceHarness);
     if (alt) { chat.agent = alt; chat.model = preferredAgent === "antigravity" ? "gemini-4-neon-medium" : ""; chat.manualPick = !!preferredAgent; }
+    if (preferredAgent) chat.draft = "Continue from the saved handoff and check the next step.";
     closeNavigation();
-    chat.paint(); renderChrome();
+    chat.paint(); renderChrome(); chat.input?.focus?.();
   } catch (e) { say(e.message,true); }
 }
 $("check-neon")?.addEventListener("click",() => {
@@ -1339,7 +1341,7 @@ $("check-neon")?.addEventListener("click",() => {
       await openCheckpointInThread(pick.value,"antigravity");
     }))) : null;
   editDialog("Check Neon session",el("div","stack",
-    description("Check an Antigravity ID without joining or sending. Snout resumes only its own recorded conversations."),
+    description("Check an Antigravity ID without joining or sending. Use the sidebar to resume verified project conversations."),
     form([field("Antigravity conversation ID",id)],"Check status",check),state,fresh));
 });
 async function loadChat(run) {
@@ -1380,6 +1382,22 @@ function terminalSessionButton(t) {
   item.addEventListener("click",() => { void openTerminalMirror(t.key); });
   return item;
 }
+function clearTerminal(s) {
+  s.terminalKey = ""; s.terminalTitle = ""; s.terminalTokens = 0;
+  s.terminalVersion = ""; s.resumeOriginal = false;
+}
+async function prepareOriginal(source) {
+  stopTerminalStream(); dialog.close(); scopeRail(null);
+  if (source.linkedThread) await openThread(source.linkedThread,panes[0]);
+  const s = source.linkedThread ? allSessions().find(x => x.id === source.linkedThread) : addSession(panes[0],source.agent);
+  if (!s || s.controller || s.draft.trim() || s.incoming || s.terminalKey || s.attach)
+    return say("Finish the existing draft before returning to the original conversation.",true);
+  s.terminalKey = source.key; s.terminalVersion = source.version; s.terminalTitle = source.title;
+  s.resumeOriginal = true; s.agent = source.agent; s.manualPick = true; s.model = ""; s.effort = "auto";
+  s.write = false; s.autoHint = null; s.beforeRoute = null; s.contextIds = []; s.contextTokens = 0;
+  s.draft = "Continue in this conversation and check the next step.";
+  s.paint(); renderChrome(); s.input?.focus?.();
+}
 async function openTerminalMirror(key) {
   stopTerminalStream();
   const controller = new AbortController();
@@ -1387,38 +1405,58 @@ async function openTerminalMirror(key) {
   const headRow = el("div","term-mirror-head",el("span","muted","Connecting to live terminal…"));
   const streamBox = el("div","term-mirror-log",el("p","note","Loading terminal stream…"));
   const actionsRow = el("div","actions");
-  const wrap = el("div","stack term-mirror",headRow,streamBox,actionsRow);
+  const brief = el("pre","result-preview");
+  const review = el("details","",el("summary","","Handoff preview"),brief);
+  const wrap = el("div","stack term-mirror",headRow,streamBox,review,actionsRow);
+  const original = el("div","stack");
+  wrap.append(original);
+  let destination, current;
   const paint = (session) => {
     const tot = (session.tokens?.input || 0) + (session.tokens?.cacheRead || 0) + (session.tokens?.output || 0);
     headRow.replaceChildren(...[
       aiBadge(session.agent),
       session.model ? badge(session.model) : null,
-      session.active ? badge("Live","good") : badge("Idle · " + relTime(session.updatedAt)),
+      session.active ? badge("Recent activity","good") : badge("Last activity · " + relTime(session.updatedAt)),
       tot ? badge(short(tot) + " tok") : null,
       session.worktree ? badge(session.worktree,"pink") : null].filter(Boolean));
-    const nodes = (session.events || []).map((ev) => {
+    const messages = session.events || [];
+    const nodes = messages.filter(ev => ev.role !== "tool").map((ev) => {
       if (ev.role === "user") return el("div","msg-user",el("div","bubble text",ev.text),el("span","msg-meta",clock(ev.ts)));
-      if (ev.role === "tool") return el("div","tool-pill",el("span","tool-name",ev.tool || "tool"),el("span","mono tool-detail",ev.text));
       return el("div","term-reply text",el("p","",ev.text),el("span","msg-meta",clock(ev.ts)));
     });
+    const tools = messages.filter(ev => ev.role === "tool");
+    if (tools.length) nodes.push(el("details","work-trace",el("summary","","Recent tool activity · " + tools.length),
+      ...tools.map(ev => el("div","tool-pill",el("span","tool-name",ev.tool || "tool"),el("span","mono tool-detail",ev.text)))));
     streamBox.replaceChildren(...(nodes.length ? nodes : [empty("No messages recorded in this terminal yet.")]));
     streamBox.scrollTop = streamBox.scrollHeight || 0;
-    const nextAgent = shared.agents.find((a) => a !== session.agent) || shared.agents[0] || "auto";
-    actionsRow.replaceChildren(
-      button((session.worktree ? "Continue in " + (overview?.project || "active project") : "Continue in Snout") + " (" + agentName(nextAgent) + ") →",() => {
-        stopTerminalStream();
-        dialog.close();
-        scopeRail(null);
-        const pane = panes[0];
-        const s = (!pane.active.id && !pane.active.controller && !pane.active.draft && !pane.active.live.length) ? pane.active : addSession(pane,nextAgent);
-        s.agent = nextAgent; s.model = ""; s.attach = ""; s.brief = ""; s.focusCp = null;
-        s.terminalKey = session.key; s.terminalTitle = session.title; s.terminalTokens = session.handoffTokensEst;
-        if (!s.draft) s.draft = "Continue from the terminal session and handle the next step.";
-        activate(s); s.paint(); s.input?.focus?.();
-      },"primary"),
-      button("Copy handoff brief",() => copy(session.handoffBrief,"Terminal brief copied."),"ghost"));
+    current = session;
+    brief.textContent = session.handoffBrief;
+    original.replaceChildren();
+    if (session.linkedThread) original.append(button("Open linked chat",() => {
+      stopTerminalStream(); dialog.close(); return openThread(session.linkedThread,panes[0]);
+    },"flat"));
+    if (session.canResume) {
+      original.append(description("Resume the original " + agentName(session.agent) +
+        " conversation through its CLI. Finish work in the other app first. Send adds a read-only request to its history."),
+        button("Resume original",() => prepareOriginal(session),"primary"));
+    } else original.append(description(session.active ? "Recent activity. Reopen after two quiet minutes to resume." :
+      "Original unavailable or unverified for this project. You can still share a brief."));
+    if (destination) return; // Keep the user's selection as the live transcript updates.
+    destination = destinationPicker(session.agent);
+    if (shared.agents.length) {
+      actionsRow.append(destination,button("Open draft",() => {
+        stopTerminalStream(); dialog.close(); scopeRail(null);
+        const s = addSession(panes[0],destination.value);
+        s.terminalKey = current.key; s.terminalVersion = current.version; s.terminalTitle = current.title; s.terminalTokens = current.handoffTokensEst;
+        s.draft = "Continue from the terminal session and check the next step.";
+        s.paint(); renderChrome(); s.input?.focus?.();
+      },"primary"));
+    } else actionsRow.append(button("Connect agents",()=>{ dialog.close(); return openSetup(); }));
+    actionsRow.append(button("Copy brief",() => copy(current.handoffBrief,"Terminal brief copied."),"ghost"));
+    wrap.append(description("Starts a separate draft in " + (overview?.project || "the active project") +
+      ". Open draft shares the reviewed brief only. The original session stays open."));
   };
-  editDialog("Live terminal mirror",wrap);
+  editDialog("Terminal session",wrap);
   const onClose = () => { stopTerminalStream(); dialog.removeEventListener?.("close",onClose); };
   dialog.addEventListener?.("close",onClose);
   try {
@@ -1580,6 +1618,34 @@ function localProjects() {
   }
   picker($("project"),rows);
 }
+async function fromSavedHandoff() {
+  const handoffs = (await api("/api/handoffs")).handoffs.map(h => h.packet);
+  if (!handoffs.length) return say("Finish an agent turn to create your first handoff.");
+  const pick = select(handoffs.map(p => [p.id,cleanObjective(p,68)+" · "+p.id.slice(-6)]),handoffs[0].id);
+  const target = destinationPicker(handoffs[0].sourceHarness);
+  const summary = el("div","stack");
+  const refresh = () => {
+    const item = handoffs.find(p => p.id === pick.value);
+    summary.replaceChildren(el("div","actions",aiBadge(item.sourceHarness),description(date(item.createdAt)),item.branch ? badge(item.branch) : null),
+      el("p","text",cleanObjective(item,320)));
+  };
+  pick.addEventListener("change",refresh);
+  refresh();
+  editDialog("Start from a handoff",el("div","stack",field("Saved handoff",pick),summary,field("Open with",target),
+    description("Review the context in a new tab. The agent starts when you send."),
+    button("Open draft",async () => {
+      dialog.close(); scopeRail(null);
+      if (tab !== "chat") await openTab("chat");
+      await openCheckpointInThread(pick.value,target.value);
+    },"primary")));
+}
+function destinationPicker(source,agents=shared.agents) {
+  const options = agents.map(a => [a,railAgents[a] && railAgents[a] !== agentName(a)
+    ? railAgents[a] + " · " + agentName(a) : agentName(a)]);
+  const target = select(options,agents.includes(source) ? source : agents[0]);
+  target.setAttribute("aria-label","Receiving agent");
+  return target;
+}
 function newSessionMenu() {
   const rows = [el("h3","","New session in " + (overview?.project || shared.repo?.project || "this project"))];
   for (const a of ["auto",...shared.agents]) {
@@ -1593,6 +1659,7 @@ function newSessionMenu() {
         addSession(panes[0],a);
       }));
   }
+  if (shared.agents.length) rows.push(choice("From a saved handoff…",fromSavedHandoff));
   rows.push(choice("Connect agents",()=>{ closeNavigation(); return openSetup(); }));
   picker($("new-task"),rows);
 }
@@ -1740,7 +1807,13 @@ function bindSession(chat) {
       el("span","inline-event-copy",turn.rejoined ? "Resumed " + agentName(turn.agent) + " with context from " + from : "Switched from " + from + " to " + agentName(turn.agent)),
       tok ? el("span","mono muted",tok) : null,
       saved ? el("span","mono saving","−" + short(saved) + " tok saved") : null,
-      button("Details",() => showInspector("handoff"),"plain-link inline-detail"));
+      button("Details",async () => {
+        if (prev) return showInspector("handoff");
+        const original = await api("/api/handoff?id=" + encodeURIComponent(turn.handoffId));
+        if (original.packet.id !== turn.handoffId) throw Error("Checkpoint unavailable.");
+        editDialog("Source handoff",el("div","stack",friendlySync(original.drift),
+          el("pre","result-preview",original.preview)));
+      },"plain-link inline-detail"));
   }
   const toolPill = (t) => el("span","tool-pill",el("span","tool-name",t.name),t.detail ? el("span","mono tool-detail",t.detail) : null);
   function inlineProse(text) {
@@ -1771,7 +1844,8 @@ function bindSession(chat) {
   }
   function timelineHeader(turns) {
     const identities = [...new Set(turns.map(turn => turn.agent))];
-    const context = button("Shared context",() => inspectTimeline(turns),"flat context-link");
+    const canSwitch = !chat.controller && turns.at(-1).ok && chat.view?.checkpoint && shared.agents.some(a=>a!==turns.at(-1).agent);
+    const context = button(canSwitch ? "Hand off" : "Shared context",() => inspectTimeline(turns),"flat context-link");
     const last = turns.at(-1);
     const bar = el("div","thread-summary",el("div","thread-members",identities.map(a => aiBadge(a,agentName(a)))),
       el("span","timeline-count",turns.length+(turns.length === 1 ? " turn" : " turns")),
@@ -1783,7 +1857,8 @@ function bindSession(chat) {
   function inspectTimeline(turns) {
     const latest = chat.view?.checkpoint;
     const options = [...new Set([...turns.map(t => t.agent),...shared.agents])];
-    const target = select(options.map(a => [a,agentName(a)]),options.includes(chat.agent) ? chat.agent : turns.at(-1).agent);
+    const next = shared.agents.find(a => a !== turns.at(-1).agent && turns.some(t => t.agent === a)) || shared.agents.find(a => a !== turns.at(-1).agent);
+    const target = destinationPicker(next || turns.at(-1).agent,options);
     const changes = el("div","stack");
     let revision = 0;
     const update = async () => {
@@ -1805,10 +1880,18 @@ function bindSession(chat) {
         if (data.packet?.id !== latest.id) throw Error("Checkpoint unavailable.");
         changes.append(el("div","row wrap",friendlySync(data.drift),el("span","note","~"+num(data.tokensEst)+" tokens")),
           el("pre","result-preview",data.prompt));
+        if (!shared.agents.includes(agent)) changes.append(description("This agent is unavailable."));
+        else if (!chat.controller) changes.append(button("Prepare handoff",() => {
+          if (chat.controller || chat.view?.checkpoint?.id !== latest.id || target.value !== agent)
+            return say("The conversation changed. Reopen the handoff.",true);
+          dialog.close();
+          stageMessage(agent,"Continue from the latest handoff and check the next step.");
+        },"primary"));
       } catch (e) { if (version === revision) changes.append(el("p","turn-error",e.message)); }
     };
     target.addEventListener("change",update);
-    editDialog("Shared context",el("div","stack",field("Compare for",target),changes));
+    editDialog("Shared context",el("div","stack",field("Hand off to",target),
+      description("Review what this agent will receive. The reply stays in this conversation."),changes));
     void update();
   }
   function receiptBlocks(turn, prev, message) {
@@ -1937,7 +2020,7 @@ function bindSession(chat) {
   function stageMessage(agent,draft) {
     if (chat.controller || chat.incoming || chat.draft.trim()) return say("Finish the current message before preparing another.",true);
     if (draft.length > 16000) return say("Select a shorter excerpt before sending.",true);
-    chat.beforeRoute = null; chat.draft = draft; chat.agent = agent; chat.model = agent === "antigravity" ? neonModels.medium : astraModel;
+    chat.beforeRoute = null; chat.draft = draft; chat.agent = agent; chat.model = agent === "antigravity" ? neonModels.medium : agent === "codex" ? astraModel : "";
     chat.effort = "auto"; chat.manualPick = true; chat.write = false; chat.autoHint = null;
     renderChat(); chat.input.focus?.(); chat.input.scrollTop = 0;
   }
@@ -1954,7 +2037,7 @@ function bindSession(chat) {
     for (const e of (ev?.edgeCases || []).slice(0,2)) checklist.push({ok:false,text:"Watch out for: " + e});
     for (const b of cp.blockers || []) checklist.push({ok:false,text:"Blocker: " + b});
     for (const o of cp.openTasks || []) checklist.push({ok:false,text:"Next step: " + o});
-    const nextAgent = shared.agents.find((a) => a !== cp.sourceHarness) || shared.agents[0];
+    const canPrepare = shared.agents.length && !chat.id;
     const when = cp.createdAt ? relTime(cp.createdAt) : "";
     return el("section","handoff-brief",
       el("div","handoff-brief-top",
@@ -1965,8 +2048,8 @@ function bindSession(chat) {
         el("div","actions",
           badge("Brief · " + num(cp.tokensEst) + " tok",cp.tokensEst <= (cp.tokenBudget || 450) ? "good" : "warn"),
           friendlySync(cp.drift),
-          nextAgent && !chat.id ? button("Continue with " + agentName(nextAgent) + " →",() => {
-            chat.attach = cp.id; chat.agent = nextAgent; chat.model = "";
+          canPrepare ? button("Prepare reply",() => {
+            chat.attach = cp.id; chat.manualPick = true; chat.write = false;
             if (!chat.draft) chat.draft = "Continue from the saved handoff and complete the next step.";
             renderChat(); chat.input?.focus?.();
           },"accent compact-button") : null)),
@@ -2017,7 +2100,7 @@ function bindSession(chat) {
     return el("div","launch",
       el("div","repo-heading",el("strong","text",r?.project || overview?.project || "Local workspace"),el("code","tree-label",r?.branch || "")),
       el("div","snout-welcome",snoutMark(),el("strong","","Snout"),el("span","lead","What are we working on?")),
-      el("p","quickstart","Messages and replies are saved locally. Choose Edit once to allow changes for one turn."),
+      el("p","quickstart","Choose an agent below or open a saved handoff. Switch agents in this chat to keep the conversation together."),
       previous.length ? [title("Continue a handoff"),...previous] : null,
       title("Working tree"+(changes.length ? " · "+changes.length : ""),edits),
       changes.length ? changes.slice(0,8) : el("p","note",r ? "No pending file changes." : "Repository status unavailable."),
@@ -2045,7 +2128,12 @@ function bindSession(chat) {
       if (day && day !== lastDay) { log.append(el("div","chat-day",day)); lastDay = day; }
       log.append(...blocks);
     };
-    turns.forEach((turn,i) => append(turn.ts,live.has(i) ? liveBlocks(live.get(i)) : receiptBlocks(turn,turns[i - 1],messages[i])));
+    turns.forEach((turn,i) => {
+      const blocks = live.has(i) ? liveBlocks(live.get(i)) : receiptBlocks(turn,turns[i - 1],messages[i]);
+      if (turn.sourceTerminal) blocks.push(button(turn.rejoined ? "View original conversation ↗" : "View source conversation ↗",
+        () => openTerminalMirror(turn.sourceTerminal),"flat result-action"));
+      append(turn.ts,blocks);
+    });
     for (const t of chat.live) if (t.index === undefined) append(t.at,liveBlocks(t));
     if (pane === panes[0] && (chat.live.length || turns.length)) {
       const files = changeRows();
@@ -2156,7 +2244,7 @@ function bindSession(chat) {
         },"plain-link"));
     }
     function applyPromptRoute() {
-      if (chat.manualPick || chat.incoming) return;
+      if (chat.manualPick || chat.incoming || chat.resumeOriginal) return;
       const detected = detectPromptRoute(box.value);
       if (chat.beforeRoute) {
         Object.assign(chat,chat.beforeRoute); chat.beforeRoute = null;
@@ -2225,6 +2313,10 @@ function bindSession(chat) {
             return;
           }
           chat.attach = attachPick.value;
+          if (chat.attach && chat.terminalKey) {
+            clearTerminal(chat);
+            renderChat(); return;
+          }
           briefInput.hidden = chat.attach !== "brief";
           if (!briefInput.hidden) briefInput.focus?.();
         });
@@ -2257,7 +2349,8 @@ function bindSession(chat) {
       agentPick.disabled = true; modelPick.disabled = true; effortPick.disabled = true;
     }
     const writeBtn = el("button","composer-pill-btn" + (chat.write ? " active" : ""),chat.write ? "Edit once" : "Read only");
-    writeBtn.type = "button"; writeBtn.disabled = !!incoming;
+    writeBtn.type = "button"; writeBtn.disabled = !!incoming || !!chat.resumeOriginal;
+    if (chat.resumeOriginal) agentPick.disabled = true;
     writeBtn.setAttribute("aria-pressed",String(chat.write));
     writeBtn.setAttribute("title","Toggle whether AIs are allowed to edit project files");
     writeBtn.addEventListener("click",() => {
@@ -2270,8 +2363,8 @@ function bindSession(chat) {
     contextChip.hidden = !selectedCount && !chat.terminalKey;
     if (chat.terminalKey) {
       contextChip.replaceChildren(
-        el("span","grow","Continuing terminal: " + cleanDisplayText(chat.terminalTitle || "session",48) + (chat.terminalTokens ? " · ~" + num(chat.terminalTokens) + " tok" : "")),
-        button("×",() => { chat.terminalKey = ""; chat.terminalTitle = ""; chat.terminalTokens = 0; renderChat(); },"icon-btn compact-close"));
+        el("span","grow",(chat.resumeOriginal ? "Resume original · Read only · " : "Continuing terminal: ") + cleanDisplayText(chat.terminalTitle || "session",48) + (chat.terminalTokens ? " · ~" + num(chat.terminalTokens) + " tok" : "")),
+        button("×",() => { clearTerminal(chat); renderChat(); },"icon-btn compact-close"));
     } else if (selectedCount) {
       contextChip.replaceChildren(
         el("span","grow","Sending " + selectedCount + (selectedCount === 1 ? " approved memory" : " approved memories") + (chat.contextTokens ? " · ~" + num(chat.contextTokens) + " tok" : "")),
@@ -2353,7 +2446,7 @@ function bindSession(chat) {
     if (chat.agent !== "auto" && !shared.agents.includes(chat.agent)) return say("The saved agent is unavailable. Choose an installed agent to continue.",true);
     if (prompt.startsWith("-")) { say("A message cannot start with a dash.",true); return; }
     const detected = work ? null : detectPromptRoute(prompt);
-    if (!chat.manualPick && !chat.incoming) {
+    if (!chat.manualPick && !chat.incoming && !chat.resumeOriginal) {
       if (detected?.agent && !shared.agents.includes(detected.agent)) return say("That agent is unavailable. Choose an installed agent.",true);
       if (detected?.agent) {
         if (chat.agent !== detected.agent) chat.model = "";
@@ -2367,7 +2460,8 @@ function bindSession(chat) {
       chat.agent = chat.incoming.target;
       chat.write = false;
     }
-    const attachBody = chat.incoming?.request || (!chat.id && chat.terminalKey ? {terminalKey:chat.terminalKey} : !chat.id && chat.attach ? (chat.attach === "brief" ? {brief:chat.brief.trim()} : {handoffId:chat.attach}) : {});
+    const attachBody = chat.incoming?.request || (chat.terminalKey && (!chat.id || chat.resumeOriginal) ?
+      {terminalKey:chat.terminalKey,terminalVersion:chat.terminalVersion,...(chat.resumeOriginal ? {resumeOriginal:true} : {})} : !chat.id && chat.attach ? (chat.attach === "brief" ? {brief:chat.brief.trim()} : {handoffId:chat.attach}) : {});
     if (attachBody.brief === "") { say("Enter a project-relative brief path (.md, .txt, .rst).",true); return; }
     if (detected?.draft && (chat.agent === "antigravity" || chat.agent === "auto")) {
       return say("Choose Codex or Claude to draft for Neon. Nothing was sent.",true);
@@ -2382,13 +2476,14 @@ function bindSession(chat) {
       ...(!chat.id && chat.parent?.id ? {parentId:chat.parent.id} : {}),
       ...(chosenContextIds.length ? {contextIds:chosenContextIds} : {}),
       ...(live.forNeon ? {draftFor:"antigravity"} : {}),...(chat.model ? {model:chat.model} : {}),...(chat.effort !== "auto" ? {effort:chat.effort} : {}),...(chat.id ? {threadId:chat.id} : {}),...attachBody,...(chat.write ? {write:true,confirmed:true} : {})};
-    chat.write = false; chat.contextIds = []; chat.contextTokens = 0; chat.terminalKey = ""; chat.terminalTitle = ""; chat.terminalTokens = 0;
+    chat.write = false; chat.contextIds = []; chat.contextTokens = 0;
     say(""); renderChat();
     let started = false;
     try {
       const r = await fetch("/api/threads/turn",{method:"POST",headers:{"X-Snout-Token":token,"Content-Type":"application/json"},body:JSON.stringify(body),cache:"no-store",signal:controller.signal});
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || "The turn could not start."); }
       started = true;
+      clearTerminal(chat);
       const reader = r.body.getReader(), decoder = new TextDecoder();
       let buffer = "";
       for (;;) {

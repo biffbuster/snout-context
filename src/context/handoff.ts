@@ -453,7 +453,7 @@ export function autoHandoffId(sessionId: string, review = false): string {
 }
 
 /** Writes an atomic, versioned HandoffPacket v2 to `<snoutDir>/handoffs/<id>.json`. */
-export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string; review?: boolean } = {}): HandoffPacket {
+export function writeHandoff(projectDir: string, snoutDir: string, input: HandoffInput, opts: { cfg?: Config; sessionId?: string; review?: boolean; requireFile?: boolean } = {}): HandoffPacket {
   const objective = cleanText(input.objective ?? "", 2000).trim();
   if (!objective) throw new Error("handoff objective is required");
 
@@ -478,6 +478,8 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     changedFiles.push(sha256 ? { path: rel, sha256 } : { path: rel });
     if (changedFiles.length >= 40) break;
   }
+  if (opts.requireFile && !changedFiles.length)
+    throw new Error('No work to resume yet. Finish a task with Snout connected or supply --objective "...".');
 
   const decisions: HandoffDecision[] = [];
   for (const d of input.decisions ?? []) {
@@ -547,7 +549,7 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
 /** Build one reusable checkpoint from facts already present in the session transcript. */
 export function handoffFromFacts(
   projectDir: string, snoutDir: string, facts: SessionFacts,
-  meta: { agent: SessionAgent; session: string; model?: string; branch?: string; cfg?: Config },
+  meta: { agent: SessionAgent; session: string; model?: string; branch?: string; cfg?: Config; prior?: HandoffPacket },
 ): HandoffPacket | null {
   if (!meta.session) return null;
   const strip = (value: string) => withoutStops(value, false).text.trim();
@@ -575,18 +577,20 @@ export function handoffFromFacts(
   if (!(investigation || facts.changed.length || facts.todos.length || facts.decisions?.length || facts.error || (facts.test && !PASSED(facts.test.result)))) return null;
   const errorText = (err: { line: string; command: string }) => `${err.line} (from \`${err.command}\`)`;
   return writeHandoff(projectDir, snoutDir, {
-    objective,
+    objective: meta.prior?.objective ?? objective,
     investigation,
     ...(evidence ? { evidence } : {}),
     sourceHarness: meta.agent,
     sourceModel: meta.model ?? facts.model,
     branch: meta.branch,
-    hardConstraints: facts.rules.map(strip).filter(Boolean),
+    hardConstraints: [...facts.rules, ...(meta.prior?.hardConstraints ?? [])].map(strip).filter(Boolean),
     changedFiles: facts.changed,
     ...(facts.test ? { testStatus: { ...facts.test, passed: PASSED(facts.test.result) } } : {}),
     unresolvedErrors: facts.error ? [errorText(facts.error)] : [],
     openTasks: facts.todos,
-    decisions: (facts.decisions ?? []).map(strip).filter(Boolean),
+    // Keep current evidence separate. File-scoped decisions need their original hashes.
+    decisions: (facts.decisions?.length ? facts.decisions : (meta.prior?.decisions ?? []).filter(d => !d.files?.length).map(d => d.text)).map(strip).filter(Boolean),
+    ...(meta.prior ? { nextPointers: [meta.prior.id] } : {}),
     triedAndFailed: facts.recovered ? [errorText(facts.recovered)] : [],
   }, { sessionId: meta.session, cfg: meta.cfg });
 }
@@ -626,6 +630,9 @@ function readPacket(snoutDir: string, file: string, cfg?: Config): HandoffPacket
             parsed.agentSteps.every(step => typeof step === "string"))) &&
           [parsed.hardConstraints, parsed.openTasks, parsed.blockers === undefined ? [] : parsed.blockers, parsed.unresolvedErrors, parsed.triedAndFailed, parsed.nextPointers]
             .every((items) => Array.isArray(items) && items.every((item) => typeof item === "string"))) {
+      // Keep the work even if an older export contains an unusable test report.
+      if (parsed.testStatus && (typeof parsed.testStatus.passed !== "boolean" || !parsed.testStatus.command.trim() || !parsed.testStatus.result.trim()))
+        delete parsed.testStatus;
       return parsed;
     }
   } catch { /* skip unreadable or corrupt packets */ }
@@ -779,6 +786,13 @@ export function targetHandoff(target: ProjectHarness, loaded: LoadedHandoff, pro
   return { target, ...view, prompt, tokensEst: estimateTokens(Buffer.byteLength(prompt), "resume.md") };
 }
 
+// Only applies to the working-tree fallback. Config changes can still be handed off explicitly.
+const SETUP_FILES = new Set([
+  ".codex/hooks.json", ".codex/config.toml", ".agents/hooks.json", ".agents/skills/snout-memory/skill.md",
+  ".gemini/settings.json", ".gemini/skills/snout-memory/skill.md", ".cursor/hooks.json", ".cursor/mcp.json",
+  ".claude/settings.local.json", ".mcp.json", ".vscode/mcp.json",
+]);
+
 /** Render an existing checkpoint or capture the current work, for CLI and UI. */
 export function prepareHandoff(paths: Paths, cfg: Config, request: { target: ProjectHarness; from?: ProjectHarness; objective?: string; id?: string; workbench?: boolean }) {
   const { projectDir, snoutDir } = paths;
@@ -809,15 +823,19 @@ export function prepareHandoff(paths: Paths, cfg: Config, request: { target: Pro
           (!candidate.branch || !ws.branch || candidate.branch === ws.branch)) card = candidate;
     }
   } catch { /* use working tree state when no session is available */ }
+  // Installation alone should not create a resumable task. Explicit objectives and session files still take precedence.
+  const requireFile = !objective && !card;
+  const dirty = requireFile ? [...ws.dirty].filter((file) =>
+    !file.startsWith(".snout/") && !SETUP_FILES.has(file.toLowerCase())) : ws.dirty;
   const packet = writeHandoff(projectDir, snoutDir, {
     objective: objective ?? card?.request ?? card?.task ?? "Continue the current project work.",
     sourceHarness: from ?? card?.agent ?? "cli",
-    changedFiles: [...new Set([...ws.dirty, ...(Array.isArray(card?.changed) ? card.changed : [])])],
+    changedFiles: [...new Set([...dirty, ...(Array.isArray(card?.changed) ? card.changed : [])])],
     hardConstraints: card?.rules, openTasks: card?.open,
     unresolvedErrors: typeof card?.error?.line === "string" ? [card.error.line] : [],
     ...(typeof card?.test?.command === "string" && typeof card.test.result === "string" ?
       { testStatus: { ...card.test, passed: PASSED(card.test.result) } } : {}),
-  }, { cfg });
+  }, { cfg, requireFile });
   return targetHandoff(target, { packet, drift: checkHandoffDrift(projectDir, packet, cfg) }, projectDir, cfg, snoutDir, request.workbench ? previewBudget(packet) : 450);
 }
 
