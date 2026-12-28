@@ -207,6 +207,38 @@ test("Stop captures changed entrypoints and attributable hard constraints withou
   assert.equal(proposed.length, 1); assert.equal(proposed[0].lesson.basis, "decision"); assert.equal(proposed[0].lesson.check, "verified");
 });
 
+test("Ruff checks on test files contribute only verified lint evidence", (t) => {
+  const f = fixture(t);
+  const runs = [
+    ["cargo check", "finished", 0],
+    ["ruff check tests/test_api.py", "All checks passed!", 0],
+    ["python -m ruff check tests/test.py", "1 passed", 0],
+    ["python3 -m ruff check tests/test_broken.py", "1 error", 1],
+    ["ruff check src | cat", "All checks passed!", 0],
+    ["ruff --version", "ruff 0.8.4", 0],
+    ["ruff check --exit-zero src", "1 error", 0],
+    ["ruff check -e src", "1 error", 0],
+    ["ruff check --fix-only tests/test_api.py", "", 0],
+    ["ruff check --diff src", "", 0],
+    ["ruff check '--exit-zero' src", "1 error", 0],
+    ["uv run ruff check --diff tests/test_api.py", "1 passed", 0],
+    ["py -m ruff check --fix-only tests/test_api.py", "1 passed", 0],
+    ["python -m ruff check --help", "usage", 0],
+    ["ruff format tests/test_api.py", "1 file reformatted", 0],
+    ["python -m ruff check tests/test_misc.py && echo done", "1 passed", 0],
+  ];
+  const parsed = sessionFacts(f.put("lint.jsonl", claudeRows(runs)), f.root);
+  assert.equal(parsed.test, undefined);
+  assert.deepEqual(parsed.verifiedCommands, [
+    { command: runs[2][0], kind: "lint", exitCode: 0 },
+    { command: runs[1][0], kind: "lint", exitCode: 0 },
+    { command: runs[0][0], kind: "typecheck", exitCode: 0 },
+  ]);
+  const profile = f.profile(parsed);
+  assert.equal(profile.verifiedCommands.length, 3);
+  assert.match(renderRepoProfile(profile, f.root), /Verified lint: `python -m ruff check tests\/test\.py`/);
+});
+
 test("tool results require success evidence; manifests, prose and failing exits never verify a run", (t) => {
   const f = fixture(t);
   const path = f.put("runs.jsonl", claudeRows([["npm test", "7 passed", 1], ["npm run build", "compiled", 0], ["npm run lint", "lint clean", 2]]));

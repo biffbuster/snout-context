@@ -362,6 +362,11 @@ test("the shipped client opens on Chat, streams a turn, lists the thread and sho
   assert.match(c.ids.panel.textContent, /AGENT HISTORY \(UNVERIFIED\)/);
   assert.doesNotMatch(c.ids.content.textContent, /✓(?:claude|codex):/);
   assert.match(c.ids.panel.textContent, /claude: Read notes\.txt/);
+  assert.doesNotMatch(c.ids.panel.textContent, /bravo line|Reply with the second line/);
+  await c.button(c.ids.panel, "×").emit("click");
+  await c.ids["context-toggle"].emit("click");
+  assert.match(c.ids.panel.textContent, /bravo line/);
+  assert.equal((await s.get("threads")).threads[0].turns,2);
 });
 
 test("closing the stream stops the agent and records the turn as not finished", async (t) => {

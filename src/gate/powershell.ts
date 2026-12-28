@@ -107,7 +107,7 @@ const SELECT_FIRST = new RegExp(String.raw`^\s*(?:Get-Content|gc)\s+${PATH_ARG}\
 export function powerShellRangeRead(command: string, cwd: string): { abs: string; window: string } | null {
   const wrapped = PWSH_COMMAND.exec(command);
   const exe = wrapped?.[1] ?? wrapped?.[2];
-  const script = exe && /(?:^|[\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(exe) ? (wrapped?.[3] ?? wrapped?.[4] ?? command) : command;
+  const script = exe && /(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(exe) ? (wrapped?.[3] ?? wrapped?.[4] ?? command) : command;
   let path: string | undefined, start = 1, count = 0;
   const t = TOTAL_COUNT.exec(script);
   const s = t ? null : SELECT_FIRST.exec(script);

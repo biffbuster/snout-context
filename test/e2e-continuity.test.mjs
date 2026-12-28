@@ -394,7 +394,8 @@ describe("packed-tarball E2E continuity and output control", () => {
       assert.match(resumed.promptText, /Keep tax rounding to 2 decimals/i, `${agent}: missing decision`);
       assert.match(resumed.promptText, /src\/pricing\.js/, `${agent}: missing changed file`);
       assert.match(resumed.promptText, /npm test|pass/i, `${agent}: missing test status`);
-      assert.match(resumed.promptText, /pricing|discount/i, `${agent}: missing task context`);
+      assert.match(resumed.promptText, /prior session deferred discount tiers/i, agent);
+      assert.doesNotMatch(resumed.promptText, /leave discount tiers for the next session/i, agent);
     }
   });
 

@@ -903,6 +903,7 @@ function createSession(pane,agent = "auto") {
 }
 let chat = createSession(panes[0]);
 for (const pane of panes.slice(1)) createSession(pane);
+function isFocusedSession(s) { return s === chat; }
 function focusSession(s) {
   if (chat === s) return;
   chat = s;
@@ -1268,7 +1269,8 @@ function setPanelOpen(open) {
   shared.panelOpen = open;
   renderPanel();
 }
-function showInspector(view, focusSearch = false) {
+function showInspector(view, focusSearch = false, received = null) {
+  chat.inspectedHandoff = received;
   closeNavigation();
   shared.panelTab = view;
   setPanelOpen(true);
@@ -1276,6 +1278,7 @@ function showInspector(view, focusSearch = false) {
   else $("panel")?.querySelector?.(".panel-close")?.focus();
 }
 function closeInspector() {
+  chat.inspectedHandoff = null;
   setPanelOpen(false);
   $("context-toggle")?.focus?.();
 }
@@ -1294,6 +1297,17 @@ async function loadRepo() {
   }
   catch { shared.repo = null; }
 }
+function checkpointView(data) {
+  const p = data.packet;
+  return {
+    id: p.id, objective: p.objective, steps: p.agentSteps || [], decisions: (p.decisions || []).map(d => d.text),
+    evidence: p.evidence || null, investigation: p.investigation || null,
+    sourceHarness: p.sourceHarness, branch: p.branch || null, baseCommit: p.baseCommit || null,
+    createdAt: p.createdAt, openTasks: p.openTasks || [], blockers: p.blockers || [],
+    changedFiles: (p.changedFiles || []).map((f) => f.path),
+    testStatus: p.testStatus || null, drift: data.drift, tokenBudget: data.tokenBudget, tokensEst: data.tokensEst, preview: data.preview,
+  };
+}
 async function openCheckpointInThread(id,preferredAgent) {
   const pane = chat.pane;
   try {
@@ -1301,14 +1315,7 @@ async function openCheckpointInThread(id,preferredAgent) {
     const p = data.packet;
     if (p.id !== id) throw Error("The selected handoff is unavailable.");
     const chat = addSession(pane);
-    chat.focusCp = {
-      id: p.id, objective: p.objective, steps: p.agentSteps || [], decisions: (p.decisions || []).map(d => d.text),
-      evidence: p.evidence || null, investigation: p.investigation || null,
-      sourceHarness: p.sourceHarness, branch: p.branch || null, baseCommit: p.baseCommit || null,
-      createdAt: p.createdAt, openTasks: p.openTasks || [], blockers: p.blockers || [],
-      changedFiles: (p.changedFiles || []).map((f) => f.path),
-      testStatus: p.testStatus || null, drift: data.drift, tokenBudget: data.tokenBudget, tokensEst: data.tokensEst, preview: data.preview,
-    };
+    chat.focusCp = checkpointView(data);
     chat.attach = p.id;
     const alt = preferredAgent || shared.agents.find((a) => a !== p.sourceHarness);
     if (alt) { chat.agent = alt; chat.model = preferredAgent === "antigravity" ? "gemini-4-neon-medium" : ""; chat.manualPick = !!preferredAgent; }
@@ -1808,9 +1815,12 @@ function bindSession(chat) {
       tok ? el("span","mono muted",tok) : null,
       saved ? el("span","mono saving","−" + short(saved) + " tok saved") : null,
       button("Details",async () => {
-        if (prev) return showInspector("handoff");
+        const request = chat.detailRequest = Symbol();
         const original = await api("/api/handoff?id=" + encodeURIComponent(turn.handoffId));
+        if (chat.detailRequest !== request || !isFocusedSession(chat) || shared.panelOpen) return;
         if (original.packet.id !== turn.handoffId) throw Error("Checkpoint unavailable.");
+        // A later reply may already have replaced the current checkpoint.
+        if (prev) return showInspector("handoff",false,checkpointView(original));
         editDialog("Source handoff",el("div","stack",friendlySync(original.drift),
           el("pre","result-preview",original.preview)));
       },"plain-link inline-detail"));
@@ -2831,7 +2841,7 @@ function docsPanel() {
   return [search,output];
 }
 function handoffPanel() {
-  const cp = activeCheckpoint();
+  const cp = chat.inspectedHandoff || activeCheckpoint();
   if (!cp) return [empty("A handoff summary appears after an AI finishes a turn or when you pick a saved handoff from the sidebar.")];
   const ev = cp.evidence;
   return [

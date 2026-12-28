@@ -7,7 +7,7 @@ import { isAbsolute } from "node:path";
 import { constants as osConstants } from "node:os";
 import { scrub } from "../memory/history.js";
 import { costOf } from "../spend/prices.js";
-import { resolveSendTargetBin, SEND_MODEL, type SendInvocation } from "../context/send.js";
+import { invocationEnv, resolveSendTargetBin, SEND_MODEL, type SendInvocation } from "../context/send.js";
 import { safeText } from "../util/safe.js";
 import { HARNESS_AGENTS, parseAgentLine, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./stream.js";
 
@@ -87,10 +87,7 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       agent, ...(model ? { model } : {}), ok: false, exitCode: 130, tokens: zero(),
       durationMs: Math.round(performance.now() - started), reply, error: "Turn cancelled.",
     });
-    // The desktop-only registered launcher breaks the standalone npm CLI's Windows sandbox.
-    const env = { ...process.env };
-    if (process.platform === "win32" && agent==="codex" && invocation.args.some(a=>/[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/i.test(a)))
-      delete env.CODEX_WINDOWS_REGISTERED_CORE;
+    const env = invocationEnv(invocation);
     const child = spawn(invocation.file, invocation.args, { env, cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
     let model = request.model, sessionId: string | undefined, contextTokens: number | undefined, reply = "", error: string | undefined;
     let result: Extract<HarnessEvent, { type: "result" }> | undefined;

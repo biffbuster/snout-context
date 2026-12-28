@@ -57,6 +57,20 @@ function fixture(t) {
   return { parent, root, home, bin, recorded, put, note, handoffs, fake, invoke, run, json };
 }
 
+test("Windows send isolates the npm Codex launcher without changing other executables or permissions", {skip: !WIN}, t => {
+  const f = fixture(t);
+  const marker = { CODEX_WINDOWS_REGISTERED_CORE: "desktop-only-marker" };
+  const script = 'require("node:fs").writeFileSync(process.env.SEND_TEST_ARGS, JSON.stringify([process.env.CODEX_WINDOWS_REGISTERED_CORE ?? null,...process.argv.slice(2)]));';
+  const task = "Explain @openai/codex/bin/codex.js";
+  f.fake("codex", script);
+  f.json(["codex", task, "--no-handoff"], 0, marker);
+  assert.deepEqual(JSON.parse(readFileSync(f.recorded, "utf8")), ["desktop-only-marker", "exec", task]);
+  f.put(join(f.bin,"node_modules","@openai","codex","bin","codex.js"), script);
+  f.put(join(f.bin,"codex.cmd"), '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  f.json(["codex", task, "--no-handoff"], 0, marker);
+  assert.deepEqual(JSON.parse(readFileSync(f.recorded, "utf8")), [null, "exec", task]);
+});
+
 test("auto routes only to runnable CLIs, uses explicit profiles and leaves no project state on dry runs", (t) => {
   const f = fixture(t);
   f.put(join(f.root, "CLAUDE.md"), "workspace marker without a runnable CLI");

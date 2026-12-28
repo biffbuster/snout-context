@@ -886,7 +886,7 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
             }
           }
           const byteBudget = Math.min(1550, Math.floor(budget * ratioFor("x.md")));
-          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true });
+          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true, project: { root: paths.projectDir, cfg } });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;
@@ -2847,7 +2847,10 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
   emit({});
 }
 
-const bareContinuation = (text?: string) => /^(?:continue|resume|carry on)[.!]?$/i.test(text?.trim() ?? "");
+// Only a complete, task-free request can inherit the checkpoint the receiver saw.
+// A suffix such as "but change the units" must stay a new request.
+const bareContinuation = (text?: string) =>
+  /^(?:please )?(?:continue|resume|carry on|(?:pick up|continue|resume) (?:from )?where (?:we|you|the (?:earlier|last|previous|prior) (?:session|agent)) left off)[.!]?$/i.test(text?.trim() ?? "");
 const checkpointDigest = (packet: HandoffPacket) => createHash("sha256").update(JSON.stringify(packet)).digest("hex");
 
 function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: HookInput, facts?: SessionFacts, branch?: string): void {

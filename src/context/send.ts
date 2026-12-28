@@ -134,10 +134,20 @@ function outputBuffer() {
   };
 }
 
+// The desktop-only registered launcher conflicts with the standalone Windows
+// npm Codex sandbox. Check the resolved entry point, never prompt text.
+export function invocationEnv(invocation: SendInvocation): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (process.platform === "win32" && invocation.file === process.execPath &&
+      invocation.args[1] === "exec" && /[\\/]@openai[\\/]codex[\\/]bin[\\/]codex\.js$/i.test(invocation.args[0] ?? ""))
+    delete env.CODEX_WINDOWS_REGISTERED_CORE;
+  return env;
+}
+
 function runChild(invocation: SendInvocation, cwd: string, capture: boolean): Promise<SendRun> {
   return new Promise((done, fail) => {
     const child = spawn(invocation.file, invocation.args, {
-      cwd, shell: false, windowsHide: true, stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
+      env: invocationEnv(invocation), cwd, shell: false, windowsHide: true, stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
     });
     const stdout = outputBuffer(), stderr = outputBuffer();
     child.stdout?.on("data", stdout.push);
