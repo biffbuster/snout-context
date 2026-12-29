@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { leftOff, loadLatestHandoff, localViewer, memoryFetch, memorySearch, sessionFacts, stopsSession, storesFor } from "../dist/lib.mjs";
+import { handoffFromFacts, targetHandoff, leftOff, loadLatestHandoff, localViewer, memoryFetch, memorySearch, sessionFacts, stopsSession, storesFor } from "../dist/lib.mjs";
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
@@ -26,6 +26,58 @@ const BILLING = [
   /an update with no report should do nothing/,
   /A missing or null feedback value must leave any previously captured feedback intact/,
 ];
+
+test("a named deferral stays historical across a restart and a bare continuation", t => {
+  const root = mkdtempSync(join(tmpdir(), "snout-deferral-")), store = join(root, ".snout");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(store);
+  writeFileSync(join(root, "bill.ts"), "first");
+  const goal = "Update billing. Decision: Keep cents. Leave refunds for later. Stop here for now.";
+  const facts = { goal, request: goal, changed:["bill.ts"], rules:[], todos:[], slow:[], missing:[],
+    decisions:["Keep cents."], test:{command:"node --test",result:"1 passed"} };
+  const p = handoffFromFacts(root, store, facts, {agent:"codex", session:"bill-one"});
+  assert.match(p.objective, /prior session deferred refunds/);
+  assert.doesNotMatch(p.objective, /Stop here|for later/);
+  assert.deepEqual(p.openTasks, []);
+  assert.deepEqual(p.hardConstraints, []);
+  assert.deepEqual(p.decisions.map(d=>d.text), ["Keep cents."]);
+  const next = handoffFromFacts(root,store,{...facts,goal:"continue",request:"continue",decisions:[]},
+    {agent:"antigravity",session:"bill-two",prior:p});
+  writeFileSync(join(root, "bill.ts"), "changed");
+  const saved = loadLatestHandoff(root,store,{id:next.id});
+  const {prompt} = targetHandoff("codex",saved,root);
+  assert.match(prompt,/prior session deferred refunds/);
+  assert.match(prompt,/Last test run \(PASS\)/);
+  assert.match(prompt,/Skip notes\/logs except for gaps or conflicts/);
+  assert.match(prompt,/bill\.ts \[modified since handoff\]/);
+});
+
+test("a deferral can be the only new evidence and survives a read-only review", t => {
+  const root = mkdtempSync(join(tmpdir(), "snout-history-")), store = join(root, ".snout");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(store);
+  const facts = {goal:"Inspect checkout.",request:"Leave currency conversion for tomorrow.",
+    changed:[], rules:[], todos:[], slow:[], missing:[]};
+  const p = handoffFromFacts(root,store,facts,{agent:"codex",session:"planning"});
+  assert.match(p.objective,/prior session deferred currency conversion/);
+  assert.deepEqual(p.openTasks,[]);
+  assert.equal(handoffFromFacts(root,store,{...facts,request:"Leave the rest for later."},{agent:"codex",session:"empty"}),null);
+  const review = {request:"Review checkout without editing. Leave export for later.",outcome:"Checked the totals.",
+    changed:[],decisions:[],rules:[]};
+  const r = handoffFromFacts(root,store,{...facts,review},{agent:"claude",session:"review"});
+  assert.match(r.objective,/prior session deferred export/);
+  assert.doesNotMatch(r.objective,/currency conversion|for later/);
+});
+
+test("fallback notes retain named topics without reviving stops or inferring work", () => {
+  const note = task => leftOff([{...giver,task,request:undefined,rules:[]}],
+    { now: Date.parse(giver.updated)+600000, dirty: new Set([FILE]), prompt:"Continue." });
+  assert.match(note("Fix pricing and leave discount tiers for the next session."), /Fix pricing\. The prior session deferred discount tiers\./);
+  for (const topic of ["the rest", "it", "the project as you normally would", "permission to push", "run scripts"]) {
+    assert.doesNotMatch(note("Fix pricing. Leave "+topic+" for later."),/deferred|for later/i);
+  }
+  assert.match(note("Fix pricing. Never publish without approval."), /Never publish without approval/);
+});
 
 test("where a session was told to stop is that session's limit, not a standing instruction", () => {
   for (const s of ["Stop after the first callback.", "Stop here for now.", "Please stop once the tests pass.", "Leave the rest for tomorrow.", "Only do the parser today.", "Let's just do step 1 today and run the tests.", "Don't start the export yet."]) {

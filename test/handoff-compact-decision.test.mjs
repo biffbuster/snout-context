@@ -21,6 +21,27 @@ import {
 
 const CLI = fileURLToPath(new URL("../dist/snout.mjs", import.meta.url));
 
+test("latest selection and live drift share one checkout snapshot without hiding branch changes", t => {
+  const root = mkdtempSync(join(tmpdir(), "snout-branch-snapshot-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = join(root, ".snout");
+  mkdirSync(store);
+  const base = { sourceHarness: "codex", baseCommit: "a".repeat(12) };
+  const first = writeHandoff(root, store, { ...base, branch: "billing", objective: "Fix pricing." });
+  const other = writeHandoff(root, store, { ...base, branch: "main", objective: "Review notes." });
+  const head = { branch: "billing", commit: "b".repeat(12) };
+  const current = loadLatestHandoff(root, store, { head });
+  assert.equal(current.packet.id, first.id);
+  assert.equal(current.drift.currentBranch, "billing");
+  assert.equal(current.drift.branchChanged, false);
+  assert.equal(current.drift.commitChanged, true);
+  const selected = loadLatestHandoff(root, store, { head, branch: "main" });
+  assert.equal(selected.packet.id, other.id);
+  assert.equal(selected.drift.branchChanged, true);
+  assert.equal(selected.drift.currentCommit, head.commit);
+  assert.equal(loadLatestHandoff(root, store, { head, select: p => p.id === other.id }).packet.id, other.id);
+});
+
 function makeRepo(t) {
   const root = mkdtempSync(join(tmpdir(), "snout-compact-decision-"));
   const snoutDir = join(root, ".snout");

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadLatestHandoff, runThreadTurn, targetHandoff, writeHandoff } from "../dist/lib.mjs";
+import { loadLatestHandoff, runThreadTurn, sessionFacts, targetHandoff, writeHandoff } from "../dist/lib.mjs";
 
 function workspace(t) {
   const root = mkdtempSync(join(tmpdir(), "snout-step-"));
@@ -32,7 +32,7 @@ test("a prior agent's implementation advice stays out of decisions across two sw
   const advice = "Decision: Rewrite each line separately.";
   for (const [agent, prompt, reply] of [
     ["antigravity", goal, advice],
-    ["codex", "Check the suggested approach.", "Still investigating."],
+    ["codex", "Return these fields. The policy ID, deferred topic and review ID EXAMPLE-42.", "Still investigating."],
     ["antigravity", "Continue the review.", "No change."],
   ]) {
     const result = await runThreadTurn(root, { agent, threadId, prompt }, {
@@ -80,4 +80,14 @@ test("older checkpoints remain readable and malformed history is rejected", t =>
   assert.deepEqual(loadLatestHandoff(root, dir, { id: packet.id }).packet.decisions, packet.decisions);
   writeFileSync(join(dir, "handoffs", packet.id + ".json"), JSON.stringify({ ...packet, agentSteps: [42] }));
   assert.equal(loadLatestHandoff(root, dir, { id: packet.id }), null);
+});
+
+test("a list of requested fields does not become policy, but real decisions survive", t => {
+  const {root}=workspace(t), path=join(root,"fields.jsonl");
+  const facts = ["The policy ID, once assigned, cannot change.", "The policy ID and the date need to match.",
+    "The policy ID, when present, takes precedence over the old tag.", "The policy ID is required for every invoice.", "The contract number and date must match.", "Decision: Retain policy ID ABC-123."];
+  const content = ["Return these fields.", "The policy ID, amount and status.", "The policy ID and review ID only.",
+    "The policy ID, latest test result and outstanding work.", "The policy ID, deferred topic and review ID R42.", "The policy ID, deferred topic and review ID AUDIT-AFBC.", "Our contract number and review code.", "The policy ID and its effective date are all I need.", ...facts].join(" ");
+  writeFileSync(path,JSON.stringify({type:"user",message:{content}})+"\n");
+  assert.deepEqual(sessionFacts(path,root).decisions,facts);
 });

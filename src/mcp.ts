@@ -161,7 +161,7 @@ const TOOLS = [
   },
   {
     name: "snout_handoff_write",
-    description: "Save work state.",
+    description: "Save work state. Supply test_command, test_result and test_passed together or omit all three.",
     inputSchema: {
       type: "object",
       properties: {
@@ -422,15 +422,20 @@ function callTool(name: string, args: Json, projectDir: string, cfg: Config): st
   if (name === "snout_handoff_write") {
     const paths = resolvePaths(projectDir);
     const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
+    const { test_command: command, test_result: result, test_passed: passed } = args;
+    let testStatus;
+    if (command !== undefined || result !== undefined || passed !== undefined) {
+      if (typeof command !== "string" || !command.trim() || typeof result !== "string" || !result.trim() || typeof passed !== "boolean")
+        throw new Error("Supply test_command, test_result and a boolean test_passed together or omit all three.");
+      testStatus = { command, result, passed };
+    }
     const packet = writeHandoff(paths.projectDir, paths.snoutDir, {
       objective: String(args.objective ?? ""),
       sourceHarness: typeof args.source_harness === "string" ? args.source_harness : "mcp",
       ...(typeof args.source_model === "string" ? { sourceModel: args.source_model } : {}),
       hardConstraints: strArr(args.hard_constraints),
       changedFiles: strArr(args.changed_files),
-      ...(typeof args.test_command === "string" && args.test_command.trim()
-        ? { testStatus: { command: args.test_command, result: String(args.test_result ?? ""), passed: Boolean(args.test_passed) } }
-        : {}),
+      ...(testStatus ? { testStatus } : {}),
       unresolvedErrors: strArr(args.unresolved_errors),
       openTasks: strArr(args.open_tasks),
       decisions: strArr(args.decisions),

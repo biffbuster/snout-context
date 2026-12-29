@@ -124,6 +124,7 @@ Project records live in `.snout/`. [Workbench conversations](docs/configuration.
 
 | Guide | Covers |
 |---|---|
+| [Windows Workbench preview](docs/workbench-milestone.md) | Start an agent, review a handoff and return to the original conversation |
 | [Quickstart](docs/quickstart.md) | 2-minute setup, observe vs enforce, and first checks |
 | [Integrations](docs/integrations.md) | Claude Code, Codex, Antigravity, Gemini CLI, Cursor, Desktop |
 | [Memory](docs/memory.md) & [Lessons](docs/memory-lessons.md) | Session records, MCP tools, approvals, and history import |

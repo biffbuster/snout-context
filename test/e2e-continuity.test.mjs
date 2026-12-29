@@ -3,7 +3,7 @@
  *
  * Packs the current repository with `npm pack`, installs the tarball offline into an isolated
  * empty home and prefix, extracts the shipped plugin archive for Claude Code, runs `snout init
- * codex` for Codex, and drives the shipped hook entries (never raw `src/`) across all eight
+ * codex` for Codex, and drives the shipped hook entries (never raw `src/`) across these
  * user paths:
  *   1. Same-agent edit -> Stop -> fresh session "continue" (Claude -> Claude, Codex -> Codex)
  *   2. Cross-agent handoff in both directions (Claude -> Codex, Codex -> Claude)
@@ -14,6 +14,9 @@
  *   7. Enforce mode trims large logs, git diff, and MCP output; bounded pipes, small output,
  *      and ordinary source files pass through untouched
  *   8. Observe mode trims nothing while still recording and showing the session-start line
+ *   9. Peer updates carry a bounded delta across agents
+ *  10. A real failing Node test, a cross-agent fix and recovery of both test outcomes
+ *  11. Codex to Antigravity and back with a concurrent unrelated checkpoint
  */
 import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -31,7 +34,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const work = realpathSync(mkdtempSync(join(tmpdir(), "snout-e2e-packed-")));
@@ -77,7 +80,7 @@ const SNOUT_BIN = join(installedPkg, "dist", "snout.mjs");
 sh("tar", ["-xzf", basename(tarball), "-C", "plugin"], { cwd: work });
 const PLUGIN_ROOT = join(pluginExtract, "package");
 
-const { estimateTokens } = await import(new URL("../dist/lib.mjs", `file:///${SNOUT_BIN.replace(/\\/g, "/").replace(/^\/+/, "")}`).href);
+const { estimateTokens } = await import(pathToFileURL(join(installedPkg, "dist", "lib.mjs")).href);
 
 after(() => {
   try { rmSync(work, { recursive: true, force: true }); } catch {}
@@ -263,7 +266,7 @@ function createProject(name) {
     fire(agent, "UserPromptSubmit", sessionId, transcript, { prompt: task });
     appendUser(agent, transcript, sessionId, task);
     appendEdit(agent, transcript, sessionId, relPath, content);
-    appendBash(agent, transcript, sessionId, testCmd, testOut);
+    appendBash(agent, transcript, sessionId, testCmd, typeof testOut === "function" ? testOut() : testOut);
     appendAssistant(agent, transcript, sessionId, final);
     fire(agent, "Stop", sessionId, transcript, agent === "codex" ? { last_assistant_message: final } : {});
     return { sessionId, transcript };
@@ -282,6 +285,116 @@ function createProject(name) {
 }
 
 describe("packed-tarball E2E continuity and output control", () => {
+  function pricingRun(p, expectedExit) {
+    const env = { ...BASE_ENV };
+    delete env.NODE_TEST_CONTEXT; // The child runs its own tests.
+    return () => {
+      const result = spawnSync(process.execPath, ["--test", "--test-reporter=spec", "pricing.test.js"],
+        { cwd: p.dir, env, encoding: "utf8", windowsHide: true, timeout: 15_000 });
+      assert.equal(result.status, expectedExit, result.stderr || result.stdout);
+      assert.match(result.stdout, expectedExit ? /fail 1/ : /pass 1/);
+      return result.stdout;
+    };
+  }
+
+  test("first Codex to Antigravity round trip returns the original decision with the new test result", () => {
+    const p = createProject("two-agent");
+    const view = (...args) => JSON.parse(p.snout(["handoff", ...args, "--json"]).stdout);
+    assert.deepEqual(view("list"), []);
+    assert.match(p.snout(["init", "agy"]).stdout, /hooks/);
+    const hooks = JSON.parse(readFileSync(join(p.dir, ".agents", "hooks.json"), "utf8")).snout;
+    const env = { ...BASE_ENV, ANTIGRAVITY_HOME: join(home, "antigravity") };
+    delete env.NODE_TEST_CONTEXT;
+    const agy = (event, extra = {}) => {
+      const input = JSON.stringify({ hookEventName: event, conversationId: "neon-test", cwd: p.dir,
+        workspacePaths: [p.dir], modelName: "stand-in", ...extra });
+      const r = spawnSync(hooks[event][0].command, { cwd: join(p.dir, ".agents"), input,
+        shell: true, windowsHide: true, encoding: "utf8", timeout: 15_000, env });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(r.stdout || "{}").injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+    };
+    const relPath = "src/pricing.js", testCmd = "node --test --test-reporter=spec pricing.test.js";
+    p.runEditSession("codex", { relPath, content: "export function total(price, tax) { return price; }\n",
+      task: "Fix sales tax and leave refunds for later. Decision: Round totals to two decimal places.",
+      testCmd, testOut: pricingRun(p, 1), final: "Tax test failed. Refunds still need review." });
+    const initial = view("load").packet;
+    assert.equal(initial.testStatus?.passed, false);
+    agy("SessionStart");
+    const brief = agy("PreInvocation", { lastUserInput: "continue", invocationNum: 0, initialNumSteps: 1 });
+    assert.ok(brief.includes(initial.id));
+    assert.match(brief, /Round totals to two decimal places/);
+    assert.match(brief, /FAIL\b|fail 1/);
+    // A different agent finishes while this one works. The receiver must keep its own source.
+    view("export", "--objective", "Unrelated cleanup", "--decision", "Discard all pricing data");
+    const path = join(p.dir, relPath);
+    writeFileSync(path, "export function total(price, tax) { return Number((price * (1 + tax)).toFixed(2)); }\n");
+    const transcriptPath = join(p.dir, "stand-in.jsonl");
+    const rows = [
+      { source: "USER_EXPLICIT", type: "USER_INPUT", content: "continue" },
+      { type: "PLANNER_RESPONSE", model: "stand-in", content: "Applied tax and checked pricing.", tool_calls: [
+        { name: "edit_file", args: { Path: JSON.stringify(path) } },
+        { id: "run", name: "run_command", args: { CommandLine: JSON.stringify(testCmd) } }] },
+      { type: "GENERIC", content: "Command exited with code 0.\n\nCommand output:\n" + pricingRun(p, 0)() },
+    ];
+    writeFileSync(transcriptPath, rows.map((row, step_index) => JSON.stringify({
+      step_index, status: "DONE", source: "MODEL", ...row })).join("\n") + "\n");
+    agy("Stop", { transcriptPath, fullyIdle: true, terminationReason: "NO_TOOL_CALL" });
+    const reply = view("load").packet;
+    assert.equal(reply.sourceHarness, "antigravity");
+    assert.equal(reply.testStatus?.passed, true);
+    const returned = p.runContinue("codex").promptText;
+    assert.ok(returned.includes(reply.id));
+    assert.match(returned, /PASS\b|pass 1/);
+    assert.equal(view("list").length, 3);
+    assert.deepEqual(reply.nextPointers, [initial.id]);
+    assert.deepEqual(reply.decisions, initial.decisions);
+    assert.doesNotMatch(returned, /Unrelated cleanup|Discard all pricing data/);
+    const old = view("load", "--id", initial.id);
+    assert.equal(old.packet.testStatus.passed, false);
+    assert.ok(old.drift.driftedFiles.some(f => f.path === relPath));
+    assert.match(returned, /Round totals to two decimal places/);
+    assert.match(returned, /refunds/i);
+  });
+
+  test("a real failing Node test survives an agent switch and a real fix replaces its status", () => {
+    const p = createProject("real-recovery");
+    // The repair restores the original bytes. No generated file should keep the work alive.
+    appendFileSync(join(p.dir, ".git", "info", "exclude"), "\n/.snout/\n/.agents/\n/.codex/\n");
+    const assertClean = () => assert.equal(sh("git", ["status", "--porcelain"], { cwd: p.dir }).trim(), "");
+    assertClean();
+    const step = { relPath: "src/pricing.js", testCmd: "node --test --test-reporter=spec pricing.test.js" };
+    p.runEditSession("codex", { ...step, content: "export function total(price, tax) { return price; }\n",
+      task: "Apply sales tax in src/pricing.js. Decision: Round totals to two decimal places.",
+      testOut: pricingRun(p, 1), final: "The pricing test failed. Fix tax before adding discounts." });
+    const failed = JSON.parse(p.snout(["handoff", "load", "--json"]).stdout).packet;
+    assert.equal(failed.testStatus?.passed, false, JSON.stringify(failed));
+    const resume = p.runContinue("claude");
+    assert.match(resume.promptText, /Round totals to two decimal places/i);
+    assert.match(resume.promptText, /FAIL\b|fail 1/i);
+    const repair = p.runEditSession("claude", { ...step, content: "export function total(price, tax) { return Number((price * (1 + tax)).toFixed(2)); }\n",
+      task: "Fix sales tax in src/pricing.js and leave discounts for later.",
+      testOut: pricingRun(p, 0), final: "Tax fixed. Discounts are still open." });
+    const fixed = JSON.parse(p.snout(["handoff", "load", "--json"]).stdout).packet;
+    assert.notEqual(fixed.id, failed.id);
+    assert.equal(fixed.testStatus?.passed, true, JSON.stringify(fixed));
+    assertClean();
+    assert.deepEqual(fixed.changedFiles.map((file) => file.path), [step.relPath]);
+    const returned = p.runContinue("codex").promptText;
+    assert.ok(returned.includes(fixed.id), returned);
+    assert.match(returned, /PASS\b|pass 1/i);
+    assert.match(returned, /prior session deferred discounts/i);
+    assert.doesNotMatch(returned, /leave discounts for later/i);
+    p.fire("claude", "Stop", repair.sessionId, repair.transcript);
+    const replayed = p.runContinue("codex").promptText;
+    assert.ok(replayed.includes(fixed.id), replayed);
+    assert.match(replayed, /prior session deferred discounts/i);
+    assert.match(replayed, /PASS\b|pass 1/i);
+    assert.doesNotMatch(p.runContinue("codex", "Explain src/pricing.js.").promptText, /deferred discounts/i);
+    const previous = JSON.parse(p.snout(["handoff", "load", "--id", failed.id, "--json"]).stdout);
+    assert.equal(previous.packet.testStatus?.passed, false);
+    assert.ok(previous.drift.driftedFiles.some((f) => f.path === step.relPath));
+  });
+
   test("path 1: same-agent edit -> Stop -> continue delivers task, decision, changed files, and test status", () => {
     for (const agent of ["claude", "codex"]) {
       const p = createProject(`p1-${agent}`);
@@ -297,7 +410,8 @@ describe("packed-tarball E2E continuity and output control", () => {
       assert.match(resumed.promptText, /Keep tax rounding to 2 decimals/i, `${agent}: missing decision`);
       assert.match(resumed.promptText, /src\/pricing\.js/, `${agent}: missing changed file`);
       assert.match(resumed.promptText, /npm test|pass/i, `${agent}: missing test status`);
-      assert.match(resumed.promptText, /pricing|discount/i, `${agent}: missing task context`);
+      assert.match(resumed.promptText, /prior session deferred discount tiers/i, agent);
+      assert.doesNotMatch(resumed.promptText, /leave discount tiers for the next session/i, agent);
     }
   });
 

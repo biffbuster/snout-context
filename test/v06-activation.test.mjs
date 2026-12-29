@@ -285,3 +285,118 @@ test("symlinked project config and retained records cannot escape the workspace"
   assert.match(JSON.parse(handoff.stdout).error, /outside the project/);
   assert.ok(!existsSync(join(outside, "handoffs")));
 });
+
+
+test("a fresh checkout cannot read or install hooks into an enclosing project's Snout store", (t) => {
+  for (const linked of [false, true]) {
+    const f = fixture(t);
+    const parent = join(f.parent, ".snout");
+    mkdirSync(parent);
+    const outer = spawnSync(process.execPath, [CLI, "handoff", "export", "--objective", "Parent task"],
+      { cwd: f.parent, env: f.env, encoding: "utf8", windowsHide: true });
+    assert.equal(outer.status, 0, outer.stderr);
+    if (linked) f.file(".git", "gitdir: ../metadata/worktrees/child\n");
+    else f.git("init", "-q");
+    assert.deepEqual(f.output(["handoff", "list", "--json"]), []);
+    const init = f.run(["init", "agy"]);
+    assert.equal(init.status, 0, init.stderr);
+    assert.ok(existsSync(join(f.root, ".agents/hooks.json")), init.stdout);
+    assert.ok(!existsSync(join(f.parent, ".agents/hooks.json")));
+    const item = f.output(["handoff", "export", "--objective", "Inspect this checkout", "--json"]);
+    assert.ok(existsSync(join(f.root, ".snout", "handoffs", item.id + ".json")));
+    assert.ok(!existsSync(join(parent, "handoffs", item.id + ".json")));
+  }
+});
+
+test("first recovery gives a next step on an empty project and after setup without writing a checkpoint", (t) => {
+  const f = fixture(t);
+  f.git("init", "-q");
+  const empty = () => {
+    const r = f.run(["handoff", "to", "codex", "--json"]);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(JSON.parse(r.stdout).error, /--objective/);
+    assert.deepEqual(f.output(["handoff", "list", "--json"]), []);
+  };
+  empty();
+  f.file(".env", "PRIVATE=local");
+  for (const agent of ["codex", "agy", "gemini", "cursor", "vscode"]) {
+    const init = f.run(["init", agent]);
+    assert.equal(init.status, 0, init.stderr || init.stdout);
+    assert.doesNotMatch(init.stdout, /could not|failed/i);
+    empty();
+  }
+  f.file("price.js", "export const price = 1;");
+  const real = f.output(["handoff", "to", "codex", "--json"]);
+  assert.deepEqual(real.packet.changedFiles.map((x) => x.path), ["price.js"]);
+});
+
+test("first recovery preserves prior work but drops malformed historical test claims", (t) => {
+  const f = fixture(t);
+  const saved = f.output(["handoff", "export", "--objective", "Keep totals exact", "--json"]);
+  for (const status of [{ result: "", passed: true }, { result: "1 failed", passed: "false" }]) {
+    f.json(".snout/handoffs/" + saved.id + ".json", { ...saved, testStatus: { command: "go test", ...status } });
+    const view = f.output(["handoff", "to", "codex", "--id", saved.id, "--json"]);
+    assert.equal(view.packet.objective, saved.objective);
+    assert.equal(view.packet.testStatus, undefined);
+    assert.doesNotMatch(view.prompt, /PASS/);
+  }
+  for (const args of [["--id", "ho_20260423123456_aaaaff"], ["--id", saved.id, "--id", saved.id], ["--id"]]) {
+    const missing = f.run(["handoff", "load", "--json", ...args]);
+    assert.equal(missing.status, 1, missing.stdout);
+    assert.ok(JSON.parse(missing.stdout).error);
+  }
+});
+
+test("first recovery accepts an explicit objective without edits", (t) => {
+  const f = fixture(t);
+  const out = f.output(["handoff", "to", "codex", "--objective", "Inspect rounding", "--json"]);
+  assert.equal(out.packet.objective, "Inspect rounding");
+  assert.equal(out.packet.testStatus, undefined);
+});
+
+test("first recovery refuses incomplete or ambiguous test reports before saving", (t) => {
+  const f = fixture(t);
+  for (const flags of [
+    ["--test-cmd", "go test"],
+    ["--test-cmd", "go test", "--test-result", "pending", "--test-passed", "maybe"],
+    ["--test-cmd", "go test", "--test-passed", "true", "--test-result"],
+    ["--test-result", "ok", "--test-passed", "true"],
+    ["--test-cmd", "go test", "--test-result", "ok", "--test-passed", "true", "--test-passed", "false"],
+  ]) {
+    const r = f.run(["handoff", "export", "--objective", "Inspect totals", ...flags, "--json"]);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(JSON.parse(r.stdout).error, /--test-passed/);
+  }
+  assert.deepEqual(f.output(["handoff", "list", "--json"]), []);
+});
+
+test("first recovery rejects MCP string booleans and preserves a real boolean false", (t) => {
+  const f = fixture(t);
+  const report = (test_passed) => f.output(["mcp", f.root, "--tools", "snout_handoff_write"], {
+    input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "snout_handoff_write", arguments: { objective: "Review math", test_command: "node --test", test_result: "1 failed", test_passed },
+    } }) + "\n",
+  }).result;
+  assert.equal(report("false").isError, true);
+  assert.equal(report(undefined).isError, true);
+  assert.deepEqual(f.output(["handoff", "list", "--json"]), []);
+  assert.ok(!report(false).isError);
+  assert.equal(f.output(["handoff", "load", "--json"]).packet.testStatus.passed, false);
+});
+
+test("first recovery carries the chosen decision, blocker, task and reported result across agents and flags drift", (t) => {
+  const f = fixture(t);
+  f.file("price.js", "export const price = 1;");
+  const save = (passed) => f.output(["handoff", "export", "--harness", "codex", "--objective", "Round prices",
+    "--files", "price.js", "--decision", "Use integer cents", "--open", "Check refunds", "--error", "Tax fixture missing",
+    "--test-cmd", "node --test", "--test-result", passed ? "1 passed" : "1 failed", "--test-passed", String(passed), "--json"]);
+  const failed = save(false);
+  assert.equal(save(true).testStatus.passed, true);
+  f.file("price.js", "export const price = 2;");
+  const next = f.output(["handoff", "to", "claude", "--id", failed.id, "--json"]);
+  assert.equal(next.packet.id, failed.id);
+  assert.equal(next.packet.testStatus.passed, false);
+  for (const text of ["Use integer cents", "Check refunds", "Tax fixture missing", "1 failed", "price.js"])
+    assert.ok(next.prompt.includes(text), next.prompt);
+  assert.deepEqual(next.drift.driftedFiles, [{ path: "price.js", reason: "modified" }]);
+});

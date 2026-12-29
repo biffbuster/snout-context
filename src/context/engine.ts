@@ -10,7 +10,7 @@
  */
 import type { Config } from "../config.js";
 import { estimateTokens } from "../ledger/tokens.js";
-import { extractSymbolBlock, searchSymbols } from "../map/symbols.js";
+import { findSymbols, symbolExcerpt } from "../map/symbols.js";
 import { extractDocBlock, searchDocSections } from "../map/docs.js";
 import { rankSearch, type MemoryContext } from "../memory/tools.js";
 import { safeText } from "../util/safe.js";
@@ -147,16 +147,19 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
   }
 
   const now = req.now ?? Date.now();
-  const docBudget = Math.max(0, Math.floor(req.budgetTokens ?? DEFAULT_BUDGET_TOKENS));
-  const budgetTokens = Math.max(120, docBudget);
+  const excerptBudget = Math.max(0, Math.floor(req.budgetTokens ?? DEFAULT_BUDGET_TOKENS));
+  const budgetTokens = Math.max(120, excerptBudget);
   const maxItems = Math.max(1, Math.min(20, Math.floor(req.maxItems ?? DEFAULT_MAX_ITEMS)));
   const readSet = new Set((req.alreadyRead ?? []).map(normPath));
   const candidates: ContextItem[] = [];
+  const literalNames = new Set<string>();
+  const cited = new Set((req.files ?? []).slice(0, 40).map(p => p.replace(/\\/g, "/").replace(/^\.\//, "")));
   const dropped: ContextDrop[] = [];
 
   // Channel 1: Exact syntax-aware symbol index (highest reliability, zero staleness).
   if (req.scope !== "docs" && req.includeSymbols !== false && ctx.projectDir) {
-    const symHits = searchSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir });
+    const sources = new Map<string, string[]>();
+    const symHits = findSymbols(ctx.projectDir, query, { limit: 6, cfg: req.cfg, configDir: req.configDir }, cited, sources);
     for (const hit of symHits) {
       const id = `sym:${hit.path}:${hit.startLine}-${hit.endLine}`;
       if (readSet.has(normPath(hit.path)) || readSet.has(normPath(id))) {
@@ -165,18 +168,30 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
       }
       const exact = hit.matchKind === "exact" || hit.matchKind === "exact-ci";
       const relevance = exact ? 1.0 : hit.matchKind === "prefix" ? 0.78 : Math.min(0.82, hit.score / 70);
-      const snippet = extractSymbolBlock(ctx.projectDir, hit, { maxLines: 36, cfg: req.cfg });
-      if (!snippet) continue;
-      const tokensEst = Math.max(15, estimateTokens(Buffer.byteLength(snippet), hit.path));
+      const block = symbolExcerpt(ctx.projectDir, hit, { maxLines: 36, cfg: req.cfg }, excerptBudget, sources);
+      if (!block) continue;
+      if (block === "budget") {
+        dropped.push({ id, reason: "budget" });
+        continue;
+      }
+      // A short excerpt must not mark the unseen tail as already read.
+      const citation = `${hit.path}:${block.first}-${block.last}`;
+      const excerptId = `sym:${citation}`;
+      if (excerptId !== id && readSet.has(normPath(excerptId))) {
+        dropped.push({ id: excerptId, reason: "already-read" });
+        continue;
+      }
+      if (hit.matchKind === "exact") literalNames.add(excerptId);
+      const { snippet, tokensEst } = block;
       const omissionRisk = exact ? 0.85 : 0.45;
       const evoi = computeEvoi("symbol", stage, relevance, 1.0, omissionRisk, tokensEst);
       candidates.push({
-        id,
+        id: excerptId,
         kind: "symbol",
         title: `${hit.kind} ${hit.symbol}`,
         snippet,
         files: [hit.path],
-        citation: `${hit.path}:${hit.startLine}-${hit.endLine}`,
+        citation,
         exact,
         reliability: RELIABILITY.symbol,
         freshness: 1.0,
@@ -256,12 +271,21 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
   }
 
   if (!candidates.length) {
-    const reason = dropped.some((d) => d.reason === "already-read") ? "all-already-read" : "no-candidates";
+    const reason = dropped.some((d) => d.reason === "budget") ? "budget"
+      : dropped.some((d) => d.reason === "already-read") ? "all-already-read" : "no-candidates";
     return { stage, abstained: true, reason, items: [], dropped, tokensEst: 0 };
   }
 
-  // Rank: exact evidence first, then EVOI descending, then reliability, then canonical id tie-breaker.
-  candidates.sort((a, b) => Number(b.exact) - Number(a.exact) || b.evoi - a.evoi || b.reliability - a.reliability || a.id.localeCompare(b.id));
+  // Prefer a cited source among equally exact matches, even when a namesake is shorter.
+  const preferred = (item: ContextItem) => item.exact && item.kind === "symbol" && cited.has(item.files[0]!) ? 1 : 0;
+  // For repeated definitions of the same literal name in one cited Python
+  // file, preserve source order. Cost alone would always favor short stubs.
+  const sourceOrder = cited.size === 1 && /\.pyi?$/i.test([...cited][0]!);
+  candidates.sort((a, b) => Number(b.exact) - Number(a.exact) ||
+    Number(literalNames.has(b.id)) - Number(literalNames.has(a.id)) ||
+    preferred(b) - preferred(a) ||
+    (sourceOrder && preferred(a) && literalNames.has(a.id) ? 0 :
+      b.evoi - a.evoi || b.reliability - a.reliability || a.id.localeCompare(b.id)));
 
   // Silence/EVOI gate + redundancy suppression + token budget packing.
   const admitted: ContextItem[] = [];
@@ -276,7 +300,7 @@ export function queryContext(ctx: MemoryContext, req: ContextQuery): ContextPack
     }
 
     if (admitted.length >= maxItems ||
-        (item.kind === "doc" ? usedTokens + item.tokensEst > docBudget : admitted.length > 0 && usedTokens + item.tokensEst > budgetTokens)) {
+        (item.kind === "doc" || item.kind === "symbol" ? usedTokens + item.tokensEst > excerptBudget : admitted.length > 0 && usedTokens + item.tokensEst > budgetTokens)) {
       dropped.push({ id: item.id, reason: "budget" });
       continue;
     }

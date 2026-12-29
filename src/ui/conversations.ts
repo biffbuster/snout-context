@@ -76,6 +76,10 @@ export function conversationStore(root: string, configRoot: string) {
   // Binding to the exact receipt keeps old text from appearing under a replaced turn.
   const key = (thread: Thread, index: number) => hash(JSON.stringify([thread.id,index,thread.turns[index]]));
   return {
+    // Discovery hint only. Check an exact, local receipt without reading private text.
+    hasReceipt(thread: Thread, index: number) {
+      try { file(key(thread,index),false); return true; } catch { return false; }
+    },
     messages(thread: Thread) {
       return thread.turns.map((_,i) => exchange(read(key(thread,i))) ?? null);
     },

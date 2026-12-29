@@ -211,6 +211,293 @@ test("a pre-aborted signal cancels runTurn immediately without spawning the agen
   assert.deepEqual(calls(), []);
 });
 
+test("Workbench preserves the deferred topic without handing off a stop instruction", async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const first = await runThreadTurn(root,{agent:"codex",prompt:"Fix billing. Leave refunds for later. Stop here for now."},{resolveBin,projectOnly:true});
+  const second = await runThreadTurn(root,{threadId:first.thread.id,agent:"claude",prompt:"Continue."},{resolveBin,projectOnly:true});
+  assert.ok(first.turn.ok && second.turn.ok);
+  const handoff = calls()[1].args.at(-1);
+  assert.match(handoff,/prior session deferred refunds/i);
+  assert.doesNotMatch(handoff,/leave refunds for later|stop here for now/i);
+});
+
+test("a streamed Codex result is provisional until close, including on cancellation", {timeout: 30000}, async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const cli = resolveBin("codex").args[0];
+  const gate = join(root, "release-provider");
+  const options = { resolveBin, projectOnly: true, rejoin: true };
+  const trusted = await runThreadTurn(root, {agent:"claude", prompt:"Decision: Keep integer cents."}, options);
+  const threadId = trusted.thread.id;
+  const request = { threadId, agent:"codex", prompt:"Check the invoice total." };
+  for (const [i, mode] of ["failure", "late-event", "cancel", "success"].entries()) {
+    const release = gate + i;
+    // The child emits its text and success event, then waits for an explicit
+    // release. No assumptions about spawn time or scheduler speed.
+    writeFileSync(cli, FAKE + `
+      import { existsSync } from "node:fs";
+      const until = Date.now() + 10000;
+      while (!existsSync(${JSON.stringify(release)})) {
+        if (Date.now() >= until) throw Error("Unreleased provider");
+        await new Promise(r => setTimeout(r, 10));
+      }
+      if ("${mode}" === "failure") process.exitCode = 9;
+      if ("${mode}" === "late-event") out({type:"turn.failed",error:{message:"late failure"}});
+    `);
+    const controller = new AbortController();
+    let notify, reply;
+    const signaled = new Promise(resolve => { notify = resolve; });
+    const pending = runThreadTurn(root, request, {...options, signal: controller.signal,
+      onEvent(event) {
+        if (event.type === "text") reply = event.text;
+        if (event.type === "result") notify(true);
+      },
+    });
+    try {
+      assert.equal(await Promise.race([signaled, pending.then(() => false)]), true);
+      assert.equal(reply, "codex done");
+      const stored = loadThread(join(root, ".snout"), threadId);
+      assert.ok(stored.pending);
+      assert.equal(stored.turns.findLast(turn => turn.ok).postHandoffId, trusted.turn.postHandoffId);
+      assert.equal(stored.pending.receipt.postHandoffId, undefined);
+      await assert.rejects(runThreadTurn(root, request, options), /already running/);
+    } finally {
+      if (mode === "cancel") controller.abort();
+      else writeFileSync(release, "");
+    }
+    const done = await pending;
+    assert.equal(done.turn.ok, mode === "success");
+    assert.equal(Boolean(done.turn.postHandoffId), mode === "success");
+    assert.equal(done.turn.handoffId, trusted.turn.postHandoffId);
+    assert.equal(done.reply, reply);
+    if (mode === "cancel") assert.equal(done.turn.exitCode, 130);
+    assert.equal(calls().length, 2 + i);
+  }
+});
+
+test("an unavailable Codex shell keeps the last trusted checkpoint and does not replay the request", async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const seen = [];
+  const options = { resolveBin, projectOnly: true, rejoin: true, onCodexItem: item => seen.push(item.type) };
+  const first = await runThreadTurn(root, { agent: "claude", prompt: "Check pricing. Decision: Keep integer cents." }, options);
+  const threadId = first.thread.id;
+  const cli = resolveBin("codex").args[0];
+  const normal = readFileSync(cli, "utf8");
+  const tool = 'out({ type: "item.completed", item: { type: "command_execution", command: "npm test", exit_code: 0 } });';
+  assert.ok(normal.includes(tool));
+  const denied = tool.replace("exit_code: 0", "exit_code: -1");
+  const blockedCli = normal.replace(tool, denied).replace(/^  out\(.*type: "file_change".*$/m, "")
+    .replace("codex done", "Known unit cents. Live data unavailable.");
+  writeFileSync(cli, blockedCli);
+  const bad = await runThreadTurn(root, { threadId, agent: "codex", prompt: "Verify the current unit." }, options);
+  assert.equal(bad.turn.ok, false);
+  assert.equal(bad.turn.postHandoffId, undefined);
+  assert.equal(bad.turn.sessionId, undefined);
+  assert.equal(bad.turn.handoffId, first.turn.postHandoffId);
+  assert.match(bad.turn.error, /Shell unavailable.*Live files are unverified/);
+  assert.match(bad.reply, /Known unit cents/);
+  assert.equal(calls().length, 2);
+  assert.ok(seen.includes("command_execution"));
+  writeFileSync(cli, normal);
+  const next = await runThreadTurn(root, { threadId, agent: "codex", prompt: "Read access restored. Continue." }, options);
+  assert.equal(next.turn.ok, true);
+  assert.equal(next.turn.handoffId, first.turn.postHandoffId);
+  assert.match(calls()[2].args.at(-1), /Keep integer cents/);
+  assert.doesNotMatch(calls()[2].args.at(-1), /Verify the current unit/);
+  assert.equal(calls().length, 3);
+});
+
+test("an executed command or a normal failed test is distinct from a shell that never launched", async t => {
+  for (const exit of [0, 1]) {
+    const { root, resolveBin, calls } = fixture(t);
+    const cli = resolveBin("codex").args[0];
+    const normal = readFileSync(cli, "utf8");
+    const command = normal.split("\n").find(s => s.includes('type: "command_execution"'));
+    writeFileSync(cli, normal.replace(command, command.replace("exit_code: 0", "exit_code: -1") + "\n" +
+      command.replace("exit_code: 0", "exit_code: "+exit)));
+    const result = await runThreadTurn(root, {agent:"codex",prompt:"Report the test outcome."}, { resolveBin, projectOnly: true });
+    assert.equal(result.turn.ok, true);
+    assert.ok(result.turn.postHandoffId);
+    assert.equal(calls().length, 1);
+  }
+});
+
+test("Codex must recover a failed checkpoint read on the same file before advancing", async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const dir = join(root, ".snout");
+  writeFileSync(join(root, "other.txt"), "unrelated\n");
+  const options = { resolveBin, projectOnly: true };
+  const first = await runThreadTurn(root, { agent: "claude", prompt: "Verify the live price." }, {
+    ...options,
+    onEvent(event) {
+      if (event.type === "session") writeHandoff(root, dir, {
+        sourceHarness: "claude", objective: "Verify the price", changedFiles: ["a.txt"],
+      }, { sessionId: event.sessionId });
+    },
+  });
+  const threadId = first.thread.id;
+  const cli = resolveBin("codex").args[0];
+  const normal = readFileSync(cli, "utf8").replace(/^  out\(.*type: "file_change".*$/m, "");
+  const read = (command, exit_code, aggregated_output) =>
+    "out(" + JSON.stringify({ type: "item.completed", item: { type: "command_execution", command, exit_code, aggregated_output } }) + ");";
+  const partial = read('pwsh.exe -NoProfile -Command "Get-Content -LiteralPath \'a.txt\'; rg absent other.txt"', 1, "x\n");
+  const run = async commands => {
+    writeFileSync(cli, normal.replace(/^  out\(.*type: "command_execution".*$/m, commands.join("\n")));
+    return runThreadTurn(root, { threadId, agent: "codex", prompt: "Read the current price." }, options);
+  };
+  const failed = await run([
+    partial,
+    read("Get-Content other.txt", 0, "unrelated"),
+    read("echo 'Get-Content a.txt'", 0, "Get-Content a.txt"),
+    read("Get-Content a.txt; echo done", 0, "done"),
+    read("Get-Content a.txt", 0, ""),
+    read("cat a.txt other.txt", 0, "unrelated"),
+    read("cat --help a.txt", 0, "Usage"),
+  ]);
+  assert.equal(failed.turn.ok, false);
+  assert.equal(failed.turn.postHandoffId, undefined);
+  assert.equal(failed.turn.sessionId, undefined);
+  assert.match(failed.turn.error, /checkpoint file read failed/i);
+  assert.equal(failed.reply, "codex done");
+  assert.equal(calls().length, 2);
+  const ranged = await run([
+    read('"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Content a.txt | Select-Object -First 1"', 1, "partial"),
+  ]);
+  assert.equal(ranged.turn.ok, false);
+  assert.match(ranged.turn.error, /checkpoint file read failed/i);
+  const recovered = await run([
+    partial,
+    read("Get-Content -Raw ./a.txt", 0, "x\n"),
+    read("Get-Content other.txt", 1, "denied"),
+    read("rg absent a.txt", 1, ""),
+    read("npm test", 1, "test failed"),
+  ]);
+  assert.equal(recovered.turn.handoffId, first.turn.postHandoffId);
+  assert.ok(recovered.turn.ok && recovered.turn.postHandoffId);
+  assert.equal(calls().length, 4);
+});
+
+test("a selected checkpoint file pointer is protected without treating attachments as paths", async t => {
+  const { root, resolveBin } = fixture(t);
+  const packet = writeHandoff(root, join(root, ".snout"), {
+    sourceHarness: "claude", objective: "Check the price", nextPointers: ["Investigated a.txt"],
+  });
+  const cli = resolveBin("codex").args[0];
+  writeFileSync(cli, readFileSync(cli, "utf8").replace('command: "npm test", exit_code: 0',
+    'command: "/bin/bash -lc \'cat a.txt\'", exit_code: 1'));
+  const options = { resolveBin, projectOnly: true, attachment: "Investigated a.txt" };
+  const request = { agent: "codex", prompt: "Check pricing." };
+  const result = await runThreadTurn(root, request, {
+    ...options, sourceCheckpoint: { handoffId: packet.id, handoffTokensEst: 10 },
+  });
+  assert.equal(result.turn.ok, false);
+  assert.match(result.turn.error, /checkpoint file read failed/i);
+  const plain = await runThreadTurn(root, request, options);
+  assert.ok(plain.turn.ok && plain.turn.postHandoffId);
+});
+
+test("failed Codex reads need the cited lines unless the citation is ambiguous or stale", async t => {
+  const { root, resolveBin } = fixture(t);
+  const dir = join(root, ".snout"), file = join(root, "a.txt");
+  writeFileSync(file, "one\ntwo\nthree\nfour\nfive\nsix\n");
+  const cli = resolveBin("codex").args[0];
+  const normal = readFileSync(cli, "utf8").replace(/^  out\(.*type: "file_change".*$/m, "");
+  const run = async (source, command, success, changed = false, target = "a.txt") => {
+    const packet = writeHandoff(root, dir, { sourceHarness: "claude", objective: "Inspect prices.", ...source });
+    if (changed) writeFileSync(file, "three\nfour\n");
+    const read = (command, exit_code) => "out(" + JSON.stringify({ type: "item.completed",
+      item: { type: "command_execution", command, exit_code, aggregated_output: "text\n" } }) + ");";
+    const commands = [read("Get-Content " + target, 1), read(command, 0)].join("\n");
+    writeFileSync(cli, normal.replace(/^  out\(.*type: "command_execution".*$/m, commands));
+    const result = await runThreadTurn(root, {agent:"codex",prompt:"Verify the price."}, {
+      resolveBin, projectOnly:true, attachment:"Review source.",
+      sourceCheckpoint: { handoffId:packet.id, handoffTokensEst:10 },
+    });
+    assert.equal(result.turn.ok, success, command);
+    assert.equal(Boolean(result.turn.postHandoffId), success);
+    if (!success) assert.match(result.turn.error, /checkpoint file read failed/i);
+  };
+  const pointer = { nextPointers:["Investigated a.txt:3-4"] };
+  const finding = { evidence: { verdict:"Verify the price.", locations:["a.txt:3-4"] } };
+  const derived = {nextPointers:["Investigated rates.py"]};
+  writeFileSync(join(root, "rates.py"), "# heading\n# terms\ndef prices():\n    return 4\n");
+  await run(derived, "head -n 1 rates.py", false, false, "rates.py");
+  await run(derived, "sed -n '2,4p' rates.py", true, false, "rates.py");
+  // Reading the import alone is insufficient even when it's in the suggested window.
+  writeFileSync(join(root, "rates.py"), "from rates_db import Quote\n\ndef prices():\n    return Quote()\n");
+  await run(derived, "head -n 1 rates.py", false, false, "rates.py");
+  await run(derived, "sed -n '1,4p' rates.py", true, false, "rates.py");
+  await run(pointer, "Get-Content a.txt -TotalCount 2", false);
+  await run(finding, "sed -n '5,6p' a.txt", false);
+  await run(pointer, "sed -n '2,3p' a.txt", true);
+  await run(finding, "Get-Content a.txt | Select-Object -Skip 3 -First 2", true);
+  await run(pointer, "cat a.txt", true);
+  await run({ ...finding, nextPointers:["a.txt:5-6"] }, "head -n 2 a.txt", true);
+  await run({ ...pointer, changedFiles:["a.txt"] }, "head -n 2 a.txt", true, true);
+});
+
+test("native return omits only the receiver's known steps and preserves the saved checkpoint", async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const opts = { resolveBin, projectOnly: true, rejoin: true };
+  const first = await runThreadTurn(root, { agent: "codex", prompt: "Check billing. Decision: Keep integer cents." }, opts);
+  const threadId = first.thread.id;
+  await runThreadTurn(root, { threadId, agent: "claude", prompt: "Verify tax rounding." }, opts);
+  const last = await runThreadTurn(root, { threadId, agent: "antigravity", prompt: "Review totals. Leave refunds for later." }, opts);
+  const file = join(root, ".snout", "handoffs", last.turn.postHandoffId + ".json");
+  const stored = readFileSync(file, "utf8");
+  assert.match(stored, /codex done/);
+  const back = await runThreadTurn(root, { threadId, agent: "codex", prompt: "Continue." }, opts);
+  const prompt = calls().at(-1).args.at(-1);
+  assert.ok(back.turn.ok && back.turn.rejoined);
+  assert.equal(back.turn.sessionId, first.turn.sessionId);
+  assert.equal(back.turn.handoffId, last.turn.postHandoffId);
+  assert.doesNotMatch(prompt, /codex done/);
+  for (const text of ["Keep integer cents.", "deferred refunds", "Verify tax rounding.", "antigravity done"]) {
+    assert.ok(prompt.includes(text), text);
+  }
+  assert.equal(readFileSync(file, "utf8"), stored);
+  const saved = JSON.parse(readFileSync(join(root, ".snout", "handoffs", back.turn.postHandoffId + ".json"), "utf8"));
+  for (const step of JSON.parse(stored).agentSteps) assert.ok(saved.agentSteps.includes(step));
+});
+
+test("legacy receipts and changed prior checkpoints retain the full rejoin context", async t => {
+  for (const variant of ["previous", "latest", "changed"]) {
+    const { root, resolveBin, calls } = fixture(t);
+    const opts = { resolveBin, projectOnly: true, rejoin: true };
+    const first = await runThreadTurn(root, { agent: "codex", prompt: "Check billing." }, opts);
+    const threadId = first.thread.id;
+    await runThreadTurn(root, { threadId, agent: "antigravity", prompt: "Verify totals." }, opts);
+    const dir = join(root, ".snout");
+    if (variant === "changed") {
+      const file = join(dir, "handoffs", first.turn.postHandoffId + ".json");
+      const packet = JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...packet, objective: "Changed since receipt." }));
+    } else {
+      const thread = loadThread(dir, threadId);
+      delete thread.turns[variant === "previous" ? 0 : 1].checkpointDigest;
+      writeFileSync(join(dir, "threads", threadId + ".json"), JSON.stringify(thread));
+    }
+    const back = await runThreadTurn(root, { threadId, agent: "codex", prompt: "Continue." }, opts);
+    assert.equal(back.turn.rejoined, true);
+    const prompt = calls().at(-1).args.at(-1);
+    assert.match(prompt, /codex done/);
+    assert.match(prompt, /antigravity done/);
+    assert.doesNotMatch(prompt, /Changed since receipt/);
+  }
+});
+
+test("a later deferral survives a long Workbench message when returning to the initial agent", async t => {
+  const { root, resolveBin, calls } = fixture(t);
+  const options = {resolveBin,projectOnly:true,rejoin:true};
+  const {thread} = await runThreadTurn(root,{agent:"codex",prompt:"Check billing."},options);
+  const threadId = thread.id;
+  const follow = "Check the price calculation, quantity, coupons and adjustments against all available invoice examples in the test suite before reporting the outcome. Leave refunds for later.";
+  await runThreadTurn(root,{threadId,agent:"claude",prompt:follow},options);
+  await runThreadTurn(root,{threadId,agent:"codex",prompt:"Continue."},options);
+  const prompt = calls()[2].args.at(-1);
+  assert.match(prompt,/prior session deferred refunds/i);
+  assert.doesNotMatch(prompt,/leave refunds for later/i);
+});
+
 test("cross-agent workbench handoff preserves multi-sentence user decisions and schemas within 600 tokens and strips stop phrasing", async (t) => {
   const { root, resolveBin, calls } = fixture(t);
   const opening = [

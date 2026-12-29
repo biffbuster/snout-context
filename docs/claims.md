@@ -1,6 +1,6 @@
 # Snout 0.7.1 release claims
 
-The install check below used the clean 0.7.1 bundle at `af2c07c`. The strict claims check verifies its build stamp and bundle hash.
+The install check used the clean 0.7.1 candidate at `a203977`. The strict claims check verifies the version and bundle hash.
 
 Compact previews are excerpts. Use `snout handoff load --id <id> --json` for the saved packet and drift checks. A saved finding can include details omitted from the preview.
 
@@ -17,7 +17,7 @@ All 26 checks passed with Node 24 on Windows. The test installed the packed `use
 
 - The package starts in observe mode. The session-start hint appears and automatic notes stay hidden.
 - With enforce and notes enabled, Claude Code and Codex receive the verified test command and its source.
-- Antigravity (13/13) and Gemini CLI (10/10) pass all packed continuity fixtures with zero failures or skips.
+- Antigravity (14/14) and Gemini CLI (10/10) pass all packed continuity fixtures with zero failures or skips.
 - No hook failed or wrote to stderr. The local index stayed in the config folder.
 
-The [install receipt](../bench/ab-results/fresh-install-1797043008077.json) includes 16 handoff tests. Claude Code and Codex fixtures both recovered the work and review excerpt on `continue`, kept exact-ID previews separate and flagged a changed file. Other packed tests cover recovery, compaction, Codex plugin coexistence, shell and MCP output, local Git exclusion, the harness library and the workbench.
+The [install receipt](../bench/ab-results/fresh-install-1798555984463.json) includes 24 handoff tests. Claude Code and Codex fixtures both recovered the work and review excerpt on `continue`, kept exact-ID previews separate and flagged a changed file. Other packed tests cover recovery, compaction, Codex plugin coexistence, shell and MCP output, local Git exclusion, the harness library and the workbench.

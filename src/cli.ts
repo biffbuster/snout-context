@@ -41,7 +41,7 @@ import { agentHooksFile, codexHooksBesidePlugin, detectHarnesses, initAgent, nee
 import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
-import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, hasDeferredTopic, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
 import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
@@ -69,7 +69,7 @@ import { indexStatus, rebuildIndex } from "./memory/sqlite.js";
 import { readRecallDecisions, recallOutcomes, summarizeRecall } from "./memory/receipts.js";
 import { renderCodeSearch, searchSymbols } from "./map/symbols.js";
 import { renderDocSearch, searchDocSections } from "./map/docs.js";
-import { copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, writeHandoff, type HandoffPacket } from "./context/handoff.js";
+import { checkpointHead, copyHandoff, handoffFromFacts, listHandoffs, loadLatestHandoff, prepareHandoff, renderHandoff, savedPacket, writeHandoff, type HandoffPacket } from "./context/handoff.js";
 import { readPeerActivity, recordPeerActivity, renderPeerDelta } from "./memory/peer-bus.js";
 import { renderRoute, routeInProject } from "./context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "./context/route-ledger.js";
@@ -240,7 +240,7 @@ function cmdStatus(paths: Paths, cfg: Config): void {
   const usd = (tokens: number) => (rate ? ` (~$${((tokens * rate) / 1e6).toFixed(2)})` : "");
   const lines = [`snout ${VERSION} · ${basename(paths.projectDir)} · mode ${cfg.mode}`, ""];
   if (!s.reads) {
-    lines.push("  No reads recorded yet in this project.", "", `  Next: ${gateInstalled(paths) || existsSync(paths.hooks) ? "start your agent here and work as usual" : "snout init claude (or codex, cursor, gemini)"}`);
+    lines.push("  No reads recorded yet in this project.", "", `  Next: ${gateInstalled(paths) || existsSync(paths.hooks) ? "start your agent here and work as usual" : "connect the Claude Code plugin or run snout init <agent> (codex, agy, cursor, gemini), then snout doctor"}`);
     return say(lines.join("\n"));
   }
   lines.push(`  Today     ~${fmtTokens(s.today.heldBack)} tokens kept out of context${usd(s.today.heldBack)} across ${s.today.reads} read(s)${spentToday ? ` · agents spent $${spentToday.toFixed(2)}` : ""}`);
@@ -830,10 +830,12 @@ function scriptsText(projectDir: string): string {
  * recorded (recall.jsonl "inject") and not shown.
  */
 function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionState): string {
+  delete state.resumed;
   if (cfg.memory === false) return "";
   try {
     let left = "";
     let handoffShown = false;
+    let resumed: HandoffPacket | undefined;
     const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4000) : MEMORY_BUDGET;
     // If the user prompt already carries an embedded Snout Handoff v2 checkpoint (from `handoff to`,
     // `send`, or a thread switch), do not inject a duplicate checkpoint on Turn 1.
@@ -863,8 +865,13 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           ])];
           const dirty = packet.changedFiles.some((f) => ws.dirty.has(f.path));
           const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+          // A repair can restore the original bytes. On an explicit resume, keep a named
+          // deferral with that session's passing result even when Git has no remaining diff.
+          const deferred = packet.auto && packet.sessionId && packet.sessionId === cards[0]?.session &&
+            packet.changedFiles.length > 0 && packet.testStatus?.passed === true &&
+            bareContinuation(prompt) && hasDeferredTopic(packet.objective);
           return (branchMatches || dirty) &&
-            !!(dirty || isReview(packet) || packet.decisions.length || packet.agentSteps?.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+            !!(dirty || deferred || isReview(packet) || packet.decisions.length || packet.agentSteps?.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
             continuesWork(prompt, files);
         };
         let handoff = (continuing || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {
@@ -884,10 +891,12 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
             }
           }
           const byteBudget = Math.min(1550, Math.floor(budget * ratioFor("x.md")));
-          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true });
+          const rendered = renderHandoff(handoff.packet, handoff.drift, byteBudget, { dirty: ws.dirty, review, utf8: true, project: { root: paths.projectDir, cfg } });
           if (estimateTokens(Buffer.byteLength(rendered), "x.md") <= budget) {
             left = rendered;
             handoffShown = true;
+            if (bareContinuation(prompt) && !isReview(handoff.packet) && !handoff.drift.branchChanged &&
+                !handoff.drift.driftedDecisions.length) resumed = handoff.packet;
           }
         }
         if (!left) left = leftOff(cards.map((c) => withoutStaleClaims(c, claims)), { ...ws, prompt });
@@ -942,6 +951,8 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
     const injected = cfg.mode !== "observe" && cfg.memoryNotes === true;
     // Where the last session left off has its own switch, on unless false (`snout memory leftoff off`), in either mode.
     const leftShown = !!left && (injected || cfg.memoryLeftOff !== false);
+    if (leftShown && resumed && left.includes(resumed.id))
+      state.resumed = { id: resumed.id, digest: checkpointDigest(resumed) };
     if (block.items.length || block.dropped.length || left || peerText) {
       appendRow(join(paths.snoutDir, "recall.jsonl"), {
         ts: new Date().toISOString(), session: state.session, turn: state.turn, kind: "inject", items: block.items, dropped: block.dropped,
@@ -2144,7 +2155,7 @@ function cmdHandoff(paths: Paths, args: string[]): void {
     const branch = opt("--branch");
     const packets = listHandoffs(paths.snoutDir, { ...(branch ? { branch } : {}), limit: 20 });
     if (json) return say(JSON.stringify(packets, null, 2));
-    if (!packets.length) return say("No v2 handoffs saved for this project yet. Write one with: snout handoff export --objective \"...\"");
+    if (!packets.length) return say("No matching checkpoint yet. Finish a task with Snout connected or run snout handoff export --objective \"...\"");
     const rows = packets.map((p) => `  ${p.id}  ${p.createdAt.slice(0, 16).replace("T", " ")}Z  ${(p.branch ?? "-").padEnd(16)} ${p.sourceHarness.padEnd(11)} ${safeText(p.objective, 70)}`);
     return say([`${packets.length} handoff${packets.length === 1 ? "" : "s"} in ${toRel(join(paths.snoutDir, "handoffs"), paths.projectDir)}:`, ...rows].join("\n"));
   }
@@ -2153,24 +2164,38 @@ function cmdHandoff(paths: Paths, args: string[]): void {
     const id = opt("--id");
     const branch = opt("--branch");
     try {
+      if (rest.includes("--id") && (!id?.trim() || id.startsWith("--") || rest.indexOf("--id") !== rest.lastIndexOf("--id")))
+        throw new Error("Supply exactly one checkpoint ID after --id.");
       const loaded = loadLatestHandoff(paths.projectDir, paths.snoutDir, { id, branch, cfg: loadConfig(paths) });
-      if (!loaded) return say("No v2 handoff recorded for this project yet.");
+      if (id && !loaded) throw new Error("Checkpoint no longer exists.");
+      if (!loaded) return say(json ? "null" : 'No matching checkpoint yet. Finish a task with Snout connected or run snout handoff export --objective "..."');
       if (json) return say(JSON.stringify(loaded, null, 2));
       return say(renderHandoff(loaded.packet, loaded.drift));
     } catch (err) {
-      say((err as Error).message);
+      const error = (err as Error).message;
+      say(json ? JSON.stringify({ error }) : error);
       process.exitCode = 1;
       return;
     }
   }
 
   if (sub === "export" || sub === "write") {
+    const invalid = (error: string) => {
+      process.exitCode = 1;
+      say(json ? JSON.stringify({ error }) : error);
+    };
     const objective = opt("--objective") ?? rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--")).join(" ").trim();
-    if (!objective) {
-      return say('Usage: snout handoff export --objective "..." [--harness antigravity] [--model neon] [--files a.ts,b.ts] [--constraint "..."] [--open "..."] [--decision "..."] [--failed "..."] [--pointer "..."] [--json]');
+    if (!objective.trim() || objective.startsWith("--") || rest.at(-1) === "--objective") {
+      return invalid('Usage: snout handoff export --objective "..." [--harness antigravity] [--model neon] [--files a.ts,b.ts] [--constraint "..."] [--open "..."] [--decision "..."] [--failed "..."] [--pointer "..."] [--json]');
     }
     const files = (opt("--files") ?? "").split(",").map((f) => f.trim()).filter(Boolean);
-    const testCmd = opt("--test-cmd");
+    const testFlags = ["--test-cmd", "--test-result", "--test-passed"];
+    const testCmd = opt("--test-cmd"), result = opt("--test-result"), passed = opt("--test-passed");
+    if (testFlags.some((flag) => rest.includes(flag)) &&
+        (testFlags.some((flag) => rest.indexOf(flag) !== rest.lastIndexOf(flag) || !opt(flag)?.trim() || opt(flag)?.startsWith("--")) ||
+         (passed !== "true" && passed !== "false"))) {
+      return invalid('Supply --test-cmd "..." --test-result "..." --test-passed true|false once each, or omit all three.');
+    }
     const packet = writeHandoff(paths.projectDir, paths.snoutDir, {
       objective,
       sourceHarness: opt("--harness") ?? "cli",
@@ -2178,7 +2203,7 @@ function cmdHandoff(paths: Paths, args: string[]): void {
       ...(opt("--branch") ? { branch: opt("--branch") } : {}),
       hardConstraints: multi("--constraint"),
       changedFiles: files,
-      ...(testCmd ? { testStatus: { command: testCmd, result: opt("--test-result") ?? "", passed: opt("--test-passed") !== "false" } } : {}),
+      ...(testCmd && result ? { testStatus: { command: testCmd, result, passed: passed === "true" } } : {}),
       unresolvedErrors: multi("--error"),
       openTasks: multi("--open"),
       decisions: multi("--decision"),
@@ -2827,13 +2852,27 @@ function onPostTool(input: HookInput, paths: Paths, cfg: Config): void {
   emit({});
 }
 
+// Only a complete, task-free request can inherit the checkpoint the receiver saw.
+// A suffix such as "but change the units" must stay a new request.
+const bareContinuation = (text?: string) =>
+  /^(?:please )?(?:continue|resume|carry on|(?:pick up|continue|resume) (?:from )?where (?:we|you|the (?:earlier|last|previous|prior) (?:session|agent)) left off)[.!]?$/i.test(text?.trim() ?? "");
+const checkpointDigest = (packet: HandoffPacket) => createHash("sha256").update(JSON.stringify(packet)).digest("hex");
+
 function checkpointHandoff(paths: Paths, cfg: Config, session: string, input: HookInput, facts?: SessionFacts, branch?: string): void {
   if (cfg.memory === false || !input.session_id || !input.transcript_path || client === "cursor") return;
   try {
     const transcript = input.transcript_path;
     const snapshot = facts ?? readHookFacts(transcript, paths, session, input.cwd);
     if (!snapshot) return;
-    const packet = handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg });
+    // A receiver may say only "continue". Bind to what it saw even if another agent finished since.
+    let prior: HandoffPacket | undefined;
+    if (!snapshot.review && bareContinuation(snapshot.goal) && bareContinuation(snapshot.request ?? snapshot.goal)) {
+      const ref = loadState(paths.state, session).resumed;
+      const source = ref && savedPacket(paths.snoutDir, ref.id, cfg);
+      if (source && ref && source.sessionId !== session && source.branch === (branch ?? checkpointHead(paths.projectDir).branch) &&
+          checkpointDigest(source) === ref.digest) prior = source;
+    }
+    const packet = handoffFromFacts(paths.projectDir, paths.snoutDir, snapshot, { agent: agentName(), session, model: input.model, branch, cfg, prior });
     if (cfg.peerSync !== false) {
       const touched = [
         ...(packet?.changedFiles.map((f) => f.path) ?? []),
@@ -3751,6 +3790,7 @@ Setup and relay
   snout send <claude|codex|agy|gemini|auto> "<task>"
     [--from <agent>] [--model <name>] [--id <handoffId>] [--no-handoff] [--write (codex)] [--dry-run] [--json]
   snout handoff to <agent> [--from <agent>] [--id <handoffId> | --objective "..."] [--print] [--json] [--copy]
+  snout handoff export --objective "..." [--test-cmd "..." --test-result "..." --test-passed true|false]
   snout profile [show|refresh|pin "<note>"|clear] [--json]
 
 Diagnostics and controls
@@ -4009,5 +4049,5 @@ try {
 // The MCP server keeps running until its client closes stdin; everything else is one-shot.
 if (!pending && !["mcp", "audit", "serve"].includes(process.argv[2] ?? "")) {
   const command = process.argv[2];
-  process.exit(command === "init" || command === "route" || command === "profile" || (command === "handoff" && process.argv[3] === "to") ? process.exitCode ?? 0 : 0);
+  process.exit(command === "init" || command === "route" || command === "profile" || command === "handoff" ? process.exitCode ?? 0 : 0);
 }

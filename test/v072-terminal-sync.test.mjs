@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { utimesSync, appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { closeDocIndex, parseAntigravityUsage, startUiServer } from "../dist/lib.mjs";
+import { closeDocIndex, parseAntigravityUsage, writeHandoff, startUiServer } from "../dist/lib.mjs";
 
 const claudeSlug = (dir) => resolve(dir).replace(/[^A-Za-z0-9]/g, "-");
 
@@ -22,7 +22,7 @@ if (agent === "claude") {
 }
 `;
 
-function fixture(t, { withClaude = false } = {}) {
+function fixture(t, { withClaude = false, withNeon = false } = {}) {
   const base = mkdtempSync(join(realpathSync(tmpdir()), "snout-term-sync-"));
   const root = join(base, "repo"), other = join(base, "other-repo"), config = join(base, "cfg");
   const termRoots = { claude: join(base, "claude"), codex: join(base, "codex"), antigravity: join(base, "agy") };
@@ -43,7 +43,7 @@ function fixture(t, { withClaude = false } = {}) {
       configDir: config,
       spendRoots: { claude: termRoots.claude, codex: termRoots.codex },
       terminalRoots: termRoots,
-      resolveSendBin: (name) => (name === "codex" || (withClaude && name === "claude") ? { file: process.execPath, args: [fake, name] } : undefined),
+      resolveSendBin: (name) => name === "agy" && withNeon ? { file: process.execPath, args: [join(base,"neon.cjs")] } : (name === "codex" || (withClaude && name === "claude") ? { file: process.execPath, args: [fake, name] } : undefined),
     });
     const html = await (await fetch(ui.url + "/")).text();
     const token = /name="snout-token" content="([a-f0-9]{48})"/.exec(html)[1];
@@ -91,7 +91,7 @@ test("terminal sync discovers Claude, Codex, and Antigravity sessions scoped to 
   writeFileSync(agyFile, [
     { type: "USER_INPUT", created_at: now, content: `<USER_REQUEST>Review ${f.root} app.ts</USER_REQUEST>` },
     { type: "PLANNER_RESPONSE", created_at: now, model: "gemini-4-neon-medium", input_tokens: 9000, cache_read_tokens: 1000, output_tokens: 450,
-      tool_calls: [{ name: "read_file", args: { Path: join(f.root, "app.ts") } }],
+      tool_calls: Array.from({ length: 75 }, () => ({ name: "read_file", args: { Path: join(f.root, "app.ts") } })),
       content: "Verified app.ts export is clean." },
   ].map(JSON.stringify).join("\n") + "\n");
 
@@ -129,6 +129,8 @@ test("terminal sync discovers Claude, Codex, and Antigravity sessions scoped to 
   const first = await readLine();
   assert.equal(first.type, "snapshot");
   assert.ok(first.session.events.some((e) => e.text.includes("Verified app.ts export is clean.")));
+  assert.ok(first.session.events.some(e => e.role === "user" && e.text.includes("Review")));
+  assert.ok(first.session.events.length <= 60);
 
   // Append a new live terminal reply and verify real-time update arrives
   appendFileSync(agyFile, JSON.stringify({
@@ -147,6 +149,79 @@ test("terminal sync discovers Claude, Codex, and Antigravity sessions scoped to 
   const turnLines = (await turnRes.text()).trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(turnLines.at(-1).turn.ok, true);
   assert.ok(turnLines.some((l) => l.event?.text?.includes("Continued from terminal")));
+});
+
+test("native Neon requires a project checkpoint, idle status and matching provider identity", async t => {
+  const id="77777777-2222-3333-4444-555555555555";
+  const f=fixture(t,{withNeon:true});
+  const neon=join(f.base,"neon.cjs");
+  const script = (state,reported) => writeFileSync(neon,`
+    const args=process.argv.slice(2);
+    if (args[0]==="conversations") {
+      console.log("ID  SIZE  MODIFIED  STATUS  TITLE");
+      console.log("${id}  1 MB  2026-12-17 10:12  ${state}  Private title");
+    } else {
+      if(!args.includes("--conversation") || args[args.indexOf("--conversation")+1]!=="${id}" ||
+          args[args.indexOf("--mode")+1]!=="plan") process.exit(2);
+      console.log(JSON.stringify({event:"init",conversation_id:"${reported}",init:{model:"test"}}));
+      console.log(JSON.stringify({event:"result",result:{status:"SUCCESS",response:"Only the requested session"}}));
+    }`);
+  const dir=join(f.termRoots.antigravity,id,".system_generated","logs");
+  mkdirSync(dir,{recursive:true});
+  const file=join(dir,"transcript.jsonl");
+  writeFileSync(file,JSON.stringify({type:"USER_INPUT",content:"Check "+f.root})+"\n");
+  utimesSync(file,1,1);
+  const s=await f.start();
+  const [entry]=(await s.get("terminal/sessions")).sessions;
+  const view=async()=> (await s.get("terminal/session?key="+entry.key)).session;
+  assert.equal((await view()).canResume,false,"a path mention alone never authorizes a join");
+  writeHandoff(f.root,join(f.root,".snout"),{objective:"Check receipts",sourceHarness:"antigravity"},{sessionId:id});
+  const session=await view();
+  assert.ok(session.canResume);
+  const send=()=>s.raw("threads/turn",{method:"POST",body:JSON.stringify({prompt:"Review next steps",agent:"antigravity",
+    terminalKey:entry.key,resumeOriginal:true,terminalVersion:session.version})});
+  script("active",id);
+  assert.equal((await send()).status,409);
+  script("idle","77777777-2222-3333-4444-555555555556");
+  const wrong=await (await send()).text();
+  assert.doesNotMatch(wrong,/Only the requested session/);
+  assert.match(wrong,/did not confirm/);
+  script("idle",id);
+  const response=await send();
+  assert.equal(response.status,200);
+  const result=JSON.parse((await response.text()).trim().split("\n").at(-1));
+  assert.ok(result.turn.ok && result.turn.rejoined);
+  assert.equal(result.turn.sessionId,id);
+  // Print-mode transcripts may omit cwd. A matching saved turn still belongs in this checkout.
+  writeFileSync(file,JSON.stringify({type:"USER_INPUT",content:
+    "Resume in antigravity. Use the following project checkpoint as evidence.\nSnout Handoff v2\n\nTask:\nCheck receipts"})+"\n");
+  const foreign=join(f.termRoots.antigravity,id.replace("7777","9999"),".system_generated","logs");
+  mkdirSync(foreign,{recursive:true});
+  writeFileSync(join(foreign,"transcript.jsonl"),JSON.stringify({type:"USER_INPUT",content:"Check receipts"})+"\n");
+  const linked=await view();
+  assert.equal(linked.linkedThread,result.thread.id);
+  assert.equal(linked.title,"Check receipts");
+  assert.doesNotMatch(linked.handoffBrief,/Snout Handoff/);
+  assert.deepEqual((await s.get("terminal/sessions")).sessions.map(t=>t.key),[entry.key]);
+});
+
+test("opening a long session recovers the request across a large tool result and many replies", async (t) => {
+  const f = fixture(t);
+  const message = (role, text) => ({ type: "response_item", payload: { type: "message", role, content: [{ text }] } });
+  writeFileSync(join(f.termRoots.codex, "long.jsonl"), [
+    { type: "session_meta", payload: { cwd: f.root } },
+    message("user", "Check cents before launch " + f.root),
+    { type: "response_item", payload: { type: "function_call_output", output: "x".repeat(1500000) } },
+    ...Array.from({ length: 80 }, (_, i) => message("assistant", "Checking " + i)),
+  ].map(JSON.stringify).join("\n") + "\n");
+  const s = await f.start();
+  const { sessions } = await s.get("terminal/sessions");
+  const { session } = await s.get("terminal/session?key=" + sessions[0].key);
+  assert.equal(session.events.length, 60);
+  assert.equal(session.events[0].role, "user");
+  assert.match(session.handoffBrief, /Check cents before launch/);
+  assert.ok(!session.handoffBrief.includes(f.root));
+  assert.equal(session.events.at(-1).text, "Checking 79");
 });
 
 test("readProviderQuotas reads local Codex limits, resets expired windows, and auto-routes away from low-quota providers", async (t) => {

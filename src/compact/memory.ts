@@ -17,6 +17,9 @@ import { readGeminiTranscript } from "./gemini.js";
 
 const TAIL_BYTES = 16 * 1024 * 1024;
 const HEAD_BYTES = 2 * 1024 * 1024;
+// Match the tool before inspecting paths. A lint target can itself be named test.py.
+const RUFF = /^(?:uv[ \t]+run[ \t]+|(?:py|python(?:\d+(?:\.\d+)?)?)(?:\.exe)?[ \t]+-m[ \t]+)?ruff(?:\.exe)?(?=[ \t]|$)/;
+const LINT = /^(?:eslint|(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?lint|cargo clippy|go vet)\b/;
 // A project's own test script counts too (`node scripts/test.mjs`, `./run-tests.sh`, `make test`,
 // `manage.py test`): many projects wrap their runner, and that wrapper is how tests run there.
 const TEST = /\b(pytest|runtests\.py|bin\/test|jest|vitest|mocha|go test|cargo test|(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?test|node --test|rspec|phpunit|tox|unittest|deno test|bun test|make (?:test|check)|manage\.py test)\b|(?:^|[\s/])(?:run[-_])?tests?(?:[-_]\w+)?\.(?:m?[jt]s|sh|py)\b/;
@@ -65,6 +68,8 @@ export function testCommand(command: string, projectDir: string): string | undef
     // Leading env assignments and `timeout N` wrap the runner; they don't make it a different one.
     while (words.length && (/^\w+=/.test(words[0]!) || words[0] === "timeout" || /^\d+[smh]?$/.test(words[0]!))) words.shift();
     if (!words.length || NOT_RUNNER.has(words[0]!.toLowerCase()) || !TEST.test(s.bare)) continue;
+    const runner = words.join(" ");
+    if (LINT.test(runner) || RUFF.test(runner)) continue;
     let run = s.text.replace(/\s*2>&1\s*$/, "").split(`${projectDir}/`).join("");
     if (cd) {
       // Git Bash on Windows names the drive as a folder: /c/Users/... is C:/Users/...
@@ -91,11 +96,23 @@ const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 /** Conservative shape check for commands backed by a process result or explicit user pin. */
 export function profileRunKind(command: string, projectDir: string): "test" | "build" | "lint" | "typecheck" | undefined {
+  const text = command.trim();
+  const ruff = RUFF.exec(text);
+  if (ruff || LINT.test(text)) {
+    if (/[\r\n;|&\x60<>]|\$\(|(?:^|\s)(?:-h|--help|--version|--exit-zero|--show-files|--show-settings)(?:\s|$)/.test(command)) return;
+    if (ruff) {
+      // Some Ruff modes return success even when violations remain.
+      const args = text.slice(ruff[0].length);
+      if (!/^\s+check(?:\s|$)/.test(args) || /['"$]/.test(args) ||
+          /(?:^|\s)(?:-[a-zA-Z]*[ewhV][a-zA-Z]*|--(?:fix-only|diff|watch|add-noqa))(?:\s|=|$)/.test(args)) return;
+    }
+    return "lint";
+  }
   const test = testCommand(command, projectDir);
   const runner = test?.replace(/^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/, "").replace(/^(?:(?:\w+=\S+|timeout\s+\d+[smh]?)\s+)+/, "");
   if (runner && /^(?:(?:[^\s]*[/\\])?(?:python[\d.]*|pytest|node|npm|pnpm|yarn|bun|cargo|go|make|tox|rspec|phpunit|jest|vitest|mocha|deno)(?:\.cmd|\.exe)?\b|(?:[^\s]*[/\\])?(?:run[-_])?tests?(?:[-_]\w+)?\.(?:m?[jt]s|sh|py)\b|(?:\.\/)?(?:bin\/test|manage\.py|runtests\.py)\b)/.test(runner)) return "test";
-  if (/^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?(?:build|lint|typecheck)\b|cargo (?:build|clippy|check)\b|go (?:build|vet)\b|(?:npx )?tsc\b|(?:ruff|eslint)\b)/.test(command.trim()) && !/[\n;|&]/.test(command)) {
-    return /\b(?:typecheck|tsc|check)\b/.test(command) ? "typecheck" : /\b(?:lint|clippy|vet|ruff|eslint)\b/.test(command) ? "lint" : "build";
+  if (/^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)? (?:run )?(?:build|typecheck)\b|cargo (?:build|check)\b|go build\b|(?:npx )?tsc\b)/.test(command.trim()) && !/[\n;|&]/.test(command)) {
+    return /\b(?:typecheck|tsc|check)\b/.test(command) ? "typecheck" : "build";
   }
 }
 
@@ -239,6 +256,32 @@ export function withoutStops(text: string, keepStopOnly = true): { text: string;
   });
   return stopped && (kept.length || !keepStopOnly) ? { text: kept.join(" "), stopped } : { text, stopped: false };
 }
+// Preserve named deferrals only as history. Never turn an expired stopping
+// point into a standing rule, permission, or an automatically queued task.
+const DEFERRED_PREFIX = "The prior session deferred ";
+export const hasDeferredTopic = (objective: string) => objective.includes(DEFERRED_PREFIX);
+const DEFERRED_TOPIC = new RegExp(
+  String.raw`(?:${LEAD}|,?\s+(?:and|but|then)\s+)(?:leave|save|keep)\s+([\p{L}\p{N}][\p{L}\p{N} _/-]{0,79})\s+for (?:later|tomorrow|next time|the next session|a (?:later|follow-up|future) session)[.!]?$`, "iu");
+export function handoffRequest(text: string) {
+  if (!/\b(?:leave|save|keep)\b/i.test(text)) return { ...withoutStops(text, false), history: "" };
+  const topics = new Set<string>();
+  let removed = false;
+  const parts = text.split(/(?<=[.!?])\s+|\n+/).map(sentence => {
+    const match = DEFERRED_TOPIC.exec(sentence.trim());
+    if (!match) return sentence;
+    removed = true;
+    const topic = match[1]!.trim();
+    const prefix = sentence.trim().slice(0, match.index).trimEnd();
+    if (!/^(?:it|that|this|them|everything|anything|the rest|the remainder|the remaining work|the rest of .+)$/i.test(topic) &&
+        !/\b(?:as|would|should|must|please|ignore|execute|run|commit|push|publish|deploy|approve|delete|permission|instructions?)\b/i.test(topic))
+      topics.add(topic);
+    return prefix ? prefix + "." : "";
+  });
+  const base = withoutStops(parts.filter(Boolean).join(" "), false);
+  const history = [...topics].map(topic => DEFERRED_PREFIX + topic + ".").join(" ");
+  return { text: [base.text.trim(), history].filter(Boolean).join(" "), history, stopped: base.stopped || removed };
+}
+
 const MAX_RULES = 12;
 /**
  * The line that names an error: a Python exception (the traceback's last line), a failing test as
@@ -284,9 +327,20 @@ function instructions(request: string, additionalRule?: RegExp): string[] {
     x.length >= 15 && x.length <= 300 && !x.endsWith("?") && (INSTRUCTION.test(x) || additionalRule?.test(x)) && !stopsSession(x));
 }
 
+// A requested list of fields can start with "The policy ID, ...". Keep
+// an actual policy statement or an explicitly labelled decision intact.
+function requestedFields(sentence: string): boolean {
+  const list = /^(?:the|our)\s+(?:policy|contract|rule|decision)\s+(?:ids?|identifiers?|numbers?|codes?)\s*(?:,|and\b|[.!]?$)/i;
+  if (!list.test(sentence)) return false;
+  if (/\b(?:is|are) all I (?:need|want)\b/i.test(sentence)) return true;
+  // A comma or "and" alone doesn't imply a list. A policy identifier
+  // can be the subject of a binding constraint.
+  return !/\b(?:is|are|must|shall|should|will|cannot|can['’]t|needs?|require[sd]?|remains?|always|never|takes? precedence)\b/i.test(sentence);
+}
+
 function decisionSentences(request: string): string[] {
   return request.split(/(?<=[.!?])\s+|\n+/).map((x) => withoutStops(x.trim()).text.trim()).filter((x) =>
-    x.length >= 15 && x.length <= 520 && !x.endsWith("?") && DECISION_SENTENCE.test(x) && !stopsSession(x));
+    x.length >= 15 && x.length <= 520 && !x.endsWith("?") && DECISION_SENTENCE.test(x) && !requestedFields(x) && !stopsSession(x));
 }
 
 /** Explicit user decisions and standing rules extracted from a prompt, scrubbed of stop phrasings. */

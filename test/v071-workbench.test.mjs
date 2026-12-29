@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -200,10 +200,13 @@ function client(s, overview, crypto) {
     addEventListener(type, fn) { (this.events[type] ??= []).push(fn); }
     showModal() { this.open = true; }
     close() { this.open = false; }
+    getBoundingClientRect() { return {top:0,bottom:40,height:640}; }
+    querySelector() { return null; }
+    get style() { return this._style ??= {}; }
     get options() { return this.children; }
     async emit(type, extra = {}) { for (const fn of this.events[type] ?? []) await fn({ preventDefault() {}, currentTarget: this, ...extra }); }
   }
-  const ids = Object.fromEntries(["primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "terminal-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
+  const ids = Object.fromEntries(["navigation","rail-picker","primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "terminal-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
     .map((id) => [id, new Element("div")]));
   const nav = ["chat", "overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
   const context = createContext({ crypto, Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
@@ -359,6 +362,11 @@ test("the shipped client opens on Chat, streams a turn, lists the thread and sho
   assert.match(c.ids.panel.textContent, /AGENT HISTORY \(UNVERIFIED\)/);
   assert.doesNotMatch(c.ids.content.textContent, /✓(?:claude|codex):/);
   assert.match(c.ids.panel.textContent, /claude: Read notes\.txt/);
+  assert.doesNotMatch(c.ids.panel.textContent, /bravo line|Reply with the second line/);
+  await c.button(c.ids.panel, "×").emit("click");
+  await c.ids["context-toggle"].emit("click");
+  assert.match(c.ids.panel.textContent, /bravo line/);
+  assert.equal((await s.get("threads")).threads[0].turns,2);
 });
 
 test("closing the stream stops the agent and records the turn as not finished", async (t) => {
@@ -614,6 +622,147 @@ test("the worker composer clears write approval on agent switch and after each s
   await c.button(worker,"Send ↑").emit("click");
   await c.wait(() => worker.textContent.includes("bravo line"),"worker finished");
   assert.ok(c.button(worker,"Read only"));
+});
+
+function nativeCodex(f) {
+  const id = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+  const dir = join(f.root,"..","codex","2026","12","27");
+  mkdirSync(dir,{recursive:true});
+  const file = join(dir,"rollout-"+id+".jsonl");
+  const idle = () => utimesSync(file,1,1);
+  writeFileSync(file,[
+    {type:"session_meta",payload:{cwd:f.root,id}},
+    {type:"response_item",payload:{type:"message",role:"user",content:[{text:"Audit dispatch limits"}]}},
+    {type:"response_item",payload:{type:"message",role:"assistant",content:[{text:"Test the cutoff next."}]}},
+  ].map(JSON.stringify).join("\n")+"\n");
+  idle();
+  return {file,id,idle};
+}
+
+test("Resume original opens a read-only draft, confirms the exact Codex session and reconnects after restart",async t=>{
+  const f=fixture(t,{antigravity:true}), source=nativeCodex(f);
+  const s=await f.start(), c=client(s), host=c.ids.content, dialog=c.ids.dialog;
+  const item=()=>c.all(c.ids["thread-rail"]).find(n=>n.tagName==="button" && n.textContent.includes("Audit dispatch"));
+  await c.wait(item,"native session");
+  await item().emit("click");
+  await c.wait(()=>c.button(dialog,"Resume original"),"original resume option");
+  await c.button(dialog,"Resume original").emit("click");
+  assert.match(host.textContent,/Resume original/);
+  assert.ok(c.button(host,"Read only").disabled);
+  assert.equal((await s.get("threads")).threads.length,0);
+  await c.button(host,"Send ↑").emit("click");
+  await c.wait(()=>host.textContent.includes("bravo line") && c.button(host,"Hand off"),"confirmed reply");
+  const [thread]=(await s.get("threads")).threads;
+  const first=(await s.get("thread?id="+thread.id)).thread.turns[0];
+  assert.equal(first.sessionId,source.id);
+  assert.ok(first.rejoined);
+  const second=(await s.turn({agent:"antigravity",threadId:thread.id,prompt:"Review the cutoff"})).at(-1);
+  assert.equal(second.turn.handoffId,first.postHandoffId);
+  await new Promise(done=>s.ui.server.close(done));
+  const again=await f.start();
+  appendFileSync(source.file,JSON.stringify({type:"response_item",payload:{type:"message",role:"assistant",content:[{text:"Native follow-up"}]}})+"\n");
+  source.idle();
+  const {session}=await again.get("terminal/session?key="+first.sourceTerminal);
+  assert.equal(session.linkedThread,thread.id);
+  assert.match(session.handoffBrief,/Native follow-up/);
+  const last=(await again.turn({agent:"codex",threadId:thread.id,expectedTurns:2,terminalKey:session.key,
+    resumeOriginal:true,terminalVersion:session.version,prompt:"Verify the handoff after restart."})).at(-1);
+  assert.equal(last.turn.sessionId,source.id);
+  assert.ok(last.turn.rejoined && last.turn.ok);
+  assert.equal(last.turn.handoffId,second.turn.postHandoffId);
+  assert.equal((await again.get("threads")).threads.length,1);
+});
+
+test("original resume refuses stale previews, busy transcripts, write grants and a different agent",async t=>{
+  const f=fixture(t,{antigravity:true}), source=nativeCodex(f), s=await f.start();
+  const [entry]=(await s.get("terminal/sessions")).sessions;
+  const get=async()=> (await s.get("terminal/session?key="+entry.key)).session;
+  const initial=await get();
+  const body={agent:"codex",terminalKey:entry.key,terminalVersion:initial.version,resumeOriginal:true,prompt:"Review"};
+  assert.equal((await s.post({...body,write:true,confirmed:true})).status,400);
+  assert.equal((await s.post({...body,agent:"antigravity"})).status,409);
+  assert.equal((await s.post({...body,terminalVersion:undefined})).status,400);
+  appendFileSync(source.file,"{}\n");
+  assert.equal((await s.post(body)).status,409);
+  assert.equal((await s.post({...body,resumeOriginal:undefined})).status,409);
+  const busy=await get();
+  assert.equal(busy.canResume,false);
+  assert.equal((await s.post({...body,terminalVersion:busy.version})).status,409);
+  source.idle();
+  writeFileSync(source.file,readFileSync(source.file,"utf8").replace(source.id,"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
+  source.idle();
+  assert.equal((await get()).canResume,false);
+  assert.equal((await s.get("threads")).threads.length,0);
+});
+
+test("terminal mirror opens a separate draft for the chosen agent without overwriting unsent work", async t => {
+  const f = fixture(t, {antigravity:true});
+  const dir = join(f.root,"..","codex","2026","12","27");
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(join(dir,"rollout-example.jsonl"),[
+    {type:"session_meta",payload:{cwd:f.root}},
+    {type:"response_item",payload:{type:"message",role:"user",content:[{text:"Audit dispatch limits"}]}},
+    {type:"response_item",payload:{type:"message",role:"assistant",content:[{text:"Test the cutoff next."}]}},
+  ].map(JSON.stringify).join("\n")+"\n");
+  const s = await f.start(), c=client(s), host=c.ids.content, dialog=c.ids.dialog;
+  const field = (node,label) => c.all(node).find(n=>n.attributes["aria-label"]===label);
+  const item = () => c.all(c.ids["thread-rail"]).find(n=>n.tagName==="button" && n.textContent.includes("Audit dispatch"));
+  await c.wait(item,"external session");
+  const box=field(host,"Message an agent");
+  box.value="Original draft"; await box.emit("input");
+  await item().emit("click");
+  await c.wait(()=>c.button(dialog,"Open draft"),"live terminal view");
+  assert.match(dialog.textContent,/Test the cutoff next/);
+  field(dialog,"Receiving agent").value="antigravity";
+  await c.button(dialog,"Open draft").emit("click");
+  assert.equal(field(host,"Coding agent").value,"antigravity");
+  assert.match(host.textContent,/Continuing terminal/);
+  assert.ok(c.button(host,"Read only"));
+  assert.equal((await s.get("threads")).threads.length,0);
+  assert.equal(box.value,"Original draft");
+});
+
+test("New session opens a selected handoff and switches agents without sending until review", async t => {
+  const f = fixture(t, {antigravity:true});
+  const source = writeHandoff(f.root,join(f.root,".snout"),{
+    objective:"Check pricing", sourceHarness:"antigravity", decisions:["Keep prices in cents."],
+  });
+  writeHandoff(f.root,join(f.root,".snout"),{objective:"Another task",sourceHarness:"codex"});
+  const s = await f.start(), c = client(s), host = c.ids.content;
+  const field = (node,label) => c.all(node).find(n => n.attributes["aria-label"] === label);
+  const click = async (node,label) => {
+    await c.wait(() => c.button(node,label),label); await c.button(node,label).emit("click");
+  };
+  const menu=c.ids["rail-picker"], dialog=c.ids.dialog;
+  await c.wait(()=>field(host,"Coding agent"),"ready");
+  await c.ids["new-task"].emit("click");
+  await click(menu,"From a saved handoff…");
+  const pick=c.all(dialog).find(n=>n.tagName==="select");
+  pick.value=source.id; await pick.emit("change");
+  field(dialog,"Receiving agent").value="codex";
+  await click(dialog,"Open draft");
+  assert.match(host.textContent,/Keep prices in cents/);
+  assert.equal(field(host,"Coding agent").value,"codex");
+  assert.equal((await s.get("threads")).threads.length,0);
+  await click(host,"Send ↑");
+  await click(host,"Details");
+  assert.match(dialog.textContent,/Keep prices in cents/);
+  await click(dialog,"Close");
+  await click(host,"Hand off");
+  const target=field(dialog,"Receiving agent");
+  target.value="antigravity"; await target.emit("change");
+  await click(dialog,"Prepare handoff");
+  assert.equal(field(host,"Coding agent").value,"antigravity");
+  assert.ok(c.button(host,"Read only"));
+  const [first] = (await s.get("threads")).threads;
+  assert.equal(first.turns,1);
+  await click(host,"Send ↑");
+  await c.wait(()=>host.textContent.includes("Neon review complete") && c.button(host,"Hand off"),"Neon response");
+  const saved=await s.get("thread?id="+first.id);
+  assert.equal(saved.thread.turns[0].handoffId,source.id);
+  assert.equal(saved.thread.turns[1].handoffId,saved.thread.turns[0].postHandoffId);
+  assert.deepEqual(saved.thread.turns.map(t=>t.agent),["codex","antigravity"]);
+  assert.equal(saved.messages.length,2);
 });
 
 test("Astra drafts before Neon receives anything, then both rejoin their own conversations with the latest checkpoint", async (t) => {

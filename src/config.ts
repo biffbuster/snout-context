@@ -196,7 +196,8 @@ export function userConfigPath(opts: { readOnly?: boolean } = {}): string {
  * and an unread config (PointFive: a run failed as "unrelated edits" for exactly this). So a
  * directory inside CLAUDE_PROJECT_DIR resolves to it, and otherwise to the nearest parent that
  * already has a `.snout/`. The home directory never counts: its `.snout/` is the user config.
- * The git root is deliberately not used, so a package inside a monorepo keeps its own data.
+ * A .git file or directory stops the upward search before a different checkout. It does
+ * not select the Git root, so a package inside a monorepo can still keep its own data.
  */
 function projectRootOf(dir: string): string {
   const declared = process.env.CLAUDE_PROJECT_DIR ? resolve(process.env.CLAUDE_PROJECT_DIR) : null;
@@ -205,6 +206,7 @@ function projectRootOf(dir: string): string {
   for (let d = dir; ; d = dirname(d)) {
     if (d === home || dirname(d) === d) return dir;
     if (existsSync(join(d, ".snout"))) return d;
+    if (existsSync(join(d, ".git"))) return dir;
   }
 }
 

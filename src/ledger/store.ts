@@ -149,6 +149,8 @@ export interface SessionState {
   notesShown?: string[];
   /** Peer activity event IDs already surfaced in this session (memory/peer-bus.ts), so each is shown once. */
   peerShown?: string[];
+  /** Exact checkpoint shown on a fresh, bare continuation. Automatic IDs can be rewritten. */
+  resumed?: { id: string; digest: string };
   /** Repo-map file paths already suggested in this session, so follow-up turns never repeat them. */
   mapShown?: string[];
   /** Distinctive non-secret terms/IDs from the latest user prompt for query-aware MCP trimming. */

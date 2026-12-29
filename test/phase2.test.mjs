@@ -2,6 +2,8 @@
 // portable v2 handoffs with drift detection, branch-scoped leftOff, long Codex rollouts,
 // and end-to-end CLI + MCP tool wiring.
 import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
@@ -131,6 +133,143 @@ test("symbols.ts: SQLite symbol index extracts exact TS/Python/Ruby/Go blocks an
 
     const rendered = renderCodeSearch(root, "brandNewSymbol", { limit: 3, configDir: cfgDir });
     assert.match(rendered, /brandNewSymbol/);
+  } finally {
+    closeSymbolIndex(root, cfgDir);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("symbols.ts: a rare definition survives a candidate limit even when signatures repeat its name", () => {
+  const { root, cfgDir } = makeRepo();
+  try {
+    writeFileSync(join(root, "src/records.ts"), [
+      "export interface RefundVoucher { amount: number }",
+      ...Array.from({ length: 8 }, (_, i) =>
+        `export function convert${i}(x: RefundVoucher): RefundVoucher { return x; }`),
+      ...Array.from({ length: 600 }, (_, i) => `export const record${i} = ${i};`),
+    ].join("\n"));
+    for (const [query, kind] of [["RefundVoucher", "exact"], ["refundVoucher", "exact-ci"]]) {
+      const hits = searchSymbols(root, query, { limit: 1, configDir: cfgDir });
+      assert.equal(hits[0]?.matchKind, kind);
+      assert.equal(hits[0]?.symbol, "RefundVoucher");
+      const packet = queryContext({ projectDir: root, snoutDir: join(root, ".snout") }, {
+        query, stage: "locate", scope: "code", includeMemory: false, includeDocs: false,
+        maxItems: 1, budgetTokens: 300, configDir: cfgDir,
+      });
+      assert.equal(packet.items[0]?.title, "interface RefundVoucher");
+    }
+  } finally {
+    closeSymbolIndex(root, cfgDir);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("engine.ts: the first code excerpt respects tight budgets with accurate lines and a visible omission", () => {
+  const { root, cfgDir } = makeRepo();
+  try {
+    writeFileSync(join(root, "src/tally.ts"), [
+      "export function tallyLedger() {",
+      ...Array.from({ length: 30 }, (_, i) => `  // entry ${i} ${"水".repeat(20)}`),
+      "  return 42;",
+      "}",
+    ].join("\n"));
+    const ask = (budgetTokens, alreadyRead = []) => queryContext(
+      { projectDir: root, snoutDir: join(root, ".snout") },
+      { query: "tallyLedger", stage: "locate", scope: "code", includeMemory: false,
+        includeDocs: false, configDir: cfgDir, budgetTokens, alreadyRead },
+    );
+    const tight = ask(160);
+    assert.ok(tight.tokensEst > 0 && tight.tokensEst <= 160);
+    const item = tight.items[0];
+    assert.match(item.snippet, /1: export function tallyLedger/);
+    const [, last, omitted] = item.snippet.match(/tally\.ts:1-(\d+)\n[\s\S]*\[… (\d+) more lines\]$/);
+    assert.equal(Number(last) + Number(omitted), 33);
+    assert.equal(item.citation, "src/tally.ts:1-" + last);
+    assert.ok(item.snippet.includes(last + ":   // entry " + (Number(last) - 2) + " " + "水".repeat(20) + "\n"));
+    assert.equal(item.id, "sym:" + item.citation);
+    assert.equal(ask(160, [item.id]).abstained, true);
+    assert.match(ask(2400, [item.id]).items[0].snippet, /32:   return 42;/);
+    for (const budget of [0, 4, 16]) {
+      const packet = ask(budget);
+      assert.equal(packet.tokensEst, 0);
+      assert.equal(packet.reason, "budget");
+      assert.ok(packet.dropped.some(d => d.reason === "budget"));
+    }
+    const full = ask(2400);
+    assert.match(full.items[0].snippet, /32:   return 42;/);
+    assert.doesNotMatch(full.items[0].snippet, /more lines/);
+  } finally {
+    closeSymbolIndex(root, cfgDir);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const fallback of [false, true]) test("engine.ts: read one source once per lookup, then see same-length edits immediately" + (fallback ? " without SQLite" : ""), () => {
+  const indexMode = process.env.SNOUT_INDEX;
+  const { root, cfgDir } = makeRepo();
+  const src = join(root, "src/receipts.ts");
+  const save = n => writeFileSync(src, [
+    "export function feeTotal() { return " + n + "; }",
+    "export function feeTax() { return 3; }",
+    "export function feeUnit() { return 8; }",
+  ].join("\n"));
+  const lookup = () => queryContext({ projectDir: root, snoutDir: join(root, ".snout") }, {
+    query: "fee", stage: "locate", scope: "code", configDir: cfgDir, includeMemory: false, includeDocs: false,
+  });
+  const original = fs.readFileSync;
+  try {
+    if (fallback) {
+      process.env.SNOUT_INDEX = "off";
+      // Lower-ranked matches must not crowd the winning file out of the cache.
+      for (let i = 0; i < 9; i++) writeFileSync(join(root, "src", "archive-" + i + ".ts"), "export function oldFee() { return 0; }");
+    }
+    save(41);
+    lookup(); // Warm the symbol index outside the measured call.
+    const canonical = fs.realpathSync(src);
+    let reads = 0;
+    fs.readFileSync = (path, ...args) => {
+      if (path === canonical) reads++;
+      return original(path, ...args);
+    };
+    syncBuiltinESMExports();
+    const first = lookup();
+    assert.ok(first.items.length >= 2);
+    assert.equal(reads, 1);
+    assert.match(first.items.map(i => i.snippet).join(" "), /return 41/);
+    save(42);
+    assert.match(lookup().items.map(i => i.snippet).join(" "), /return 42/);
+  } finally {
+    fs.readFileSync = original;
+    syncBuiltinESMExports();
+    if (indexMode === undefined) delete process.env.SNOUT_INDEX;
+    else process.env.SNOUT_INDEX = indexMode;
+    closeSymbolIndex(root, cfgDir);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("engine.ts: a cited project file disambiguates exact names without becoming a hard filter", () => {
+  const { root, cfgDir } = makeRepo();
+  try {
+    const file = "src/z-ledger.ts";
+    for (let i = 0; i < 24; i++) {
+      writeFileSync(join(root, "src", "archive-" + i + ".ts"), "export function convertUnits() { return 0; }\n");
+    }
+    writeFileSync(join(root, file), "export function convertUnits(value: number) {\n  return Math.round(value * 100);\n}\n");
+    const ask = (files, alreadyRead = []) => queryContext({ projectDir: root, snoutDir: join(root, ".snout") }, {
+      query: "convertUnits", stage: "locate", scope: "code", files, alreadyRead, includeMemory: false, includeDocs: false,
+      maxItems: 1, budgetTokens: 200, configDir: cfgDir,
+    }).items[0];
+    const hit = ask([".\\src\\z-ledger.ts"]);
+    assert.deepEqual(hit.files, [file]);
+    assert.match(hit.snippet, /Math\.round/);
+    assert.match(ask([file], [file]).files[0], /^src\/archive-/);
+    assert.deepEqual(ask(["../src/z-ledger.ts", "missing.ts", ".env"]), ask([]));
+    for (let i = 1; i < 24; i++) unlinkSync(join(root, "src", "archive-" + i + ".ts"));
+    writeFileSync(join(root, file), "export function ConvertUnits() { return 7; }\n");
+    assert.match(ask([file]).files[0], /^src\/archive-/, "literal spelling wins even with a stale file hint");
+    unlinkSync(join(root, file));
+    assert.match(ask([file]).files[0], /^src\/archive-/);
   } finally {
     closeSymbolIndex(root, cfgDir);
     rmSync(root, { recursive: true, force: true });
@@ -373,6 +512,7 @@ test("CLI & MCP end-to-end: snout symbols, snout handoff, and new MCP tools", ()
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "snout_context_query", arguments: { query: "quantum toaster unrelated" } } },
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "snout_handoff_write", arguments: { objective: "MCP handoff test", changed_files: ["src/auth.ts"], tried_and_failed: ["Bad approach"] } } },
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "snout_handoff_read", arguments: {} } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "snout_context_query", arguments: { query: "verifyToken", scope: "code", budget_tokens: 4 } } },
     ];
     const mcpRun = spawnSync(
       process.execPath,
@@ -387,6 +527,7 @@ test("CLI & MCP end-to-end: snout symbols, snout handoff, and new MCP tools", ()
     assert.match(replies[5].result.content[0].text, /Saved handoff ho_/);
     assert.match(replies[6].result.content[0].text, /MCP handoff test/);
     assert.match(replies[6].result.content[0].text, /Bad approach/);
+    assert.match(replies[7].result.content[0].text, /\(budget\)/);
   } finally {
     closeSymbolIndex(root);
     rmSync(root, { recursive: true, force: true });

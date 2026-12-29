@@ -123,6 +123,12 @@ test("files a session changed through the shell count as its changes; a file lef
   const t = join(dir, "shell-1.jsonl");
   const started = new Date(Date.now() - 1000).toISOString();
   p.run(["prompt-submit"], { session_id: "shell-1", prompt: "Fix the rounding bug in app/price.py." });
+  // The generated mirror can have the same timestamp as real notes and shell edits.
+  writeFileSync(join(p.root, ".snout", "HANDOFF.md"), "Generated checkpoint");
+  writeFileSync(join(p.root, ".snout", "notes.md"), "User notes");
+  // Keep both paths visible even when the developer ignores .snout globally.
+  const staged = spawnSync("git", ["add", "-f", "--", ".snout/HANDOFF.md", ".snout/notes.md"], { cwd: p.root, encoding: "utf8" });
+  assert.equal(staged.status, 0, staged.stderr);
   // A script rewrites the file: no Edit call names it (the pickup pilot, caddy-8393).
   writeFileSync(join(p.root, "app", "price.py"), "x = 3\n");
   const rows = [
@@ -131,6 +137,9 @@ test("files a session changed through the shell count as its changes; a file lef
     { type: "user", cwd: p.root, message: { content: [{ type: "tool_result", tool_use_id: "b1", content: "" }] } },
   ];
   writeFileSync(t, rows.map((x) => JSON.stringify(x)).join("\n") + "\n");
-  const files = /Its changes not committed yet: (.*)/.exec(p.ask())?.[1].split(", ");
+  const note = p.ask();
+  assert.match(note, /Notes or docs it changed: \.snout\/notes\.md/);
+  assert.doesNotMatch(note, /HANDOFF\.md/);
+  const files = /Its changes not committed yet: (.*)/.exec(note)?.[1].split(", ");
   assert.deepEqual(files, ["app/price.py"]);
 });
