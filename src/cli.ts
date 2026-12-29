@@ -41,7 +41,7 @@ import { agentHooksFile, codexHooksBesidePlugin, detectHarnesses, initAgent, nee
 import { addMcp, mcpConfigFile, removeMcp, setupDesktop, type McpClient } from "./agents/mcp-init.js";
 import { startMcp } from "./mcp.js";
 import { createRequire } from "node:module";
-import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
+import { antigravitySessionFacts, codexSessionFacts, geminiSessionFacts, hasDeferredTopic, PASSED, sessionFacts, type SessionFacts } from "./compact/memory.js";
 import { editPath } from "./compact/recording.js";
 import { changeMode, installGate, refreshGate, removeGate, HOOK_PORT, isSnoutUrl } from "./gate/install.js";
 import { CLAUDE_COMPACT_RESERVE, clearCompactPoint, compactPoint, DEFAULT_COMPACT_AT, fmtCompactAt, MIN_COMPACT_AT, parseCompactAt, setCompactPoint } from "./gate/compact.js";
@@ -865,8 +865,13 @@ function promptNotes(prompt: string, paths: Paths, cfg: Config, state: SessionSt
           ])];
           const dirty = packet.changedFiles.some((f) => ws.dirty.has(f.path));
           const branchMatches = !packet.branch || !ws.branch || packet.branch === ws.branch;
+          // A repair can restore the original bytes. On an explicit resume, keep a named
+          // deferral with that session's passing result even when Git has no remaining diff.
+          const deferred = packet.auto && packet.sessionId && packet.sessionId === cards[0]?.session &&
+            packet.changedFiles.length > 0 && packet.testStatus?.passed === true &&
+            bareContinuation(prompt) && hasDeferredTopic(packet.objective);
           return (branchMatches || dirty) &&
-            !!(dirty || isReview(packet) || packet.decisions.length || packet.agentSteps?.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
+            !!(dirty || deferred || isReview(packet) || packet.decisions.length || packet.agentSteps?.length || packet.openTasks.length || packet.unresolvedErrors.length || packet.testStatus?.passed === false || packet.hardConstraints.length) &&
             continuesWork(prompt, files);
         };
         let handoff = (continuing || pathsIn(prompt).length) ? loadLatestHandoff(paths.projectDir, paths.snoutDir, {

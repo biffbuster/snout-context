@@ -258,6 +258,8 @@ export function withoutStops(text: string, keepStopOnly = true): { text: string;
 }
 // Preserve named deferrals only as history. Never turn an expired stopping
 // point into a standing rule, permission, or an automatically queued task.
+const DEFERRED_PREFIX = "The prior session deferred ";
+export const hasDeferredTopic = (objective: string) => objective.includes(DEFERRED_PREFIX);
 const DEFERRED_TOPIC = new RegExp(
   String.raw`(?:${LEAD}|,?\s+(?:and|but|then)\s+)(?:leave|save|keep)\s+([\p{L}\p{N}][\p{L}\p{N} _/-]{0,79})\s+for (?:later|tomorrow|next time|the next session|a (?:later|follow-up|future) session)[.!]?$`, "iu");
 export function handoffRequest(text: string) {
@@ -276,7 +278,7 @@ export function handoffRequest(text: string) {
     return prefix ? prefix + "." : "";
   });
   const base = withoutStops(parts.filter(Boolean).join(" "), false);
-  const history = [...topics].map(topic => "The prior session deferred " + topic + ".").join(" ");
+  const history = [...topics].map(topic => DEFERRED_PREFIX + topic + ".").join(" ");
   return { text: [base.text.trim(), history].filter(Boolean).join(" "), history, stopped: base.stopped || removed };
 }
 

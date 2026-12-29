@@ -6125,6 +6125,7 @@ function withoutStops(text3, keepStopOnly = true) {
   });
   return stopped && (kept.length || !keepStopOnly) ? { text: kept.join(" "), stopped } : { text: text3, stopped: false };
 }
+var DEFERRED_PREFIX = "The prior session deferred ";
 var DEFERRED_TOPIC = new RegExp(
   String.raw`(?:${LEAD}|,?\s+(?:and|but|then)\s+)(?:leave|save|keep)\s+([\p{L}\p{N}][\p{L}\p{N} _/-]{0,79})\s+for (?:later|tomorrow|next time|the next session|a (?:later|follow-up|future) session)[.!]?$`,
   "iu"
@@ -6144,7 +6145,7 @@ function handoffRequest(text3) {
     return prefix ? prefix + "." : "";
   });
   const base = withoutStops(parts2.filter(Boolean).join(" "), false);
-  const history = [...topics].map((topic) => "The prior session deferred " + topic + ".").join(" ");
+  const history = [...topics].map((topic) => DEFERRED_PREFIX + topic + ".").join(" ");
   return { text: [base.text.trim(), history].filter(Boolean).join(" "), history, stopped: base.stopped || removed };
 }
 var MAX_RULES = 12;
@@ -7214,7 +7215,7 @@ function continuesWork(prompt, files) {
 function withShellEdits(facts, projectDir, snoutDir, from, to) {
   if (from === void 0) return facts;
   const own = relative9(projectDir, snoutDir).split(sep7).join("/");
-  const snouts = (p) => !!own && !own.startsWith("..") && p.startsWith(`${own}/`) && !p.endsWith(".md");
+  const snouts = (p) => !!own && !own.startsWith("..") && p.startsWith(`${own}/`) && (!p.endsWith(".md") || p === `${own}/HANDOFF.md`);
   const extra = [];
   for (const p of [...workingState(projectDir).dirty].slice(0, 500)) {
     if (facts.changed.includes(p) || snouts(p)) continue;

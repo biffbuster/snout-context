@@ -711,7 +711,8 @@ export function withShellEdits(facts: SessionFacts, projectDir: string, snoutDir
   if (from === undefined) return facts;
   // Snout's own files (its logs, state and records) are not the session's work; notes there are.
   const own = relative(projectDir, snoutDir).split(sep).join("/");
-  const snouts = (p: string) => !!own && !own.startsWith("..") && p.startsWith(`${own}/`) && !p.endsWith(".md");
+  const snouts = (p: string) => !!own && !own.startsWith("..") && p.startsWith(`${own}/`) &&
+    (!p.endsWith(".md") || p === `${own}/HANDOFF.md`);
   const extra: string[] = [];
   for (const p of [...workingState(projectDir).dirty].slice(0, 500)) {
     if (facts.changed.includes(p) || snouts(p)) continue;

@@ -358,6 +358,10 @@ describe("packed-tarball E2E continuity and output control", () => {
 
   test("a real failing Node test survives an agent switch and a real fix replaces its status", () => {
     const p = createProject("real-recovery");
+    // The repair restores the original bytes. No generated file should keep the work alive.
+    appendFileSync(join(p.dir, ".git", "info", "exclude"), "\n/.snout/\n/.agents/\n/.codex/\n");
+    const assertClean = () => assert.equal(sh("git", ["status", "--porcelain"], { cwd: p.dir }).trim(), "");
+    assertClean();
     const step = { relPath: "src/pricing.js", testCmd: "node --test --test-reporter=spec pricing.test.js" };
     p.runEditSession("codex", { ...step, content: "export function total(price, tax) { return price; }\n",
       task: "Apply sales tax in src/pricing.js. Decision: Round totals to two decimal places.",
@@ -373,7 +377,14 @@ describe("packed-tarball E2E continuity and output control", () => {
     const fixed = JSON.parse(p.snout(["handoff", "load", "--json"]).stdout).packet;
     assert.notEqual(fixed.id, failed.id);
     assert.equal(fixed.testStatus?.passed, true, JSON.stringify(fixed));
-    assert.match(p.runContinue("codex").promptText, /PASS\b|pass 1/i);
+    assertClean();
+    assert.deepEqual(fixed.changedFiles.map((file) => file.path), [step.relPath]);
+    const returned = p.runContinue("codex").promptText;
+    assert.ok(returned.includes(fixed.id), returned);
+    assert.match(returned, /PASS\b|pass 1/i);
+    assert.match(returned, /prior session deferred discounts/i);
+    assert.doesNotMatch(returned, /leave discounts for later/i);
+    assert.doesNotMatch(p.runContinue("codex", "Explain src/pricing.js.").promptText, /deferred discounts/i);
     const previous = JSON.parse(p.snout(["handoff", "load", "--id", failed.id, "--json"]).stdout);
     assert.equal(previous.packet.testStatus?.passed, false);
     assert.ok(previous.drift.driftedFiles.some((f) => f.path === step.relPath));
