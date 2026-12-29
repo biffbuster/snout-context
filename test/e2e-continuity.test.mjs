@@ -371,7 +371,7 @@ describe("packed-tarball E2E continuity and output control", () => {
     const resume = p.runContinue("claude");
     assert.match(resume.promptText, /Round totals to two decimal places/i);
     assert.match(resume.promptText, /FAIL\b|fail 1/i);
-    p.runEditSession("claude", { ...step, content: "export function total(price, tax) { return Number((price * (1 + tax)).toFixed(2)); }\n",
+    const repair = p.runEditSession("claude", { ...step, content: "export function total(price, tax) { return Number((price * (1 + tax)).toFixed(2)); }\n",
       task: "Fix sales tax in src/pricing.js and leave discounts for later.",
       testOut: pricingRun(p, 0), final: "Tax fixed. Discounts are still open." });
     const fixed = JSON.parse(p.snout(["handoff", "load", "--json"]).stdout).packet;
@@ -384,6 +384,11 @@ describe("packed-tarball E2E continuity and output control", () => {
     assert.match(returned, /PASS\b|pass 1/i);
     assert.match(returned, /prior session deferred discounts/i);
     assert.doesNotMatch(returned, /leave discounts for later/i);
+    p.fire("claude", "Stop", repair.sessionId, repair.transcript);
+    const replayed = p.runContinue("codex").promptText;
+    assert.ok(replayed.includes(fixed.id), replayed);
+    assert.match(replayed, /prior session deferred discounts/i);
+    assert.match(replayed, /PASS\b|pass 1/i);
     assert.doesNotMatch(p.runContinue("codex", "Explain src/pricing.js.").promptText, /deferred discounts/i);
     const previous = JSON.parse(p.snout(["handoff", "load", "--id", failed.id, "--json"]).stdout);
     assert.equal(previous.packet.testStatus?.passed, false);

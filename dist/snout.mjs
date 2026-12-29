@@ -5464,9 +5464,10 @@ function git(projectDir, args) {
   }
 }
 var emptyCard = (session2, agent, now) => ({ v: 1, id: session2, session: session2, agent, started: now, updated: now, changed: [], rules: [], commits: [] });
-function captureSession(snoutDir, projectDir, session2, agent, facts, now = (/* @__PURE__ */ new Date()).toISOString()) {
+function captureSession(snoutDir, projectDir, session2, agent, facts, transcriptTime) {
   const prev = readCard(snoutDir, session2);
   if (!facts.goal && !facts.changed.length && !prev?.commits.length) return null;
+  const now = transcriptTime ?? (/* @__PURE__ */ new Date()).toISOString();
   const card = {
     ...prev ?? emptyCard(session2, agent, now),
     updated: now,
@@ -5486,6 +5487,7 @@ function captureSession(snoutDir, projectDir, session2, agent, facts, now = (/* 
     open: facts.todos.length ? facts.todos.slice(0, 8) : void 0,
     recovered: facts.recovered ?? prev?.recovered
   };
+  if (prev && transcriptTime === void 0 && JSON.stringify(prev) === JSON.stringify({ ...card, updated: prev.updated })) return prev;
   writeCard(snoutDir, card);
   return card;
 }

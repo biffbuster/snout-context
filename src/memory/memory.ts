@@ -130,9 +130,10 @@ const emptyCard = (session: string, agent: Card["agent"], now: string): Card =>
  * Writes or refreshes this session's card from the facts its transcript gives. A session that asked
  * nothing, changed nothing and committed nothing leaves no card.
  */
-export function captureSession(snoutDir: string, projectDir: string, session: string, agent: Card["agent"], facts: SessionFacts, now = new Date().toISOString()): Card | null {
+export function captureSession(snoutDir: string, projectDir: string, session: string, agent: Card["agent"], facts: SessionFacts, transcriptTime?: string): Card | null {
   const prev = readCard(snoutDir, session);
   if (!facts.goal && !facts.changed.length && !prev?.commits.length) return null;
+  const now = transcriptTime ?? new Date().toISOString();
   const card: Card = {
     ...(prev ?? emptyCard(session, agent, now)),
     updated: now,
@@ -152,6 +153,10 @@ export function captureSession(snoutDir: string, projectDir: string, session: st
     open: facts.todos.length ? facts.todos.slice(0, 8) : undefined,
     recovered: facts.recovered ?? prev?.recovered,
   };
+  // Replayed hooks must not move an unchanged card ahead of its checkpoint or newer work.
+  // Catch-up supplies an explicit transcript timestamp and must still advance its watermark.
+  if (prev && transcriptTime === undefined &&
+      JSON.stringify(prev) === JSON.stringify({ ...card, updated: prev.updated })) return prev;
   writeCard(snoutDir, card);
   return card;
 }
