@@ -706,3 +706,85 @@ test("role- and domain-prefixed standing decisions survive extraction into hando
   const compact = cli(["handoff", "to", "codex", "--id", packet.id, "--json"]);
   assert.match(compact.prompt, /HandoffReg_ROUTER_42/);
 });
+
+test("snout_handoff_read and renderHandoff clip long openTasks and testStatus at word boundaries without mid-word slicing", (t) => {
+  const { root, snoutDir, cli } = makeRepo(t);
+  const longResult =
+    "PR #51 6/6 CI green on main@584c9d7; scheduled nightly 52120444212 green in 1m14s; held-out secret F1 1.000, macro F1 0.972, false-deny 0.0%";
+  const veryLongResult =
+    "Verification suite completed cleanly across Windows, macOS, and Linux matrix runners with zero flaky retries, full compatibility checks, and deterministic held-out evaluation coverage reaching 1.000 macro precision and recall across every repository fixture.";
+  const longTask =
+    "Extend harness verification to support Go, Vitest, pytest, and Cargo runners with strict fail-closed command validation, ANSI stripping, and comprehensive regression tests covering pipelines, chains, redirects, and incomplete summaries across platforms.";
+  const pkt = writeHandoff(root, snoutDir, {
+    objective: "Verify clean word-boundary clipping across handoff render and MCP read paths.",
+    sourceHarness: "antigravity",
+    sourceModel: "gemini-4-neon",
+    branch: "main",
+    testStatus: {
+      command: "npm run verify && node scripts/compat.mjs",
+      result: longResult,
+      passed: true,
+    },
+    openTasks: [
+      longTask,
+      "Add root-only third_party and 3rdparty vendor directory detection while preserving readable nested scripts/third_party paths in tier-0 rules.",
+    ],
+  });
+
+  // 1. Full MCP snout_handoff_read preserves 141-char testStatus.result verbatim without 60%…30% mid-word slicing.
+  const mcpReq = [
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "snout_handoff_read", arguments: { id: pkt.id } } },
+  ].map((m) => JSON.stringify(m)).join("\n") + "\n";
+  const mcpOut = spawnSync(process.execPath, [CLI, "mcp", root, "--tools", "snout_handoff_read"], {
+    cwd: root,
+    env: { ...process.env, SNOUT_DIR: snoutDir, SNOUT_IMPORT: "off" },
+    input: mcpReq,
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  assert.equal(mcpOut.status, 0, mcpOut.stderr);
+  const mcpReplies = mcpOut.stdout.trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  const readText = mcpReplies.find((r) => r.id === 2)?.result?.content?.[0]?.text ?? "";
+  assert.ok(readText.includes(longResult), `expected full 141-char testStatus.result in snout_handoff_read:\n${readText}`);
+  assert.doesNotMatch(readText, /[A-Za-z0-9]…[A-Za-z0-9]/, `mid-word head…tail slicing leaked into snout_handoff_read:\n${readText}`);
+
+  // 2. When testStatus.result or openTasks exceed hard caps, writeHandoff and compact handoffView clip at word boundaries.
+  const overCap = writeHandoff(root, snoutDir, {
+    objective: "Check over-cap testStatus and openTasks clipping.",
+    sourceHarness: "claude",
+    testStatus: { command: "npm run verify", result: veryLongResult, passed: true },
+    openTasks: [longTask],
+  });
+  assert.doesNotMatch(overCap.testStatus.result, /[A-Za-z0-9]…[A-Za-z0-9]/);
+  assert.ok(veryLongResult.startsWith(overCap.testStatus.result.replace(/…$/, "") + " ") || overCap.testStatus.result.endsWith("."));
+  assert.doesNotMatch(overCap.openTasks[0], /[A-Za-z0-9]…[A-Za-z0-9]/);
+  assert.ok(longTask.startsWith(overCap.openTasks[0].replace(/…$/, "") + " ") || overCap.openTasks[0].endsWith("."));
+
+  const compact = cli(["handoff", "to", "codex", "--id", overCap.id, "--json"]);
+  assert.doesNotMatch(compact.prompt, /[A-Za-z0-9]…[A-Za-z0-9]/, `compact handoff mid-word clipped:\n${compact.prompt}`);
+
+  // 3. renderHandoff with tight budgets clips overflowing pendingLines and body at word boundaries.
+  const loaded = loadLatestHandoff(root, snoutDir, { id: pkt.id });
+  assert.ok(loaded);
+  const tightPending = renderHandoff(loaded.packet, loaded.drift, 320, { dirty: new Set(), utf8: true });
+  for (const line of tightPending.split("\n")) {
+    if (!line.startsWith("- Next: ")) continue;
+    const body = line.slice("- Next: ".length).replace(/…$/, "");
+    assert.ok(
+      loaded.packet.openTasks.some((t) => t === body || t.startsWith(body + " ")),
+      `pending task clipped mid-word: ${line}`,
+    );
+  }
+  const tightBody = renderHandoff(loaded.packet, loaded.drift, 260);
+  const lastLine = tightBody.split("\n").at(-1) ?? "";
+  if (lastLine.endsWith("…")) {
+    const stem = lastLine.slice(0, -1).trim();
+    const fullRender = renderHandoff(loaded.packet, loaded.drift, 4000);
+    const idx = fullRender.indexOf(stem);
+    assert.ok(idx >= 0, `clipped line stem not found in full render: ${lastLine}`);
+    const nextChar = fullRender[idx + stem.length];
+    assert.ok(!nextChar || /\s/.test(nextChar), `renderHandoff body clipped mid-word: ${lastLine}`);
+  }
+});

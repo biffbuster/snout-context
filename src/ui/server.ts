@@ -1143,7 +1143,7 @@ function projectApi(root: string, opts: UiOptions) {
     } catch { throw new HttpError(409,"Patch changed or cannot be shared safely. Check the files and request a fresh review."); }
     const check=work.check;
     if (action==="verify" && (!check?.passed || check.exit!==0 || check.failed || check.digest!==patch.digest))
-      throw new HttpError(409,"No passing test evidence matches these changes. Run node --test after the last edit.");
+      throw new HttpError(409,"No passing test evidence matches these changes. After the last edit, finish with a supported test command (node --test, go test, vitest run, pytest or cargo test).");
     const attachment=applying ? work.feedback! : diff;
     const fingerprint=createHash("sha256").update(JSON.stringify([thread.id,thread.turns.length,last.postHandoffId,
       last.sessionId,patch.digest,action,attachment])).digest("hex");

@@ -1,3 +1,4 @@
+import { cleanTestOutput, goTestCounts, vitestCounts } from "../util/test-evidence.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -56,18 +57,69 @@ export function reviewPatch(root:string, cfg:Config, files:string[], index:strin
 }
 
 // Only count a simple test invocation, never a shell pipeline, an echo or the agent's prose.
-function testRun(item: Record<string,unknown>): TestRun | undefined {
+const SAFE_ARGS = "(?: [\\w./:@=+-]+)*";
+const NODE_TEST_CMD = new RegExp(`^node --test${SAFE_ARGS}$`);
+const GO_TEST_CMD = new RegExp(`^go test${SAFE_ARGS}$`);
+const VITEST_RUN_CMD = new RegExp(`^(?:(?:npx|pnpm(?: exec)?|yarn|bunx) )?vitest run${SAFE_ARGS}$`);
+const PYTEST_CMD = new RegExp(`^(?:pytest|python3? -m pytest)${SAFE_ARGS}$`);
+const CARGO_TEST_CMD = new RegExp(`^cargo test${SAFE_ARGS}$`);
+
+export function testRun(item: Record<string,unknown>): TestRun | undefined {
   if (typeof item.command !== "string" || !Number.isInteger(item.exit_code)) return;
   const raw = item.command.trim();
-  const command = raw.match(/^"[^"]*[\\/]pwsh(?:\.exe)?" (?:-NoProfile )?-Command (['"])([^'"\r\n]+)\1$/i)?.[2]
-    ?? raw.match(/^(?:\/[\w./-]+\/)?(?:ba|z)?sh -lc (['"])([^'"\r\n]+)\1$/)?.[2] ?? raw;
-  if (!/^node --test(?: [\w./-]+)*$/.test(command) || command.length > 240) return;
-  const output = String(item.aggregated_output ?? "").replace(/\x1b\[[0-9;]*m/g,"");
-  const count = (key:string) => Number(output.match(new RegExp("^(?:ℹ|#) "+key+" (\\d+)\\s*$","m"))?.[1] ?? 0);
-  const failed = count("fail")+count("cancelled");
-  const passed = count("pass");
-  const complete = /^(?:ℹ|#) fail \d+\s*$/m.test(output) && count("tests") === passed + failed;
-  return { command,exit:Number(item.exit_code),failed,passed:complete ? passed : 0 };
+  const command = (
+    raw.match(/^(?:"[^"]*[\\/](?:pwsh|powershell)(?:\.exe)?"|(?:pwsh|powershell)(?:\.exe)?) (?:-NoProfile )?-Command (['"])([^'"\r\n]+)\1$/i)?.[2]
+    ?? raw.match(/^(?:\/[\w./-]+\/)?(?:ba|z)?sh -lc (['"])([^'"\r\n]+)\1$/)?.[2]
+    ?? raw
+  ).trim();
+  if (!command || command.length > 240) return;
+
+  const exit = Number(item.exit_code);
+  const output = cleanTestOutput(String(item.aggregated_output ?? ""));
+
+  if (NODE_TEST_CMD.test(command)) {
+    if (/(?:^| )(?:-[epr]|--eval|--print|--require|--import)(?:=|$| )/.test(command)) return;
+    const count = (key: string) => Number(output.match(new RegExp("^(?:ℹ|#) " + key + " (\\d+)\\s*$", "m"))?.[1] ?? 0);
+    const failed = count("fail") + count("cancelled");
+    const passed = count("pass");
+    const complete = /^(?:ℹ|#) fail \d+\s*$/m.test(output) && count("tests") === passed + failed;
+    return { command, exit, failed, passed: complete ? passed : 0 };
+  }
+
+  if (GO_TEST_CMD.test(command)) {
+    if (/(?:^| )-exec(?:=|$| )/.test(command) || /(?:^| )-json(?:$| )/.test(command)) return;
+    return { command, exit, ...goTestCounts(output) };
+  }
+
+  if (VITEST_RUN_CMD.test(command)) {
+    return { command, exit, ...vitestCounts(output) };
+  }
+
+  if (PYTEST_CMD.test(command)) {
+    const summaryMatches = [...output.matchAll(/^(?:=+\s+)?((?:\d+\s+(?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:,\s+)?)+)\s+in\s+\d+(?:\.\d+)?s(?:\s+\([^)]+\))?(?:\s+=+)?\s*$/gm)];
+    const summary = summaryMatches.at(-1)?.[1] ?? "";
+    const passed = Number(summary.match(/\b(\d+)\s+passed\b/)?.[1] ?? 0);
+    const sumFailed = Number(summary.match(/\b(\d+)\s+failed\b/)?.[1] ?? 0) + Number(summary.match(/\b(\d+)\s+errors?\b/)?.[1] ?? 0);
+    const interrupted = Number(output.match(/Interrupted:\s*(\d+)\s+errors?\b/i)?.[1] ?? 0);
+    const failedLines = (output.match(/^FAILED\s+\S+/gm) ?? []).length;
+    const failed = Math.max(sumFailed, interrupted, failedLines);
+    return { command, exit, failed, passed: summary ? passed : 0 };
+  }
+
+  if (CARGO_TEST_CMD.test(command)) {
+    const results = [...output.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; \d+ ignored(?:; \d+ measured; \d+ filtered out)?(?:; finished in \d+(?:\.\d+)?s)?\s*$/gm)];
+    let passed = 0, failed = 0, malformed = false;
+    for (const m of results) {
+      const status = m[1], p = Number(m[2]), f = Number(m[3]);
+      if (status === "ok" && f > 0) malformed = true;
+      passed += p;
+      failed += status === "FAILED" ? Math.max(1, f) : f;
+    }
+    if (malformed || /^error(?:\[E\d+\])?:/m.test(output)) failed = Math.max(failed, 1);
+    return { command, exit, failed, passed: results.length && !malformed ? passed : 0 };
+  }
+
+  return;
 }
 
 export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
@@ -124,7 +176,7 @@ export function observeEdits(root:string, cfg:Config, previous?:PatchRef) {
     if (!patch) return {state:"unverified",message:"Cannot isolate this edit. Check pre-existing changes, sensitive files or the 12 KB diff limit."};
     if (check && (check.exit!==0 || check.failed)) return {state:"failed",patch,check,message:"Test command failed."};
     if (!check?.passed || check.digest!==patch.digest)
-      return {state:"changed",patch,check,message:"Changes detected. No passing Node test run confirmed for this patch."};
+      return {state:"changed",patch,check,message:"Changes detected. No passing test run confirmed for this patch."};
     return {state:"changed",patch,check,message:check.passed+" tests passed at run time."};
   }
   return {observe,finish};

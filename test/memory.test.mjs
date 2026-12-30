@@ -262,6 +262,40 @@ test("go test: a passing run is how tests run here, and a failing package anywhe
   assert.ok(red.test && !PASSED(red.test.result), `a later ok line does not hide the failure: ${red.test?.result}`);
 });
 
+test("session facts require complete Go and Vitest evidence before recording a passing run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "snout-transcript-"));
+  const file = join(dir, "t.jsonl");
+  const facts = (...runs) => {
+    const rows = runs.flatMap(([command, content, exitCode = 0], i) => {
+      const output = result(String(i), content);
+      output.message.content[0].exitCode = exitCode;
+      return [use(String(i), "Bash", { command }), output];
+    });
+    writeFileSync(file, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    return sessionFacts(file, dir);
+  };
+  const go = "go test -run TestMissing ./...";
+  const files = " Test Files  1 passed (1)\n      Tests  ";
+  const skipped = ["go test -v ./...", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tapp/pkg\t0.2s\n"];
+  const incomplete = ["vitest run", files + "1 passed (8)\n"];
+  for (const run of [[go, "ok  \tapp/pkg\t0.4s [no tests to run]\n"], [go, "ok  \tapp/pkg\t(cached) [no tests to run]\n"], skipped, incomplete]) {
+    const f = facts(run);
+    assert.deepEqual(f.verifiedCommands, [], run[1]);
+    assert.equal(f.test, undefined, "an inconclusive run is neither a pass nor a failure");
+  }
+  for (const run of [["go test -v ./...", "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tapp/pkg\t0.2s\n"],
+    ["vitest run", files + "1 passed | 7 skipped (8)\n"]]) {
+    const f = facts(run);
+    assert.equal(f.verifiedCommands[0]?.command, run[0]);
+    assert.ok(PASSED(f.test.result));
+    const failed = facts([...run, 1], skipped, incomplete);
+    assert.deepEqual(failed.verifiedCommands, []);
+    assert.equal(failed.test?.command, run[0]);
+    assert.ok(!PASSED(failed.test.result));
+    assert.equal(failed.recovered, undefined);
+  }
+});
+
 test("a missing program in cmd.exe or PowerShell is a missing tool; a failed Python import is marked as one", () => {
   const dir = mkdtempSync(join(tmpdir(), "snout-win-"));
   const file = join(dir, "t.jsonl");
