@@ -622,7 +622,7 @@ function insideDoubleQuotes(line: string, marker: string): boolean {
 }
 
 /** Vendor directory names that mean third-party code only as a repository's top-level folder. */
-const ROOT_VENDOR_DIRS = ["deps"];
+const ROOT_VENDOR_DIRS = ["deps", "third_party", "3rdparty"];
 
 function firstSegmentMatch(rel: string, dirs: readonly string[]): string | null {
   const segments = rel.split("/");

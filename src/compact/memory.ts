@@ -14,6 +14,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { codexRows } from "./codex.js";
 import { readAntigravityTranscript } from "./antigravity.js";
 import { readGeminiTranscript } from "./gemini.js";
+import { cleanTestOutput, goTestCounts, vitestCounts } from "../util/test-evidence.js";
 
 const TAIL_BYTES = 16 * 1024 * 1024;
 const HEAD_BYTES = 2 * 1024 * 1024;
@@ -453,10 +454,11 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         const runs = module && new RegExp(`(?:^|[\\s;&|(])(?:-m\\s+)?${n.replace(/[.]/g, "\\.")}\\b`).test(command.replace(/"[^"]*"|'[^']*'/g, ""));
         facts.missing = [{ name: n, evidence: oneLine(m[0], 80), ...(module && !runs ? { module } : {}) }, ...facts.missing.filter((x) => x.name !== n)];
       }
-      const runner = !missing && RAN.test(out) ? testCommand(command, projectDir) : undefined;
+      const report = /\b(?:go test|vitest run)\b/.test(command) ? cleanTestOutput(out) : out;
+      const runner = !missing && RAN.test(report) ? testCommand(command, projectDir) : undefined;
       let verdict = "";
       if (runner) {
-        const lines = out.split("\n").map((l) => l.trim()).filter(Boolean);
+        const lines = report.split("\n").map((l) => l.trim()).filter(Boolean);
         verdict = [...lines].reverse().find((l) => RAN.test(l)) ?? "";
         // tox and unittest end on a line without a count ("py312: OK", "OK"): keep the count line with it.
         const counted = [...lines].reverse().find((l) => COUNTED.test(l));
@@ -465,8 +467,15 @@ function factsFromClaudeRows(lines: Iterable<string>, projectDir: string, first?
         const failed = out.match(/^\s*[#ℹ]?\s*fail\s+[1-9]\d*\s*$/m);
         if (failed && verdict && !verdict.includes(failed[0].trim())) verdict = `${verdict} · ${failed[0].trim()}`;
         if (verdict && !/FAIL/.test(verdict) && GO_FAIL.test(out)) verdict = `${verdict} · FAIL`;
-        if (verdict && failedProcess && PASSED(verdict)) verdict += " · FAIL";
-        facts.test = { command: oneLine(runner, 200), result: oneLine(verdict, 120) };
+        // A final "ok" or "passed" line can hide skipped tests or partial output.
+        // Leave the last real result intact when this run cannot be confirmed.
+        const counts = /\bgo test\b/.test(runner) ? goTestCounts(report)
+          : /\bvitest run\b/.test(runner) ? vitestCounts(report) : undefined;
+        if (counts && PASSED(verdict)) {
+          if (counts.failed || failedProcess) verdict = "FAIL · " + verdict;
+          else if (!counts.passed) verdict = "";
+        } else if (verdict && failedProcess && PASSED(verdict)) verdict += " · FAIL";
+        if (verdict) facts.test = { command: oneLine(runner, 200), result: oneLine(verdict, 120) };
       }
       const kind = profileRunKind(command, projectDir);
       if (kind && !failedProcess && !SLOW.test(out) && (kind === "test" ? !!runner && PASSED(verdict) : codes.includes(0))) {

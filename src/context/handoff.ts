@@ -125,7 +125,10 @@ const safeRel = (path: string) => !!path && !/^(?:[A-Za-z]:|\/)/.test(path) && !
 const isHash = (value: unknown): value is string => typeof value === "string" && /^(?:[a-f0-9]{16}|[a-f0-9]{64})$/i.test(value);
 const cleanText = (text: string, max: number) => safeText(scrub(text), max);
 // Sanitize the evidence at capture and display. The renderer owns the excerpt budget.
-const cleanFinding = (text: string) => cleanText(text, text.length).trim();
+const cleanFinding = (text: string) => {
+  const scrubbed = scrub(text);
+  return safeText(scrubbed, scrubbed.length).trim();
+};
 
 /** Scrub and sanitize text, collapsing prose whitespace and trimming cleanly at a sentence or word end instead of head…tail slicing. */
 function clipEnd(text: string, max: number): string {
@@ -134,9 +137,11 @@ function clipEnd(text: string, max: number): string {
   const slice = clean.slice(0, Math.max(1, max - 1));
   const sentenceEnds = [...slice.matchAll(/[.!?](?=\s|$)/g)];
   const lastSentence = sentenceEnds.at(-1);
-  if (lastSentence && lastSentence.index + 1 >= max * 0.55) {
+  const afterSentence = lastSentence ? clean[lastSentence.index + 1] : undefined;
+  if (lastSentence && lastSentence.index + 1 >= max * 0.55 && (!afterSentence || /\s/.test(afterSentence))) {
     return slice.slice(0, lastSentence.index + 1).trimEnd();
   }
+  if (!clean[slice.length] || /\s/.test(clean[slice.length]!)) return slice.trimEnd() + "…";
   const wordEnd = slice.search(/\s+\S*$/);
   return (wordEnd > max * 0.4 ? slice.slice(0, wordEnd) : slice).trimEnd() + "…";
 }
@@ -536,15 +541,15 @@ export function writeHandoff(projectDir: string, snoutDir: string, input: Handof
     ...(input.testStatus?.command
       ? {
           testStatus: {
-            command: cleanText(input.testStatus.command, 200),
-            result: cleanText(input.testStatus.result ?? "", 200),
+            command: clipEnd(input.testStatus.command, 200),
+            result: clipEnd(input.testStatus.result ?? "", 200),
             passed: Boolean(input.testStatus.passed),
           },
         }
       : {}),
-    unresolvedErrors: cleanList(input.unresolvedErrors, 6, 260),
-    openTasks: cleanList(input.openTasks, 12, 240),
-    ...(input.blockers?.length ? { blockers: cleanList(input.blockers, 6, 240) } : {}),
+    unresolvedErrors: cleanEndList(input.unresolvedErrors, 6, 260),
+    openTasks: cleanEndList(input.openTasks, 12, 240),
+    ...(input.blockers?.length ? { blockers: cleanEndList(input.blockers, 6, 240) } : {}),
     decisions,
     ...(input.agentSteps?.length ? { agentSteps: cleanEndList(input.agentSteps, 8, 600) } : {}),
     triedAndFailed: cleanList(input.triedAndFailed, 10, 260),
@@ -758,10 +763,14 @@ export function handoffView(loaded: LoadedHandoff, projectDir: string, cfg?: Con
     hardConstraints: cleanList(packet.hardConstraints, compact ? 6 : 12, compact ? 200 : 320),
     changedFiles: packet.changedFiles.filter((file) => allowed.has(file.path)).slice(0, compact ? 8 : 40)
       .map(({ path, sha256 }) => ({ path: cleanText(path, 100), sha256: isHash(sha256) ? sha256 : undefined })),
-    testStatus: packet.testStatus && { command: cleanText(packet.testStatus.command, 100), result: cleanText(packet.testStatus.result, 100), passed: !!packet.testStatus.passed },
-    unresolvedErrors: cleanList(packet.unresolvedErrors, compact ? 2 : 6, compact ? 120 : 260),
-    openTasks: cleanList(packet.openTasks, compact ? 3 : 12, compact ? 120 : 240),
-    ...(packet.blockers?.length ? { blockers: cleanList(packet.blockers, compact ? 3 : 6, compact ? 120 : 240) } : {}),
+    testStatus: packet.testStatus && {
+      command: clipEnd(packet.testStatus.command, compact ? 100 : 200),
+      result: clipEnd(packet.testStatus.result, compact ? 100 : 200),
+      passed: !!packet.testStatus.passed,
+    },
+    unresolvedErrors: cleanEndList(packet.unresolvedErrors, compact ? 2 : 6, compact ? 120 : 260),
+    openTasks: cleanEndList(packet.openTasks, compact ? 3 : 12, compact ? 120 : 240),
+    ...(packet.blockers?.length ? { blockers: cleanEndList(packet.blockers, compact ? 3 : 6, compact ? 120 : 240) } : {}),
     ...(packet.agentSteps?.length ? { agentSteps: cleanEndList(packet.agentSteps, compact ? 6 : 8, compact ? 520 : 600) } : {}),
     decisions: packet.decisions.slice(0, compact ? 6 : 12).map((d) => ({ text: cleanText(d.text, compact ? 520 : 600), files: d.files?.filter((path) => allowed.has(path)).map((path) => cleanText(path, 100)) })),
     triedAndFailed: cleanList(packet.triedAndFailed, compact ? 2 : 10, compact ? 120 : 260),
@@ -1120,6 +1129,23 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     if (width < 3) return "";
     return new TextDecoder().decode(Buffer.from(text).subarray(0, width - 3), { stream: true }) + "…";
   };
+  const clipWord = (text: string, width: number) => {
+    if (width < 1) return "";
+    if (size(text) <= width) return text;
+    const cut = clip(text, width);
+    if (!cut.endsWith("…")) return cut;
+    const body = cut.slice(0, -1);
+    const nextCh = text[body.length];
+    if (!nextCh || /\s/.test(nextCh)) return body.trimEnd() + "…";
+    const lastNl = body.lastIndexOf("\n");
+    const tailLine = lastNl >= 0 ? body.slice(lastNl + 1) : body;
+    const wb = tailLine.search(/[ \t]+\S*$/);
+    if (wb > 0 && wb >= tailLine.length * 0.4) {
+      const trimmed = (lastNl >= 0 ? body.slice(0, lastNl + 1) : "") + tailLine.slice(0, wb);
+      return trimmed.trimEnd() + "…";
+    }
+    return body.trimEnd() + "…";
+  };
   // Keep pending work ahead of historical turn excerpts. Leave room for
   // decisions even when a long checklist will not fit the bounded brief.
   const priorityLines: string[] = [];
@@ -1132,7 +1158,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
       const items = [...(packet.blockers ?? []), ...packet.openTasks];
       const width = Math.floor((pendingBudget - size(note)) / items.length) - 1;
       if (width >= 28) {
-        items.forEach((item, i) => priorityLines.push(clip((i < (packet.blockers?.length ?? 0) ? "- Blocker: " : "- Next: ") + item, width)));
+        items.forEach((item, i) => priorityLines.push(clipWord((i < (packet.blockers?.length ?? 0) ? "- Blocker: " : "- Next: ") + item, width)));
       }
       priorityLines.push(note);
     }
@@ -1152,7 +1178,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
   // Keep the request and its constraints ahead of provisional implementation advice.
   if (resume && hasHistory && !review) priorityLines.push(`- It was asked: "${ask}"`);
   if (resume?.review) {
-    priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clip(cleanFinding(resume.review), 240)}\``);
+    priorityLines.push(`- Review excerpt (unverified, ${packet.id}_review): \`${clipWord(cleanFinding(resume.review), 240)}\``);
   }
   let renderedStructured = false;
   if (packet.evidence && (packet.evidence.verdict || packet.evidence.rootCause)) {
@@ -1236,14 +1262,14 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     const objCap = detailLines.length ? 260 : 880;
     const objBudget = Math.min(objCap, bodyBudget - fixedSize - size('\n- It was asked: ""') - ellipsisMargin);
     if (objective && objBudget >= 32) {
-      renderedLines = [headLine, ...priorityLines, `- It was asked: "${clip(ask, objBudget)}"`, ...detailLines];
+      renderedLines = [headLine, ...priorityLines, `- It was asked: "${clipWord(ask, objBudget)}"`, ...detailLines];
     } else if (fixedSize + ellipsisMargin <= bodyBudget) {
       renderedLines = [headLine, ...priorityLines, ...detailLines];
     } else {
       renderedLines = [headLine, ...priorityLines];
     }
   }
-  let body = clip(renderedLines.join("\n"), bodyBudget);
+  let body = clipWord(renderedLines.join("\n"), bodyBudget);
   if (resume && body.endsWith("…")) {
     const lastNl = body.lastIndexOf("\n");
     if (lastNl > 0) {
@@ -1267,7 +1293,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     const dirty = packet.changedFiles.filter((f) => resume.dirty.has(normRel(f.path)));
     const files = dirty.length ? dirty : packet.changedFiles;
     const label = dirty.length ? "Its changes not committed yet" : "Changed files";
-    tail = clip(`\n- ${label}: ${files.map((f) => f.path).join(", ")}`, Math.min(105, reserve));
+    tail = clipWord(`\n- ${label}: ${files.map((f) => f.path).join(", ")}`, Math.min(105, reserve));
   }
   if (drift && (drift.branchChanged || drift.commitChanged || drift.driftedFiles.length > 0)) {
     const warns: string[] = [];
@@ -1277,7 +1303,7 @@ export function renderHandoff(packet: HandoffPacket, drift?: HandoffDrift, maxCh
     const files = drift.driftedFiles.map((f) => `${safeText(f.path, 100)} [${f.reason} since handoff]`);
     const decisions = drift.driftedDecisions.length ? " [related file drifted — re-verify]" : "";
     const warning = `\n- Drift warning: ${warns.join("; ")}.${decisions}${files.length ? ` ${files.join(", ")}` : ""}`;
-    tail += clip(warning, reserve - size(tail));
+    tail += clipWord(warning, reserve - size(tail));
   }
 
   // Select the evidence first. A range hint may use spare space only.
