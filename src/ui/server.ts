@@ -14,6 +14,7 @@ import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.
 import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
 import { recoveryPreview, reviewPatch, type PatchRef } from "../harness/review.js";
 import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
+import { AGENT_CAPABILITIES } from "../harness/agents.js";
 import { routeInProject } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
 import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
@@ -64,7 +65,8 @@ const PRESETS = {
   antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
   gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
 };
-const PROJECT_HARNESSES: ProjectHarness[] = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"];
+const PROJECT_HARNESSES = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"] as const;
+type SetupHarness = (typeof PROJECT_HARNESSES)[number];
 const SETUP_PRESETS = [
   { id: "smart-auto", name: "Smart Auto (Recommended)", description: "Fast for lookups and quick edits, balanced for coding and handoffs, deep for architecture and debugging." },
   { id: "max-savings", name: "Max Savings", description: "Fast models by default, with context gating to keep bulky reads out." },
@@ -504,13 +506,13 @@ function projectApi(root: string, opts: UiOptions) {
     "POST /api/onboarding/connect": (body, _url, cfg, safe) => {
       confirmed(body);
       if (body.agents !== undefined && (!Array.isArray(body.agents) || body.agents.length > 6 ||
-        !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent as ProjectHarness)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
+        !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent as SetupHarness)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
       if (body.preset !== undefined && !SETUP_PRESETS.some((p) => p.id === body.preset)) throw new HttpError(400, "Choose Smart Auto, Max Savings or Always Frontier.");
       if (body.mode !== undefined && body.mode !== "observe" && body.mode !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
       if (body.refreshProfile !== undefined && typeof body.refreshProfile !== "boolean") throw new HttpError(400, "refreshProfile must be a boolean.");
       const { file, previous } = configRecord(safe);
       const info = onboarding(cfg, safe);
-      const agents = [...new Set((body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent)) as ProjectHarness[])];
+      const agents = [...new Set((body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent)) as SetupHarness[])];
       const preset = body.preset ?? "smart-auto";
       const mode = (body.mode ?? (preset === "smart-auto" ? cfg.mode : "enforce")) as Config["mode"];
       const routeProfiles = modelProfiles(cfg.routeProfiles ?? {}, false);
@@ -915,7 +917,7 @@ function projectApi(root: string, opts: UiOptions) {
         ...(typeof cohort.recordedAt === "string" && Number.isFinite(Date.parse(cohort.recordedAt)) ? { recordedAt: cohort.recordedAt } : {}) }
         : { status: "local" as const } };
   }
-  function workspaceConnect(agent: ProjectHarness, cfg: Config, mode: Config["mode"], dryRun = false) {
+  function workspaceConnect(agent: SetupHarness, cfg: Config, mode: Config["mode"], dryRun = false) {
     const bin = opts.bin ?? fileURLToPath(new URL("./snout.mjs", import.meta.url));
     const hooked = agent !== "claude" && agent !== "vscode";
     const files = [
@@ -1174,7 +1176,7 @@ function projectApi(root: string, opts: UiOptions) {
     let agent = body.agent as HarnessAgent | "auto";
     let routed: Record<string, unknown> | undefined;
     if (agent === "auto") {
-      const installed = HARNESS_AGENTS.filter((a) => turnBin(a));
+      const installed = HARNESS_AGENTS.filter((a) => AGENT_CAPABILITIES[a].auto && turnBin(a));
       if (!installed.length) throw new HttpError(400, "Install Claude Code, Codex, or the Antigravity CLI to chat.");
       const established = installed.filter((a) => a !== "antigravity");
       const available = established.length ? established : installed;
@@ -1185,7 +1187,7 @@ function projectApi(root: string, opts: UiOptions) {
       let quotaReason: string | null = null;
       const quotas = readProviderQuotas({ roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots });
       const lowQuotaOf = (a: HarnessAgent) => {
-        const q = quotas[a];
+        const q = a === "codex" ? quotas.codex : a === "antigravity" ? quotas.antigravity : undefined;
         if (!q) return null;
         const wins = [
           q.primary && !q.primary.resetPassed ? { remainingPct: q.primary.remainingPct, label: q.primary.windowMinutes >= 1440 ? "7d" : Math.round(q.primary.windowMinutes / 60) + "h" } : null,
@@ -1196,7 +1198,7 @@ function projectApi(root: string, opts: UiOptions) {
       const low = lowQuotaOf(agent);
       if (low) {
         const alt = installed.find((a) => a !== agent && !lowQuotaOf(a));
-        const labelOf = (a: HarnessAgent) => a === "claude" ? "Claude" : a === "codex" ? "Codex" : "Antigravity";
+        const labelOf = (a: HarnessAgent) => AGENT_CAPABILITIES[a].label;
         if (alt) {
           const prevAgent = agent;
           agent = alt;
@@ -1207,12 +1209,16 @@ function projectApi(root: string, opts: UiOptions) {
           quotaReason = `${labelOf(agent)} ${low.label} limit is at ${low.remainingPct}% left — stepped down to ${tier} tier to stretch quota.`;
         }
       }
-      const configured = cfg.routeProfiles?.[agent]?.[tier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][tier]);
+      const autoProfile = agent === "grok" ? undefined : cfg.routeProfiles?.[agent];
+      const preset = agent === "antigravity" || agent === "grok" ? undefined : PRESETS[agent][tier];
+      const configured = autoProfile?.[tier]?.trim() || preset;
       model = configured && SEND_MODEL.test(configured) ? configured : undefined;
       routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null, quotaReason };
-    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose Claude, Codex, Antigravity, or Auto.");
-    if (!model && effortTier) {
-      const configured = cfg.routeProfiles?.[agent]?.[effortTier]?.trim() || (agent === "antigravity" ? undefined : PRESETS[agent][effortTier]);
+    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose an available coding agent or Auto.");
+    if (!model && effortTier && AGENT_CAPABILITIES[agent].model) {
+      const manualProfile = agent === "grok" ? undefined : cfg.routeProfiles?.[agent];
+      const preset = agent === "antigravity" || agent === "grok" ? undefined : PRESETS[agent][effortTier];
+      const configured = manualProfile?.[effortTier]?.trim() || preset;
       if (configured && SEND_MODEL.test(configured)) model = configured;
     }
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);

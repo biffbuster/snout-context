@@ -2,10 +2,10 @@
 var __toBinaryNode = Uint8Array.fromBase64 || ((base64) => new Uint8Array(Buffer.from(base64, "base64")));
 
 // src/cli.ts
-import { existsSync as existsSync31, lstatSync as lstatSync10, mkdirSync as mkdirSync24, readdirSync as readdirSync13, readFileSync as readFileSync36, readSync as readSync8, realpathSync as realpathSync19, renameSync as renameSync4, rmSync as rmSync7, statSync as statSync29, writeFileSync as writeFileSync5, writeSync } from "node:fs";
+import { existsSync as existsSync31, lstatSync as lstatSync10, mkdirSync as mkdirSync24, readdirSync as readdirSync13, readFileSync as readFileSync36, readSync as readSync8, realpathSync as realpathSync19, renameSync as renameSync4, rmSync as rmSync8, statSync as statSync29, writeFileSync as writeFileSync6, writeSync } from "node:fs";
 import { createHash as createHash19, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
-import { spawn as spawn4, spawnSync as spawnSync8 } from "node:child_process";
-import { basename as basename14, dirname as dirname21, isAbsolute as isAbsolute18, join as join45, relative as relative17, resolve as resolve30 } from "node:path";
+import { spawn as spawn5, spawnSync as spawnSync8 } from "node:child_process";
+import { basename as basename14, dirname as dirname21, isAbsolute as isAbsolute18, join as join46, relative as relative17, resolve as resolve31 } from "node:path";
 import { homedir as homedir9 } from "node:os";
 
 // src/config.ts
@@ -1131,14 +1131,14 @@ function readTranscriptUsage(text3) {
     } catch {
       continue;
     }
-    const usage = obj?.message?.usage;
-    if (!usage) continue;
+    const usage2 = obj?.message?.usage;
+    if (!usage2) continue;
     const id = obj.requestId || obj.uuid || `${byRequest.size}`;
     const rec = {
-      input: usage.input_tokens || 0,
-      create: usage.cache_creation_input_tokens || 0,
-      read: usage.cache_read_input_tokens || 0,
-      output: usage.output_tokens || 0
+      input: usage2.input_tokens || 0,
+      create: usage2.cache_creation_input_tokens || 0,
+      read: usage2.cache_read_input_tokens || 0,
+      output: usage2.output_tokens || 0
     };
     const prev = byRequest.get(id);
     if (!prev || rec.output >= prev.output) byRequest.set(id, rec);
@@ -1640,8 +1640,8 @@ function splitGrepOutput(text3, cwd, searchPath) {
     isFileCache.set(p, ok);
     return ok;
   };
-  const resolve31 = (p) => isAbsolute5(p) ? p : join5(cwd, p);
-  const single = searchPath && isFile(resolve31(searchPath)) ? resolve31(searchPath) : null;
+  const resolve32 = (p) => isAbsolute5(p) ? p : join5(cwd, p);
+  const single = searchPath && isFile(resolve32(searchPath)) ? resolve32(searchPath) : null;
   const lines = text3.split("\n");
   lines.forEach((line, i) => {
     const bytes = Buffer.byteLength(line) + 1;
@@ -1649,17 +1649,17 @@ function splitGrepOutput(text3, cwd, searchPath) {
       rest += bytes;
       return;
     }
-    const owner = ownerOf(line, resolve31, isFile) ?? single;
+    const owner = ownerOf(line, resolve32, isFile) ?? single;
     if (owner) files.set(owner, (files.get(owner) ?? 0) + bytes);
     else rest += bytes;
   });
   return { files, rest };
 }
-function ownerOf(line, resolve31, isFile) {
+function ownerOf(line, resolve32, isFile) {
   for (let i = 1; i < line.length && i < 1024; i++) {
     const c = line[i];
     if (c !== ":" && c !== "-") continue;
-    const abs = resolve31(line.slice(0, i));
+    const abs = resolve32(line.slice(0, i));
     if (isFile(abs)) return abs;
   }
   return null;
@@ -2530,7 +2530,7 @@ var HARNESS_MARKERS = {
 };
 var projectHarness = (name) => {
   const canonical = name === "agy" ? "antigravity" : name === "claude-code" ? "claude" : name;
-  return canonical && Object.hasOwn(HARNESS_MARKERS, canonical) ? canonical : void 0;
+  return canonical === "grok" || canonical && Object.hasOwn(HARNESS_MARKERS, canonical) ? canonical : void 0;
 };
 function detectHarnesses(projectDir, env = process.env) {
   return Object.keys(HARNESS_MARKERS).flatMap((agent) => {
@@ -3281,7 +3281,7 @@ function auditContext(projectDir, opts = {}) {
       return new Set(String(e.stdout ?? "").split("\n").filter(Boolean));
     }
   };
-  const usage = opts.noUsage || opts.projectOnly ? { reads: /* @__PURE__ */ new Map(), skills: /* @__PURE__ */ new Map(), commands: /* @__PURE__ */ new Map(), agents: /* @__PURE__ */ new Map(), writes: /* @__PURE__ */ new Set(), codex: [], sources: [] } : collectUsage(dir, days, home, opts.ledger);
+  const usage2 = opts.noUsage || opts.projectOnly ? { reads: /* @__PURE__ */ new Map(), skills: /* @__PURE__ */ new Map(), commands: /* @__PURE__ */ new Map(), agents: /* @__PURE__ */ new Map(), writes: /* @__PURE__ */ new Set(), codex: [], sources: [] } : collectUsage(dir, days, home, opts.ledger);
   const history = opts.noGit ? { files: /* @__PURE__ */ new Map(), ever: void 0 } : gitAuthorship(dir);
   const git4 = history.files;
   const now = Date.now();
@@ -3308,14 +3308,14 @@ function auditContext(projectDir, opts = {}) {
     const perSession = kind === "always" ? tokens : kind === "described" ? estimateTokens(Buffer.byteLength(desc), "x.md") : 0;
     let use;
     const id = (fm.name || (f.role === "skill" ? basename4(dirname7(f.abs)) : basename4(f.abs).replace(MD, ""))).toLowerCase();
-    if (f.role === "skill") use = usage.skills.get(id) ?? usage.skills.get(basename4(dirname7(f.abs)).toLowerCase());
-    else if (f.role === "command") use = usage.commands.get(relative4(join9(dirname7(f.abs).split(`${sep2}commands`)[0], "commands"), f.abs).replace(MD, "").split(sep2).join(":").toLowerCase()) ?? usage.commands.get(id);
-    else if (f.role === "agent") use = usage.agents.get(id);
-    if (f.plugin && !use && f.role !== "agent") use = usage.commands.get(`${f.plugin.toLowerCase()}:${id}`) ?? (f.role === "skill" ? usage.commands.get(id) : void 0);
-    const read2 = usage.reads.get(f.abs);
+    if (f.role === "skill") use = usage2.skills.get(id) ?? usage2.skills.get(basename4(dirname7(f.abs)).toLowerCase());
+    else if (f.role === "command") use = usage2.commands.get(relative4(join9(dirname7(f.abs).split(`${sep2}commands`)[0], "commands"), f.abs).replace(MD, "").split(sep2).join(":").toLowerCase()) ?? usage2.commands.get(id);
+    else if (f.role === "agent") use = usage2.agents.get(id);
+    if (f.plugin && !use && f.role !== "agent") use = usage2.commands.get(`${f.plugin.toLowerCase()}:${id}`) ?? (f.role === "skill" ? usage2.commands.get(id) : void 0);
+    const read2 = usage2.reads.get(f.abs);
     if (read2) use = use ? [use[0] + read2[0], read2[1] > use[1] ? read2[1] : use[1]] : read2;
-    if (f.scope === "project" && usage.codex.length) {
-      for (const [t, ts] of usage.codex) if (t.includes(rel)) use = use ? [use[0] + 1, ts > use[1] ? ts : use[1]] : [1, ts];
+    if (f.scope === "project" && usage2.codex.length) {
+      for (const [t, ts] of usage2.codex) if (t.includes(rel)) use = use ? [use[0] + 1, ts > use[1] ? ts : use[1]] : [1, ts];
     }
     const g = f.scope === "project" ? git4.get(rel) : void 0;
     const created = new Date(g?.first ?? st.mtimeMs).toISOString();
@@ -3331,7 +3331,7 @@ function auditContext(projectDir, opts = {}) {
       perSession,
       uses: kind === "always" || opts.noUsage || opts.projectOnly ? null : use?.[0] ?? 0,
       lastUsed: use?.[1] ?? null,
-      author: authorOf(g, usage.writes.has(f.abs)),
+      author: authorOf(g, usage2.writes.has(f.abs)),
       created,
       flags: [],
       savePerSession: 0,
@@ -3453,7 +3453,7 @@ function auditContext(projectDir, opts = {}) {
   }
   crossHarnessDuplicates.sort((a, b) => b.overlap - a.overlap || a.a.localeCompare(b.a) || a.b.localeCompare(b.b));
   files.sort((a, b) => b.savePerSession - a.savePerSession || b.flags.length - a.flags.length || b.perSession - a.perSession || b.tokens - a.tokens);
-  return { projectDir: dir, days, files, conflictCandidates: conflictCandidates.slice(0, 12), crossHarnessDuplicates, sources: usage.sources };
+  return { projectDir: dir, days, files, conflictCandidates: conflictCandidates.slice(0, 12), crossHarnessDuplicates, sources: usage2.sources };
 }
 var when = (iso) => iso ? iso.slice(0, 10) : "never";
 var AGENT_NAMES = { claude: "Claude Code", codex: "Codex", cursor: "Cursor", copilot: "Copilot", gemini: "Gemini CLI", antigravity: "Antigravity", windsurf: "Windsurf", cline: "Cline" };
@@ -10474,11 +10474,13 @@ function summarizeRouteOutcomes(outcomes) {
 }
 
 // src/context/route.ts
+var SCAN = /\b(?:bulk scan|inventory of|enumerate|catalog|list all|scan (?:the |every |all )?(?:repo\w*|files?|worktree\w*))\b|(?:^\s*|\b(?:please|you|then)\s+)inventory(?=\s|$)/i;
+var REFACTOR_ACTION = /(?:^\s*|[\n,;:][ \t]*|(?:[.!?]|\b(?:and|then|please|you))\s+)(?:(?:perform|do) (?:a )?)?(?:cross[- ]service |multi[- ]file )?(?:refactor|migrate|extract|restructure|rename across)\b/i;
 var RULES2 = [
   { shape: "architecture", tier: "deep", match: /\b(?:architect\w*|system design|design (?:the|a|an) (?:service|system|schema|api)|design proposal)\b/i, rationale: "System design needs trade-off and interface reasoning." },
   { shape: "deep-debug", tier: "deep", match: /\b(?:root cause|debug\w*|race condition|deadlock|flaky|regression|intermittent|memory leak|crash\w*)\b/i, rationale: "Diagnosis needs evidence and verification across failure paths." },
   { shape: "audit-review", tier: "balanced", match: /\b(?:audit|review|code review|risk assessment)\b/i, rationale: "A review needs evidence, coverage and prioritization." },
-  { shape: "bulk-scan", tier: "fast", match: /\b(?:bulk scan|inventory|enumerate|catalog|list all|scan (?:the |every |all )?(?:repo\w*|files?|worktree\w*))\b/i, rationale: "Broad discovery is mostly local search and filtering." },
+  { shape: "bulk-scan", tier: "fast", match: SCAN, rationale: "Broad discovery is mostly local search and filtering." },
   { shape: "refactor", tier: "balanced", match: /\b(?:refactor\w*|migrate|extract|restructure|rename across)\b/i, rationale: "A structural edit needs compatibility and regression checks." },
   { shape: "research", tier: "balanced", match: /\b(?:research|compare|investigate options|survey|trade[- ]offs)\b/i, rationale: "Research needs focused evidence and comparison." },
   { shape: "quick-edit", tier: "fast", match: /\b(?:typo|quick edit|one[- ]line|small edit|formatting|copy edit|rename|bump version)\b/i, rationale: "A narrow edit has few dependencies and a small verification surface." },
@@ -10495,7 +10497,7 @@ function routeTask(input, provider) {
   return provider ? provider.route(bounded) : localRoute(bounded);
 }
 function localRoute({ task, from, available = [], profiles }, floor) {
-  const rawMatch = RULES2.find((rule) => rule.match.test(task));
+  const rawMatch = RULES2.find((rule) => rule.match.test(task) && !(rule.shape === "bulk-scan" && REFACTOR_ACTION.test(task)));
   const match = rawMatch?.shape === "lookup" && /\b(?:fix|implement|patch|rewrite|redesign|modify|update|change|add|remove|delete)\b/i.test(task) ? void 0 : rawMatch;
   const shape = match?.shape ?? "general";
   const longRefactor = shape === "refactor" && /\b(?:multi[- ]file|across (?:files|services|packages)|cross[- ]service|long[- ]horizon|multiple (?:files|services|packages)|monorepo)\b/i.test(task);
@@ -10507,7 +10509,7 @@ function localRoute({ task, from, available = [], profiles }, floor) {
   };
   const configured = PREFER[tier].filter((agent) => !!modelFor(agent));
   const candidates2 = available.length ? available : configured;
-  const chosen = candidates2.length ? [...configured, ...from ? [from] : [], ...PREFER[tier]].find((a) => candidates2.includes(a)) : from;
+  const chosen = candidates2.length === 1 ? candidates2[0] : candidates2.length ? [...configured, ...from ? [from] : [], ...PREFER[tier]].find((a) => candidates2.includes(a)) : from;
   const contextRisk = tier === "deep" || shape === "bulk-scan" || task.length > 2e3 ? "high" : tier === "fast" ? "low" : "medium";
   const compactionHint = contextRisk === "high" ? "Keep a fresh handoff before changing harnesses or compacting." : contextRisk === "medium" ? "Keep a short checkpoint if the work spans sessions." : "Use the current session and a bounded read.";
   return {
@@ -13091,10 +13093,10 @@ function measureServer(s, timeoutMs = MEASURE_TIMEOUT_MS) {
 async function auditServers(projectDir, opts = {}) {
   const deferred = claudeToolSearch(opts.env);
   const servers = configuredServers(projectDir, opts.home);
-  const usage = mcpUsage(projectDir, opts.days ?? 30, opts.home);
-  const reports = servers.map((s) => ({ ...s, calls: s.agent === "claude" ? usage.get(toolPrefixName(s.name)) ?? 0 : null }));
+  const usage2 = mcpUsage(projectDir, opts.days ?? 30, opts.home);
+  const reports = servers.map((s) => ({ ...s, calls: s.agent === "claude" ? usage2.get(toolPrefixName(s.name)) ?? 0 : null }));
   const known = new Set(servers.map((s) => toolPrefixName(s.name)));
-  for (const [name, calls] of usage) {
+  for (const [name, calls] of usage2) {
     if (!known.has(name)) reports.push({ name, source: name.startsWith("claude_ai_") ? "Claude account connector" : "plugin or other config", agent: "claude", calls });
   }
   if (opts.measure) {
@@ -13803,7 +13805,7 @@ import { promisify } from "node:util";
 import { execFile, execFileSync as execFileSync3 } from "node:child_process";
 import { createHash as createHash17, randomBytes as randomBytes4, timingSafeEqual } from "node:crypto";
 import { existsSync as existsSync29, lstatSync as lstatSync9, mkdirSync as mkdirSync23, readFileSync as readFileSync33, realpathSync as realpathSync18, statSync as statSync27, watch } from "node:fs";
-import { basename as basename13, dirname as dirname20, isAbsolute as isAbsolute17, join as join43, relative as relative16, resolve as resolve29, sep as sep11 } from "node:path";
+import { basename as basename13, dirname as dirname20, isAbsolute as isAbsolute17, join as join44, relative as relative16, resolve as resolve30, sep as sep11 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/context/worktrees.ts
@@ -13927,7 +13929,7 @@ function listLinkedWorktrees(activeRoot, cfg) {
 // src/harness/thread.ts
 import { createHash as createHash14, randomBytes as randomBytes3 } from "node:crypto";
 import { mkdirSync as mkdirSync21, readdirSync as readdirSync11, readFileSync as readFileSync30 } from "node:fs";
-import { join as join40, resolve as resolve27 } from "node:path";
+import { join as join41, resolve as resolve28 } from "node:path";
 
 // src/harness/review.ts
 import { spawnSync as spawnSync6 } from "node:child_process";
@@ -14214,12 +14216,94 @@ function pendingWork(reply, sources, excerpt) {
 }
 
 // src/harness/run.ts
-import { spawn as spawn3 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import { isAbsolute as isAbsolute16 } from "node:path";
 import { constants as osConstants2 } from "node:os";
 
+// src/harness/agents.ts
+var AGENT_CAPABILITIES = {
+  claude: { label: "Claude", write: true, auto: true, model: true, desktop: true },
+  codex: { label: "Codex", write: true, auto: true, model: true, desktop: true },
+  antigravity: { label: "Antigravity", write: true, auto: true, model: true, desktop: true },
+  gemini: { label: "Gemini CLI", write: false, auto: false, model: false, desktop: false },
+  grok: { label: "Grok Build", write: false, auto: false, model: false, desktop: false }
+};
+var HARNESS_AGENTS = Object.freeze(Object.keys(AGENT_CAPABILITIES));
+function claudeAccessError(value) {
+  if (typeof value !== "string") return;
+  if (value === "oauth_org_not_allowed" || /^Your organization has disabled Claude subscription access for Claude Code\b/i.test(value))
+    return "Your organization has disabled Claude subscription access for Claude Code. Ask your admin to enable access or use an approved Console API key.";
+  if (value === "authentication_failed" || /^(?:Not logged in\b|Invalid API key\b|Please run \/login\b)/i.test(value))
+    return "Claude Code needs a valid sign-in. Check your account before sending again.";
+}
+var AGENT_ADAPTERS = {
+  claude: { transport: "jsonl", args: ({ model, resume, write: write3 }) => [
+    "-p",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    ...model ? ["--model", model] : [],
+    ...write3 ? ["--permission-mode", "acceptEdits"] : [],
+    ...resume ? ["--resume", resume] : []
+  ] },
+  codex: { transport: "jsonl", args: ({ model, resume, write: write3 }) => [
+    "exec",
+    ...resume ? ["resume"] : [],
+    "--json",
+    ...model ? ["-m", model] : [],
+    "-c",
+    write3 ? 'sandbox_mode="workspace-write"' : 'sandbox_mode="read-only"',
+    ...resume ? [resume] : []
+  ] },
+  antigravity: { transport: "jsonl", args: ({ model, resume, write: write3 }) => [
+    "--output-format",
+    "stream-json",
+    "--sandbox",
+    "--disable-slash-commands",
+    "--mode",
+    write3 ? "auto" : "plan",
+    ...model ? ["--model", model] : [],
+    ...resume ? ["--conversation", resume] : [],
+    "--print"
+  ] },
+  gemini: { transport: "acp", args: () => [
+    "--acp",
+    "--approval-mode",
+    "plan",
+    "--extensions",
+    "none"
+  ] },
+  grok: { transport: "acp", args: () => [
+    "--no-auto-update",
+    "--permission-mode",
+    "dontAsk",
+    "--tools",
+    "Read",
+    "--deny",
+    "Bash",
+    "--deny",
+    "Edit",
+    "--deny",
+    "MCPTool",
+    "--no-memory",
+    "--no-subagents",
+    "--disable-web-search",
+    "agent",
+    "stdio"
+  ] }
+};
+function validSessionId(agent, id) {
+  return typeof id === "string" && (agent === "gemini" ? /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i : /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/).test(id);
+}
+function validateAgentOptions(agent, options) {
+  if (!Object.hasOwn(AGENT_CAPABILITIES, agent)) throw new Error("Choose an available coding agent.");
+  const caps = AGENT_CAPABILITIES[agent];
+  if (options.resume !== void 0 && !validSessionId(agent, options.resume)) throw new Error("Invalid session id.");
+  if (options.write && !caps.write) throw new Error(`${caps.label} is read-only in Workbench.`);
+  if (options.model && !caps.model) throw new Error(`${caps.label} uses its own model settings.`);
+}
+
 // src/harness/stream.ts
-var HARNESS_AGENTS = ["claude", "codex", "antigravity"];
 var MAX_TEXT2 = 1048576;
 var SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 var count = (n) => typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -14255,6 +14339,8 @@ function parseClaudeLine(line) {
   if (!row) return [];
   if (row.type === "system" && row.subtype === "init") return session(row.session_id, row.model);
   if (row.type === "assistant") {
+    const denied = claudeAccessError(row.error);
+    if (denied) return [{ type: "error", message: denied, accessBlocked: true }];
     const message = object3(row.message);
     const out = [];
     for (const block of Array.isArray(message?.content) ? message.content : []) {
@@ -14264,9 +14350,9 @@ function parseClaudeLine(line) {
         out.push({ type: "tool", name: label2(block.name, 80), ...detail ? { detail } : {} });
       }
     }
-    const usage = object3(message?.usage);
-    if (usage) {
-      const tokens = claudeTokens(usage);
+    const usage2 = object3(message?.usage);
+    if (usage2) {
+      const tokens = claudeTokens(usage2);
       out.push({ type: "usage", tokens, contextTokens: tokens.input + tokens.cacheRead + tokens.cacheWrite });
     }
     return out;
@@ -14317,7 +14403,9 @@ function parseCodexLine(line) {
 }
 function parseAgentLine(agent, line) {
   if (agent === "antigravity") return parseAntigravityLine(line);
-  return agent === "claude" ? parseClaudeLine(line) : parseCodexLine(line);
+  if (agent === "claude") return parseClaudeLine(line);
+  if (agent === "codex") return parseCodexLine(line);
+  return [];
 }
 function parseAntigravityLine(line) {
   const row = parse3(line);
@@ -14330,60 +14418,238 @@ function parseAntigravityLine(line) {
   if (row?.event !== "result") return [];
   const result = object3(row.result);
   if (!result) return [];
-  const ok = result.status === "SUCCESS";
-  const usage = object3(result.usage);
-  const tokens = usage ? { input: count(usage.input_tokens), cacheRead: 0, cacheWrite: 0, output: count(usage.output_tokens) } : void 0;
   const reply = text(result.response);
+  const empty = result.status === "SUCCESS" && !reply.trim();
+  const ok = result.status === "SUCCESS" && !empty;
+  const usage2 = object3(result.usage);
+  const tokens = usage2 ? { input: count(usage2.input_tokens), cacheRead: 0, cacheWrite: 0, output: count(usage2.output_tokens) } : void 0;
   return [
     ...reply.trim() ? [{ type: "text", text: reply }] : [],
     {
       type: "result",
       ok,
       ...tokens ? { tokens } : {},
-      ...!ok ? { error: label2(result.error, 240) ?? label2(result.status, 80) ?? "The Antigravity turn failed." } : {}
+      ...!ok ? { error: label2(result.error, 240) ?? (empty ? "Antigravity returned no reply. Check the conversation and tool permissions before trying again." : label2(result.status, 80) ?? "The Antigravity turn failed.") } : {}
     }
   ];
 }
 
+// src/harness/acp.ts
+import { spawn as spawn3 } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync as rmSync7, writeFileSync as writeFileSync5 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join40, resolve as resolve27 } from "node:path";
+var MAX_BYTES4 = 1048576;
+var POLICY = '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n';
+function usage(raw) {
+  const count2 = (n) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0;
+  const input = count2(raw?.inputTokens), cached = Math.min(input, count2(raw?.cachedReadTokens));
+  return { input: input - cached, cacheRead: cached, cacheWrite: 0, output: count2(raw?.outputTokens) };
+}
+async function runAcp(projectDir, request, invocation, options) {
+  const { agent, prompt, resume } = request;
+  const name = AGENT_CAPABILITIES[agent].label;
+  if (/^\s*[/$]/.test(prompt)) throw new Error("Describe the task in words. Workbench does not run agent commands.");
+  const env = { ...invocationEnv(invocation), NO_BROWSER: "true" };
+  const args = [...invocation.args];
+  let privateDir;
+  try {
+    if (agent === "gemini") {
+      privateDir = mkdtempSync(join40(tmpdir(), "snout-gemini-"));
+      const policy = join40(privateDir, "readonly.toml");
+      if (policy.includes(",")) throw new Error("Gemini CLI needs a temporary folder without commas.");
+      writeFileSync5(policy, POLICY, { flag: "wx", mode: 384 });
+      args.push("--policy", policy, "--allowed-mcp-server-names", "snout-none-" + randomUUID());
+      Object.assign(env, { GEMINI_CLI_NO_RELAUNCH: "1" });
+    }
+    return await connect();
+  } finally {
+    if (privateDir) rmSync7(privateDir, { recursive: true, force: true, maxRetries: 3 });
+  }
+  function connect() {
+    const start = performance.now();
+    const cwd = resolve27(projectDir);
+    return new Promise((done) => {
+      const child = spawn3(invocation.file, args, { cwd, env, shell: false, windowsHide: true, stdio: "pipe" });
+      if (child.pid) {
+        try {
+          options.onSpawn?.(child.pid);
+        } catch {
+        }
+      }
+      let id = 0, waiting = "", sessionId = "", pending2 = "", answer = "", bytes = 0;
+      let outcome;
+      let timer, killer;
+      const emit2 = (event) => {
+        try {
+          options.onEvent?.(event);
+        } catch {
+        }
+      };
+      const write3 = (row) => {
+        if (child.stdin.writable) child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...row }) + "\n");
+      };
+      const finish = (error, exitCode = error ? 1 : 0, tokens = usage(void 0), accessBlocked = false) => {
+        if (outcome) return;
+        clearTimeout(timer);
+        const reply = error ? "" : scrub(answer).replace(/\0/g, "");
+        outcome = {
+          agent,
+          ok: !error,
+          exitCode,
+          tokens,
+          reply,
+          durationMs: Math.round(performance.now() - start),
+          ...sessionId ? { sessionId } : {},
+          ...error ? { error } : {},
+          ...accessBlocked ? { accessBlocked: true } : {}
+        };
+        options.signal?.removeEventListener("abort", abort);
+        if (error && waiting === "session/prompt") write3({ method: "session/cancel", params: { sessionId } });
+        child.stdin.end();
+        killer = setTimeout(() => child.kill(), 1e3);
+        killer.unref();
+        if (reply) emit2({ type: "text", text: reply });
+        emit2({ type: "result", ok: !error, tokens, ...error ? { error } : {} });
+      };
+      const abort = () => finish("Turn cancelled.", 130);
+      const call = (method, params) => {
+        waiting = method;
+        clearTimeout(timer);
+        timer = setTimeout(
+          () => finish(`${name} timed out. Check its sign-in and connection.`),
+          method === "session/prompt" ? 18e4 : 45e3
+        );
+        write3({ id: ++id, method, params });
+      };
+      const open2 = () => call(resume ? "session/load" : "session/new", {
+        cwd,
+        mcpServers: [],
+        ...resume ? { sessionId: resume } : {}
+      });
+      const message = (line) => {
+        if (outcome || !line.trim()) return;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          return finish(`${name} sent an invalid ACP message.`);
+        }
+        if (msg?.jsonrpc !== "2.0") return finish(`${name} sent an invalid ACP message.`);
+        if (msg.method) {
+          if (msg.id != null) {
+            if (msg.method === "session/request_permission")
+              write3({ id: msg.id, result: { outcome: { outcome: "cancelled" } } });
+            else write3({ id: msg.id, error: { code: -32601, message: "Unsupported client capability" } });
+            return;
+          }
+          if (msg.method !== "session/update") return;
+          if (waiting === "session/load") {
+            if (msg.params?.sessionId !== resume) return finish("The history belongs to another conversation.");
+            return;
+          }
+          if (waiting !== "session/prompt") return;
+          if (msg.params?.sessionId !== sessionId) return finish("The reply belongs to another conversation.");
+          const u = msg.params.update;
+          if (u?.sessionUpdate !== "agent_message_chunk" || u.content?.type !== "text" || typeof u.content.text !== "string") return;
+          if (u._meta?.reset === true) {
+            answer = "";
+            bytes = 0;
+          }
+          bytes += Buffer.byteLength(u.content.text);
+          if (bytes > MAX_BYTES4) return finish(`${name} returned too much text.`);
+          answer += u.content.text;
+          return;
+        }
+        if (msg.id !== id) return finish(`${name} sent an unexpected response.`);
+        const r = msg.result;
+        if (msg.error || !r || typeof r !== "object" || Array.isArray(r)) {
+          const reason = typeof msg.error?.message === "string" ? msg.error.message : "";
+          if (agent === "gemini" && /code assist for individuals|this client is no longer supported/i.test(reason))
+            return finish("Google retired this Gemini CLI sign-in. Choose a Gemini API key or Vertex AI in Gemini CLI, or select Antigravity.", 1, void 0, true);
+          if (msg.error?.code === -32e3 || /authenticat|sign[ -]?in|credential|invalid api key/i.test(reason))
+            return finish(`Sign in to ${name}, then send your message again.`, 1, void 0, true);
+          return finish(waiting === "session/load" ? `${name} could not reopen the original conversation.` : `${name} could not complete ${waiting}. Check the CLI and account.`);
+        }
+        switch (waiting) {
+          case "initialize": {
+            if (r.protocolVersion !== 1) return finish(`${name} requires an unsupported ACP version.`);
+            if (resume && r.agentCapabilities?.loadSession !== true)
+              return finish(`${name} cannot reopen this conversation. Start a new chat with the saved handoff.`);
+            if (agent === "grok" && Array.isArray(r.authMethods)) {
+              const methods = r.authMethods.map((item) => item?.id);
+              const methodId = process.env.XAI_API_KEY && methods.includes("xai.api_key") ? "xai.api_key" : methods.includes("cached_token") ? "cached_token" : void 0;
+              if (methodId) return call("authenticate", { methodId, _meta: { headless: true } });
+            }
+            return open2();
+          }
+          case "authenticate":
+            return open2();
+          case "session/new":
+          case "session/load": {
+            const actual = waiting === "session/load" && !Object.hasOwn(r, "sessionId") ? resume : r.sessionId;
+            if (!validSessionId(agent, actual) || resume && resume !== actual)
+              return finish(`${name} did not confirm the requested conversation.`);
+            if (agent === "gemini" && r.modes?.currentModeId !== "plan")
+              return finish("Gemini CLI did not confirm plan mode. Check the project's trust settings. Nothing was sent.");
+            sessionId = actual;
+            emit2({ type: "session", sessionId });
+            if (!outcome) call("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] });
+            return;
+          }
+          case "session/prompt": {
+            waiting = "";
+            const tokens = usage(r.usage);
+            if (r.stopReason === "cancelled") return finish("Turn cancelled.", 130, tokens);
+            if (r.stopReason !== "end_turn" || !answer.trim())
+              return finish(`${name} returned no completed reply. Check the conversation before retrying.`, 1, tokens);
+            return finish(void 0, 0, tokens);
+          }
+        }
+      };
+      options.signal?.addEventListener("abort", abort, { once: true });
+      child.stderr.resume();
+      child.stdin.on("error", () => finish(`${name} stopped accepting requests.`));
+      child.stdout.setEncoding("utf8").on("data", (data) => {
+        if (outcome) return;
+        pending2 += data;
+        let at;
+        while (!outcome && (at = pending2.indexOf("\n")) !== -1) {
+          if (at > MAX_BYTES4) return finish(`${name} returned an oversized message.`);
+          message(pending2.slice(0, at));
+          pending2 = pending2.slice(at + 1);
+        }
+        if (pending2.length > MAX_BYTES4) finish(`${name} returned an oversized message.`);
+      });
+      child.once("error", () => finish(`Could not start ${name}. Check its installation.`));
+      child.once("close", () => {
+        if (!outcome) finish(`${name} disconnected before the reply finished.`);
+        clearTimeout(killer);
+        done(outcome);
+      });
+      if (options.signal?.aborted) abort();
+      else call("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    });
+  }
+}
+
 // src/harness/run.ts
-var SESSION_ID2 = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 var MAX_LINE2 = 1048576;
 var MAX_STDERR = 4096;
 function buildTurnInvocation(request, resolveBin) {
-  const { agent, prompt, model, resume, write: write3 } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
+  const { agent, prompt, model } = request;
+  validateAgentOptions(agent, request);
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (prompt.startsWith("-")) throw new Error("A prompt cannot start with a dash.");
   if (model !== void 0 && !SEND_MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
-  if (resume !== void 0 && !SESSION_ID2.test(resume)) throw new Error("Invalid session id.");
   const bin = resolveSendTargetBin(agent, resolveBin);
   if (!bin || !isAbsolute16(bin.file)) throw new Error(`No usable ${agent} CLI on PATH.`);
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
-  const modelArgs = model ? [agent === "codex" ? "-m" : "--model", model] : [];
-  if (agent === "antigravity") return { file: bin.file, args: [
-    ...bin.args,
-    "--output-format",
-    "stream-json",
-    "--sandbox",
-    "--disable-slash-commands",
-    "--mode",
-    write3 ? "auto" : "plan",
-    ...modelArgs,
-    ...resume ? ["--conversation", resume] : [],
-    "--print",
-    prompt
-  ] };
-  const args = agent === "claude" ? ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs, ...write3 ? ["--permission-mode", "acceptEdits"] : [], ...resume ? ["--resume", resume] : [], prompt] : [
-    "exec",
-    ...resume ? ["resume"] : [],
-    "--json",
-    ...modelArgs,
-    "-c",
-    write3 ? 'sandbox_mode="workspace-write"' : 'sandbox_mode="read-only"',
-    ...resume ? [resume] : [],
-    prompt
-  ];
-  return { file: bin.file, args: [...bin.args, ...args] };
+  const adapter = AGENT_ADAPTERS[agent];
+  const args = [...bin.args, ...adapter.args(request)];
+  if (adapter.transport === "jsonl") args.push(prompt);
+  return { file: bin.file, args };
 }
 var zero = () => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
 function runTurn(projectDir, request, options = {}) {
@@ -14393,6 +14659,7 @@ function runTurn(projectDir, request, options = {}) {
     return Promise.resolve({ agent, ...request.model ? { model: request.model } : {}, ok: false, exitCode: 130, tokens: zero(), durationMs: 0, reply: "", error: "Turn cancelled." });
   }
   const started = performance.now();
+  if (AGENT_ADAPTERS[agent].transport === "acp") return runAcp(projectDir, request, invocation, options);
   return new Promise((done, fail) => {
     let settled = false;
     const finish = (summary) => {
@@ -14412,9 +14679,16 @@ function runTurn(projectDir, request, options = {}) {
       error: "Turn cancelled."
     });
     const env = invocationEnv(invocation);
-    const child = spawn3(invocation.file, invocation.args, { env, cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
+    const child = spawn4(invocation.file, invocation.args, { env, cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
+    if (child.pid) {
+      try {
+        options.onSpawn?.(child.pid);
+      } catch {
+      }
+    }
     let model = request.model, sessionId, contextTokens, reply = "", error;
     let result;
+    let denied;
     const summed = zero();
     const emit2 = (event) => {
       if (event.type === "session") {
@@ -14428,6 +14702,7 @@ function runTurn(projectDir, request, options = {}) {
       }
       if (event.type === "result") result = event;
       if (event.type === "error") error = event.message;
+      if (event.type === "error" && event.accessBlocked) denied = event.message;
       try {
         options.onEvent?.(event);
       } catch {
@@ -14468,7 +14743,7 @@ function runTurn(projectDir, request, options = {}) {
     child.once("close", (code, signal) => {
       lines("", true);
       const exitCode = code ?? (signal ? 128 + (osConstants2.signals[signal] ?? 0) : 1);
-      const ok = exitCode === 0 && result?.ok === true;
+      const ok = !denied && exitCode === 0 && result?.ok === true;
       const reported = result?.tokens ?? summed;
       const base = agent !== "claude" && request.resume ? request.baseline : void 0;
       const tokens = base ? {
@@ -14480,7 +14755,8 @@ function runTurn(projectDir, request, options = {}) {
       const priced = model && agent !== "antigravity" ? costOf(model, { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite5m: tokens.cacheWrite, cacheWrite1h: 0, output: tokens.output }) : null;
       const costUsd = result?.costUsd ?? priced ?? void 0;
       const lastErr = stderr.trim().split("\n").pop();
-      const failure = ok ? void 0 : result?.error ?? error ?? (lastErr ? safeText(scrub(lastErr), 240) : `${agent} exited with code ${exitCode}.`);
+      if (!ok && agent === "claude") denied ??= claudeAccessError(result?.error) ?? claudeAccessError(lastErr);
+      const failure = ok ? void 0 : denied ?? result?.error ?? error ?? (lastErr ? safeText(scrub(lastErr), 240) : `${agent} exited with code ${exitCode}.`);
       finish({
         agent,
         ...model ? { model } : {},
@@ -14491,7 +14767,8 @@ function runTurn(projectDir, request, options = {}) {
         ...contextTokens !== void 0 ? { contextTokens } : {},
         ...costUsd !== void 0 ? { costUsd } : {},
         durationMs: Math.round(performance.now() - started),
-        reply,
+        reply: denied ? "" : reply,
+        ...denied ? { accessBlocked: true } : {},
         ...failure ? { error: failure } : {}
       });
     });
@@ -14533,10 +14810,10 @@ function persist(file2, thread) {
   writeAtomic(file2, json, { strict: true });
 }
 var isThreadId = (id) => THREAD_ID.test(id);
-var threadsDir = (snoutDir) => join40(snoutDir, "threads");
+var threadsDir = (snoutDir) => join41(snoutDir, "threads");
 function threadFile(snoutDir, id) {
   if (!isThreadId(id)) throw new Error("Invalid thread id.");
-  return containedPath(snoutDir, join40(threadsDir(snoutDir), `${id}.json`));
+  return containedPath(snoutDir, join41(threadsDir(snoutDir), `${id}.json`));
 }
 function loadThread(snoutDir, id) {
   try {
@@ -14678,12 +14955,12 @@ function outsideIssueBody(prompt) {
 }
 function checkpointReads(root, packet, cfg, drift) {
   const key2 = (path) => process.platform === "win32" ? path.toLowerCase() : path;
-  const known = new Set(packet.changedFiles.map((f) => key2(resolve27(root, f.path))));
+  const known = new Set(packet.changedFiles.map((f) => key2(resolve28(root, f.path))));
   const spans = /* @__PURE__ */ new Map();
   for (const pointer of [...packet.nextPointers, ...packet.evidence?.locations ?? []]) {
     const path = pointerFile(pointer);
-    if (!path || !inside(root, resolve27(root, path))) continue;
-    const file2 = key2(resolve27(root, path));
+    if (!path || !inside(root, resolve28(root, path))) continue;
+    const file2 = key2(resolve28(root, path));
     known.add(file2);
     const match = /:(\d+)(?:-(\d+))?$/.exec(pointer);
     if (!match) continue;
@@ -14711,7 +14988,7 @@ function checkpointReads(root, packet, cfg, drift) {
       if (range && failed.has(path) && !spans.has(path)) {
         drift ??= checkHandoffDrift(root, packet, cfg);
         const active = handoffRange(packet, drift, { root, cfg });
-        if (active && key2(resolve27(root, active.file)) === path) spans.set(path, active);
+        if (active && key2(resolve28(root, active.file)) === path) spans.set(path, active);
       }
       const span2 = spans.get(path);
       if (span2 && range && failed.has(path)) {
@@ -14719,7 +14996,7 @@ function checkpointReads(root, packet, cfg, drift) {
         if (!start || !count2 || !Number.isSafeInteger(start + count2 - 1)) continue;
         if (start > span2.last || start + count2 - 1 < span2.first) {
           drift ??= checkHandoffDrift(root, packet, cfg);
-          if (!drift.branchChanged && !drift.commitChanged && !drift.driftedFiles.some((f) => key2(resolve27(root, f.path)) === path)) continue;
+          if (!drift.branchChanged && !drift.commitChanged && !drift.driftedFiles.some((f) => key2(resolve28(root, f.path)) === path)) continue;
         }
       }
       failed.delete(path);
@@ -14729,7 +15006,7 @@ function checkpointReads(root, packet, cfg, drift) {
 }
 async function runThreadTurn(projectDir, request, options = {}) {
   const { agent, prompt, model, write: write3 } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
+  validateAgentOptions(agent, request);
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (request.threadId !== void 0 && !isThreadId(request.threadId)) throw new Error("Invalid thread id.");
   const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });
@@ -14757,6 +15034,7 @@ async function runThreadTurn(projectDir, request, options = {}) {
   if (options.nativeResume && (write3 || previousTurn && previousTurn.sessionId !== options.nativeResume))
     throw new Error("Review the linked conversation in read-only mode before continuing.");
   const resume = previousTurn?.sessionId ?? options.nativeResume;
+  validateAgentOptions(agent, { resume });
   if (options.rejoin && previousTurn && !resume)
     throw new Error("Missing conversation ID. Open a new session with a reviewed checkpoint.");
   const checkpoint = last?.postHandoffId;
@@ -14786,12 +15064,16 @@ ${options.attachment}` : prompt;
     throw new Error("Interrupted edits changed since the stop. Inspect the current files in read-only mode before starting a fresh editing session.");
   const recoveryNote = recovery ? verified3 ? "Changes from an interrupted turn are still on disk. Check the live files first. Preserve completed work and skip edits already present." : "A prior edit stopped without a verified file state. Check current files before acting. Never replay the interrupted task automatically." : "";
   const currentTask = recoveryNote ? recoveryNote + "\n\n" + task : task;
-  const fullPrompt = handoff ? `${handoff.prompt}
-
-Task:
-${currentTask}` : currentTask;
+  const limits = agent === "gemini" ? "Use only the supplied context. No file access, commands or tests. State what remains unverified." : agent === "grok" ? "Read files only. No edits, commands or tests. State what remains unverified." : "";
+  const fullPrompt = [
+    handoff?.prompt,
+    (handoff || options.review) && limits,
+    handoff ? `Task:
+${currentTask}` : currentTask
+  ].filter(Boolean).join("\n\n");
   const route = routeInProject(paths.projectDir, prompt, last?.agent, cfg.routeProfiles, [agent], paths.snoutDir);
-  const tier = model && MODEL_TIERS.find((t) => cfg.routeProfiles?.[agent]?.[t]?.trim() === model) || route.tier;
+  const routeProfile = agent === "grok" ? void 0 : cfg.routeProfiles?.[agent];
+  const tier = model && MODEL_TIERS.find((t) => routeProfile?.[t]?.trim() === model) || route.tier;
   const previous = sessionCheckpoints(paths.snoutDir, cfg, agent, resume);
   const startedAt = Date.now();
   const baseline = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -14980,7 +15262,7 @@ ${currentTask}` : currentTask;
             decisions,
             agentSteps,
             ...pending2,
-            changedFiles: [...dirty].filter((file3) => !inside(paths.snoutDir, resolve27(paths.projectDir, file3)))
+            changedFiles: [...dirty].filter((file3) => !inside(paths.snoutDir, resolve28(paths.projectDir, file3)))
           }, { cfg });
           turn.postHandoffId = packet.id;
           turn.checkpointDigest = digest(packet);
@@ -15003,7 +15285,7 @@ ${currentTask}` : currentTask;
 // src/ui/conversations.ts
 import { createHash as createHash15 } from "node:crypto";
 import { existsSync as existsSync27, lstatSync as lstatSync7, mkdirSync as mkdirSync22, readFileSync as readFileSync31, realpathSync as realpathSync17, unlinkSync as unlinkSync3 } from "node:fs";
-import { join as join41 } from "node:path";
+import { join as join42 } from "node:path";
 var hash5 = (value) => createHash15("sha256").update(value).digest("hex");
 var MAX_EXCHANGE_BYTES = 16 * 1024 * 1024;
 function exchange(value) {
@@ -15024,8 +15306,8 @@ function layout(value) {
 }
 function conversationStore(root, configRoot) {
   const scope = hash5(process.platform === "win32" ? root.toLowerCase() : root);
-  const base = join41(configRoot, "conversations");
-  const dir = join41(base, scope);
+  const base = join42(configRoot, "conversations");
+  const dir = join42(base, scope);
   function file2(name, create2) {
     if (inside(root, base) || existsSync27(configRoot) && inside(root, realpathSync17(configRoot))) throw Error("Conversation storage must be outside the project.");
     for (const folder of [base, dir]) {
@@ -15034,7 +15316,7 @@ function conversationStore(root, configRoot) {
       const stat = lstatSync7(folder);
       if (stat.isSymbolicLink() || !stat.isDirectory() || inside(root, realpathSync17(folder))) throw Error("Invalid conversation directory.");
     }
-    const path = containedPath(dir, join41(dir, name + ".json"));
+    const path = containedPath(dir, join42(dir, name + ".json"));
     if (!create2 || existsSync27(path)) {
       const stat = lstatSync7(path);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > MAX_EXCHANGE_BYTES) throw Error("Invalid conversation file.");
@@ -15182,7 +15464,7 @@ import { spawnSync as spawnSync7 } from "node:child_process";
 import { createHash as createHash16 } from "node:crypto";
 import { closeSync as closeSync7, existsSync as existsSync28, lstatSync as lstatSync8, openSync as openSync7, readdirSync as readdirSync12, readFileSync as readFileSync32, readSync as readSync7, statSync as statSync26 } from "node:fs";
 import { homedir as homedir8 } from "node:os";
-import { basename as basename12, dirname as dirname19, join as join42, resolve as resolve28, sep as sep10 } from "node:path";
+import { basename as basename12, dirname as dirname19, join as join43, resolve as resolve29, sep as sep10 } from "node:path";
 var ACTIVE_WINDOW_MS = 12e4;
 var MAX_SCAN_FILE_BYTES = 32 * 1024 * 1024;
 var MAX_TAIL_BYTES = 1024 * 1024;
@@ -15195,7 +15477,7 @@ var asDirs = (value) => {
   const out = [];
   for (const dir of list) {
     if (!dir) continue;
-    const key2 = resolve28(dir).toLowerCase();
+    const key2 = resolve29(dir).toLowerCase();
     if (seen.has(key2)) continue;
     seen.add(key2);
     out.push(dir);
@@ -15203,16 +15485,16 @@ var asDirs = (value) => {
   return out;
 };
 function defaultTerminalRoots() {
-  const geminiHome = process.env.GEMINI_HOME || join42(homedir8(), ".gemini");
+  const geminiHome = process.env.GEMINI_HOME || join43(homedir8(), ".gemini");
   const codexSessions = codexRoot();
   return {
     claude: claudeRoot(),
-    codex: [codexSessions, join42(dirname19(codexSessions), "archived_sessions")],
-    antigravity: [join42(geminiHome, "antigravity-cli", "brain"), join42(geminiHome, "antigravity", "brain")]
+    codex: [codexSessions, join43(dirname19(codexSessions), "archived_sessions")],
+    antigravity: [join43(geminiHome, "antigravity-cli", "brain"), join43(geminiHome, "antigravity", "brain")]
   };
 }
-var keyFor = (agent, file2) => `ts_${createHash16("sha256").update(`${agent}\0${resolve28(file2)}`).digest("hex").slice(0, 16)}`;
-var normPath2 = (p) => resolve28(p).replace(/\\/g, "/").toLowerCase();
+var keyFor = (agent, file2) => `ts_${createHash16("sha256").update(`${agent}\0${resolve29(file2)}`).digest("hex").slice(0, 16)}`;
+var normPath2 = (p) => resolve29(p).replace(/\\/g, "/").toLowerCase();
 function scrubDisplay(raw, max) {
   let s = scrub(String(raw ?? ""));
   const afterReport = s.match(/The report follows:\s*([\s\S]*)/i);
@@ -15290,7 +15572,7 @@ function scanJsonlFiles(dir, depth, out) {
   }
   for (const e of entries) {
     if (e.isSymbolicLink()) continue;
-    const p = join42(dir, e.name);
+    const p = join43(dir, e.name);
     if (e.isDirectory()) scanJsonlFiles(p, depth - 1, out);
     else if (e.isFile() && e.name.endsWith(".jsonl")) {
       const fst = safeStatNoSymlink(p);
@@ -15305,7 +15587,7 @@ function discoverFiles(projectDirs, roots) {
   const found = [];
   if (roots.claude && existsSync28(roots.claude)) {
     for (let i = 0; i < projectDirs.length; i++) {
-      const dir = join42(roots.claude, claudeSlug(projectDirs[i]));
+      const dir = join43(roots.claude, claudeSlug(projectDirs[i]));
       const files = [];
       scanJsonlFiles(dir, 2, files);
       for (const f of files) {
@@ -15369,7 +15651,7 @@ function discoverFiles(projectDirs, roots) {
       }
       for (const e of entries) {
         if (!e.isDirectory() || e.isSymbolicLink()) continue;
-        const tr = join42(rootDir, e.name, ".system_generated", "logs", "transcript.jsonl");
+        const tr = join43(rootDir, e.name, ".system_generated", "logs", "transcript.jsonl");
         if (!safeStatNoSymlink(dirname19(dirname19(tr)))?.isDirectory() || !safeStatNoSymlink(dirname19(tr))?.isDirectory()) continue;
         const tst = safeStatNoSymlink(tr);
         if (tst && tst.isFile() && tst.size > 0 && tst.size <= MAX_SCAN_FILE_BYTES) {
@@ -15558,7 +15840,7 @@ function readTerminalSession(projectDirs, key2, opts = {}) {
 function nativeIdentity(meta, project, roots) {
   if (meta.worktree) return null;
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-  const same = (a, b) => process.platform === "win32" ? normPath2(a) === normPath2(b) : resolve28(a) === resolve28(b);
+  const same = (a, b) => process.platform === "win32" ? normPath2(a) === normPath2(b) : resolve29(a) === resolve29(b);
   try {
     if (meta.agent === "antigravity") {
       const dir = dirname19(dirname19(dirname19(meta.file)));
@@ -15573,10 +15855,10 @@ function nativeIdentity(meta, project, roots) {
       if (meta.agent === "codex" && row.type === "session_meta") {
         const { id, cwd } = row.payload ?? {};
         const active = asDirs(roots.codex)[0];
-        return active && resolve28(meta.file).startsWith(resolve28(active) + sep10) && typeof id === "string" && uuid.test(id) && basename12(meta.file).endsWith(id + ".jsonl") && typeof cwd === "string" && same(cwd, project) ? id : null;
+        return active && resolve29(meta.file).startsWith(resolve29(active) + sep10) && typeof id === "string" && uuid.test(id) && basename12(meta.file).endsWith(id + ".jsonl") && typeof cwd === "string" && same(cwd, project) ? id : null;
       }
       if (meta.agent === "claude" && row.sessionId) {
-        return typeof row.sessionId === "string" && uuid.test(row.sessionId) && same(meta.file, join42(roots.claude, claudeSlug(project), row.sessionId + ".jsonl")) && typeof row.cwd === "string" && same(row.cwd, project) && !row.isSidechain ? row.sessionId : null;
+        return typeof row.sessionId === "string" && uuid.test(row.sessionId) && same(meta.file, join43(roots.claude, claudeSlug(project), row.sessionId + ".jsonl")) && typeof row.cwd === "string" && same(row.cwd, project) && !row.isSidechain ? row.sessionId : null;
       }
     }
   } catch {
@@ -15891,9 +16173,9 @@ async function readBody(req) {
 var pendingTurns = /* @__PURE__ */ new Set();
 function projectApi(root, opts) {
   const paths = resolvePaths(root, { projectOnly: true, readOnly: true });
-  const configRoot = resolve29(opts.configDir ?? configDir());
+  const configRoot = resolve30(opts.configDir ?? configDir());
   const conversations = conversationStore(root, configRoot);
-  const userFile = opts.configDir ? join43(configRoot, "config.json") : resolve29(userConfigPath({ readOnly: true }));
+  const userFile = opts.configDir ? join44(configRoot, "config.json") : resolve30(userConfigPath({ readOnly: true }));
   const spendCache2 = /* @__PURE__ */ Object.create(null);
   const user = userPrincipal(root);
   const rel = (path) => relative16(root, path).split(sep11).join("/");
@@ -15967,7 +16249,7 @@ function projectApi(root, opts) {
   });
   const matches = {
     "GET /api/sessions": (_, _url, _cfg, safe) => {
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       const sessions = recent(safe, 20).map((h) => {
         const { packet: p, drift } = h;
         return {
@@ -16015,7 +16297,7 @@ function projectApi(root, opts) {
       };
     },
     "GET /api/peers": (_, _url, _cfg, safe) => {
-      mustFile(root, join43(paths.snoutDir, PEER_ACTIVITY_FILE), safe, true);
+      mustFile(root, join44(paths.snoutDir, PEER_ACTIVITY_FILE), safe, true);
       const hashes = /* @__PURE__ */ new Map();
       let remaining = 16 * 1024 * 1024;
       const peers = readPeerActivity(paths.snoutDir, { cfg: safe, limit: 32 }).flatMap((event) => {
@@ -16027,7 +16309,7 @@ function projectApi(root, opts) {
           touchedFiles.push(path);
           if (!sha256) continue;
           if (!hashes.has(path)) {
-            const local = safeFile(root, join43(root, path), safe, { max: Math.min(MAX_TEXT_FILE, remaining) });
+            const local = safeFile(root, join44(root, path), safe, { max: Math.min(MAX_TEXT_FILE, remaining) });
             if (local) {
               const buf = readFileSync33(local);
               remaining = Math.max(0, remaining - buf.byteLength);
@@ -16118,7 +16400,7 @@ function projectApi(root, opts) {
       for (const h of latestHandoffs) {
         if (h.packet.testStatus) pushCheck(h.packet.testStatus.command, h.packet.testStatus.passed, h.packet.testStatus.result, h.packet.createdAt, h.packet.sourceHarness);
       }
-      if (existsSync29(join43(paths.snoutDir, PEER_ACTIVITY_FILE))) {
+      if (existsSync29(join44(paths.snoutDir, PEER_ACTIVITY_FILE))) {
         for (const ev of readPeerActivity(paths.snoutDir, { cfg: safe, limit: 12 })) {
           if (ev.verifiedTest) pushCheck(ev.verifiedTest.command, !!ev.verifiedTest.passed, ev.verifiedTest.result, ev.ts, ev.agent);
         }
@@ -16159,7 +16441,7 @@ function projectApi(root, opts) {
       const id = url.searchParams.get("id") ?? "";
       if (!HANDOFF_ID.test(id)) throw new HttpError(400, "Choose a valid checkpoint.");
       checkRecords(".snout/handoffs");
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       const loaded2 = loadLatestHandoff(root, paths.snoutDir, { id, cfg: safe });
       if (!loaded2 || loaded2.packet.id !== id) throw new HttpError(404, "Checkpoint no longer exists.");
       const rendered = targetHandoff("codex", loaded2, root, safe, paths.snoutDir, previewBudget(loaded2.packet));
@@ -16224,7 +16506,7 @@ function projectApi(root, opts) {
     "GET /api/context/classify": (_, url, cfg, safe) => {
       const path = url.searchParams.get("path")?.trim() ?? "";
       if (!archiveRel(path)) throw new HttpError(400, "Enter a project-relative file path.");
-      const requested = join43(root, path);
+      const requested = join44(root, path);
       const file2 = safeFile(root, requested, safe, { max: Number.MAX_SAFE_INTEGER });
       if (!file2 || !archiveRel(rel(file2))) throw new HttpError(404, "This file is unavailable to inspect.");
       const rule = tier0({ absPath: requested, projectDir: root, cfg: safe });
@@ -16244,7 +16526,7 @@ function projectApi(root, opts) {
       if (!query || query.length > 240) throw new HttpError(400, "Enter up to 240 characters to search project docs.");
       return { matches: searchDocSections(root, query, { cfg: safe, configDir: configRoot, limit: 4 }).flatMap((hit) => {
         if (!archiveRel(hit.path)) return [];
-        const file2 = safeFile(root, join43(root, hit.path), safe);
+        const file2 = safeFile(root, join44(root, hit.path), safe);
         if (!file2 || !archiveRel(rel(file2))) return [];
         const excerpt = extractDocBlock(root, hit, { cfg: safe, query, maxLines: 10 });
         return excerpt ? [{ path: hit.path, title: hit.title, excerpt }] : [];
@@ -16267,7 +16549,7 @@ function projectApi(root, opts) {
         const models = PRESETS[agent];
         routeProfiles[agent] = preset === "max-savings" ? { fast: models.fast, balanced: models.fast, deep: models.fast } : preset === "always-frontier" ? { ...models, fast: models.balanced } : { ...models };
       }
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       if (!opts.connectHarness) for (const agent of agents) workspaceConnect(agent, safe, mode, true);
       const connected = agents.map((agent) => ({ agent, ...opts.connectHarness ? opts.connectHarness(agent, root) : workspaceConnect(agent, safe, mode) }));
       saveConfig(file2, { ...previous, routeProfiles, mode }, safe);
@@ -16294,7 +16576,7 @@ function projectApi(root, opts) {
       const { profile, driftedEntrypoints } = repoProfile(safe);
       const now = /* @__PURE__ */ new Date();
       const since = new Date(now.getTime() - 29 * 864e5).toISOString().slice(0, 10);
-      const prices = safeFile(configRoot, join43(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : void 0;
+      const prices = safeFile(configRoot, join44(configRoot, "prices.json"), safe, { missing: true }) ? configRoot : void 0;
       const spendDirs = [root, ...siblingWorktreeRoots(root).slice(0, 8)];
       const seenSpendFiles = /* @__PURE__ */ new Set();
       const rows = [];
@@ -16311,7 +16593,7 @@ function projectApi(root, opts) {
       }
       rows.push(...antigravitySpendRows(spendDirs, since, prices, { roots: resolvedTerminalRoots() }));
       const coveredClientDay = new Set(rows.map((r) => `${r.client}|${r.day}`));
-      if (existsSync29(join43(paths.snoutDir, "threads"))) {
+      if (existsSync29(join44(paths.snoutDir, "threads"))) {
         for (const t of listThreads(paths.snoutDir, 50)) {
           for (const turn2 of t.turns) {
             if (!turn2.tokens) continue;
@@ -16365,7 +16647,7 @@ function projectApi(root, opts) {
     "POST /api/mode": (body, _url, cfg, safe) => {
       const next = body.mode;
       if (next !== "observe" && next !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
-      for (const file2 of [paths.config, join43(root, ".claude", "settings.json"), join43(root, ".claude", "settings.local.json")]) {
+      for (const file2 of [paths.config, join44(root, ".claude", "settings.json"), join44(root, ".claude", "settings.local.json")]) {
         const path = mustFile(root, file2, safe, true);
         if (!existsSync29(path)) continue;
         try {
@@ -16410,7 +16692,7 @@ function projectApi(root, opts) {
       if (body.dryRun !== true) confirmed(body);
       checkRecords(".snout/handoffs");
       mustFile(root, paths.config, safe, true);
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       const result = await sendTask(
         root,
         {
@@ -16466,7 +16748,7 @@ function projectApi(root, opts) {
       const action = text2(body, "action", 16);
       if (!["refresh", "pin", "clear"].includes(action)) throw new HttpError(400, "Choose refresh, pin or clear.");
       if (action === "clear") confirmed(body);
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       if (action === "clear") clearRepoProfile(root, paths.snoutDir);
       else if (action === "refresh") {
         const previous = loadRepoProfile(root, paths.snoutDir, safe);
@@ -16525,7 +16807,7 @@ function projectApi(root, opts) {
       const excludeIds = new Set(Array.isArray(body.excludeIds) ? body.excludeIds.filter((x) => typeof x === "string" && ID.test(x)) : []);
       let handoffBlock = null;
       const resolvedId = handoffId || (threadId ? loadThread(paths.snoutDir, threadId)?.turns.findLast((t) => t.postHandoffId)?.postHandoffId : void 0);
-      if (resolvedId && existsSync29(join43(paths.snoutDir, "handoffs"))) {
+      if (resolvedId && existsSync29(join44(paths.snoutDir, "handoffs"))) {
         checkRecords(".snout/handoffs");
         const loaded2 = loadLatestHandoff(root, paths.snoutDir, { id: resolvedId, cfg: safe });
         if (loaded2 && loaded2.packet.id === resolvedId) {
@@ -16620,7 +16902,7 @@ function projectApi(root, opts) {
       if (action === "promote") {
         const name = text2(body, "name", 41);
         if (!SKILL_NAME.test(name)) throw new HttpError(400, "Use a lowercase skill name with digits or dashes.");
-        for (const dir of [".agents", ".claude"]) mustFile(root, join43(root, dir, "skills", name, "SKILL.md"), safe, true);
+        for (const dir of [".agents", ".claude"]) mustFile(root, join44(root, dir, "skills", name, "SKILL.md"), safe, true);
         const preview = promotionPreview(root, s, [id], name);
         if (preview.files.some((f) => display(f.content) !== f.content)) throw new HttpError(400, "Remove credentials or absolute paths from the lesson before promoting.");
         const code = text2(body, "code", 8, false);
@@ -16637,7 +16919,7 @@ function projectApi(root, opts) {
       confirmed(body);
       if (!Array.isArray(body.paths) || !body.paths.length || body.paths.length > 50 || !body.paths.every((p) => typeof p === "string" && archiveRel(p))) throw new HttpError(400, "Choose project-relative files to archive.");
       checkRecords(".snout/archive");
-      for (const path of body.paths) mustFile(root, join43(root, path), safe);
+      for (const path of body.paths) mustFile(root, join44(root, path), safe);
       return archiveFiles(root, body.paths);
     },
     "POST /api/audit/restore": (body, _url, _cfg, safe) => {
@@ -16673,7 +16955,7 @@ function projectApi(root, opts) {
   }
   function onboarding(cfg, safe) {
     const config = mustFile(root, paths.config, safe, true);
-    const profile = mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+    const profile = mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
     let saved = {};
     try {
       saved = jsonRecord(config);
@@ -16693,7 +16975,7 @@ function projectApi(root, opts) {
         } catch {
         }
         const configured = files.some((path) => {
-          const file2 = safeFile(root, join43(root, path), safe);
+          const file2 = safeFile(root, join44(root, path), safe);
           if (!file2) return false;
           const value = readFileSync33(file2, "utf8");
           if (file2.endsWith(".toml")) return /^\s*\[mcp_servers\.(?:snout|"snout"|'snout')\]\s*$/m.test(value);
@@ -16727,7 +17009,7 @@ function projectApi(root, opts) {
     const files = [
       ...hooked ? [agentHooksFile(agent, root)] : [],
       ...agent !== "antigravity" ? [mcpConfigFile(agent, root)] : [],
-      ...agent === "claude" ? [join43(root, ".claude/settings.json"), join43(root, ".claude/settings.local.json")] : []
+      ...agent === "claude" ? [join44(root, ".claude/settings.json"), join44(root, ".claude/settings.local.json")] : []
     ];
     for (const path of files) {
       const file2 = mustFile(root, path, cfg, true);
@@ -16757,15 +17039,15 @@ function projectApi(root, opts) {
     return loadConfig({ ...paths, config }, { readOnly: true, userFile: safeFile(dirname20(userFile), userFile, DEFAULTS) ?? "" });
   }
   function checkRecords(dir) {
-    containedPath(root, join43(root, dir));
+    containedPath(root, join44(root, dir));
   }
   function repoProfile(cfg) {
-    const file2 = mustFile(root, join43(paths.snoutDir, "profile.json"), cfg, true);
+    const file2 = mustFile(root, join44(paths.snoutDir, "profile.json"), cfg, true);
     const saved = loadRepoProfile(root, paths.snoutDir, cfg);
     const profile = saved ?? detectRepoProfile(root, cfg);
     const rendered = renderRepoProfile(profile, root, cfg);
     const driftedEntrypoints = profile.entrypoints.flatMap((f) => {
-      const local = safeFile(root, join43(root, f.path), cfg);
+      const local = safeFile(root, join44(root, f.path), cfg);
       const hash6 = local ? createHash17("sha256").update(readFileSync33(local)).digest("hex") : null;
       return hash6 === f.sha256 ? [] : [{ path: f.path, reason: hash6 ? "modified" : "missing/unavailable" }];
     });
@@ -16874,8 +17156,8 @@ function projectApi(root, opts) {
     checkRecords(".snout/archive");
     return listArchives(root).filter((archive) => archive.files.every((f) => {
       if (!archiveRel(f.path)) return false;
-      const base = join43(root, ".snout", "archive", archive.id);
-      return !!safeFile(root, join43(base, f.path), cfg, { missing: true }) && !!safeFile(root, join43(root, f.path), cfg, { missing: true });
+      const base = join44(root, ".snout", "archive", archive.id);
+      return !!safeFile(root, join44(base, f.path), cfg, { missing: true }) && !!safeFile(root, join44(root, f.path), cfg, { missing: true });
     }));
   }
   function turnBin(agent) {
@@ -16935,7 +17217,7 @@ function projectApi(root, opts) {
       throw new HttpError(400, "Choose two distinct saved sessions and a checkpoint.");
     checkRecords(".snout/threads");
     checkRecords(".snout/handoffs");
-    mustFile(root, join43(paths.snoutDir, "profile.json"), cfg, true);
+    mustFile(root, join44(paths.snoutDir, "profile.json"), cfg, true);
     const destination = loadThread(paths.snoutDir, parent);
     const source = loadThread(paths.snoutDir, worker);
     const last = source?.turns.at(-1), target = destination?.turns.at(-1)?.agent;
@@ -17000,7 +17282,7 @@ function projectApi(root, opts) {
     let agent = body.agent;
     let routed;
     if (agent === "auto") {
-      const installed = HARNESS_AGENTS.filter((a) => turnBin(a));
+      const installed = HARNESS_AGENTS.filter((a) => AGENT_CAPABILITIES[a].auto && turnBin(a));
       if (!installed.length) throw new HttpError(400, "Install Claude Code, Codex, or the Antigravity CLI to chat.");
       const established = installed.filter((a) => a !== "antigravity");
       const available = established.length ? established : installed;
@@ -17011,7 +17293,7 @@ function projectApi(root, opts) {
       let quotaReason = null;
       const quotas = readProviderQuotas({ roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots });
       const lowQuotaOf = (a) => {
-        const q = quotas[a];
+        const q = a === "codex" ? quotas.codex : a === "antigravity" ? quotas.antigravity : void 0;
         if (!q) return null;
         const wins = [
           q.primary && !q.primary.resetPassed ? { remainingPct: q.primary.remainingPct, label: q.primary.windowMinutes >= 1440 ? "7d" : Math.round(q.primary.windowMinutes / 60) + "h" } : null,
@@ -17022,7 +17304,7 @@ function projectApi(root, opts) {
       const low2 = lowQuotaOf(agent);
       if (low2) {
         const alt = installed.find((a) => a !== agent && !lowQuotaOf(a));
-        const labelOf2 = (a) => a === "claude" ? "Claude" : a === "codex" ? "Codex" : "Antigravity";
+        const labelOf2 = (a) => AGENT_CAPABILITIES[a].label;
         if (alt) {
           const prevAgent = agent;
           agent = alt;
@@ -17033,12 +17315,16 @@ function projectApi(root, opts) {
           quotaReason = `${labelOf2(agent)} ${low2.label} limit is at ${low2.remainingPct}% left \u2014 stepped down to ${tier} tier to stretch quota.`;
         }
       }
-      const configured = cfg.routeProfiles?.[agent]?.[tier]?.trim() || (agent === "antigravity" ? void 0 : PRESETS[agent][tier]);
+      const autoProfile = agent === "grok" ? void 0 : cfg.routeProfiles?.[agent];
+      const preset = agent === "antigravity" || agent === "grok" ? void 0 : PRESETS[agent][tier];
+      const configured = autoProfile?.[tier]?.trim() || preset;
       model = configured && SEND_MODEL.test(configured) ? configured : void 0;
       routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null, quotaReason };
-    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose Claude, Codex, Antigravity, or Auto.");
-    if (!model && effortTier) {
-      const configured = cfg.routeProfiles?.[agent]?.[effortTier]?.trim() || (agent === "antigravity" ? void 0 : PRESETS[agent][effortTier]);
+    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose an available coding agent or Auto.");
+    if (!model && effortTier && AGENT_CAPABILITIES[agent].model) {
+      const manualProfile = agent === "grok" ? void 0 : cfg.routeProfiles?.[agent];
+      const preset = agent === "antigravity" || agent === "grok" ? void 0 : PRESETS[agent][effortTier];
+      const configured = manualProfile?.[effortTier]?.trim() || preset;
       if (configured && SEND_MODEL.test(configured)) model = configured;
     }
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
@@ -17097,7 +17383,7 @@ function projectApi(root, opts) {
     } else if (attachId) {
       if (!HANDOFF_ID.test(attachId)) throw new HttpError(400, "Choose a valid checkpoint.");
       checkRecords(".snout/handoffs");
-      mustFile(root, join43(paths.snoutDir, "profile.json"), safe, true);
+      mustFile(root, join44(paths.snoutDir, "profile.json"), safe, true);
       try {
         const prepared2 = prepareHandoff(paths, safe, { workbench: true, target: agent, id: attachId });
         if (prepared2.packet.id !== attachId) throw new Error("Checkpoint mismatch.");
@@ -17109,7 +17395,7 @@ function projectApi(root, opts) {
         throw new HttpError(400, "Choose an available checkpoint.");
       }
     } else if (brief) {
-      const file2 = archiveRel(brief) && /\.(?:md|txt|rst)$/i.test(brief) && safeFile(root, join43(root, brief), safe, { max: 8192 });
+      const file2 = archiveRel(brief) && /\.(?:md|txt|rst)$/i.test(brief) && safeFile(root, join44(root, brief), safe, { max: 8192 });
       if (!file2 || !archiveRel(rel(file2))) throw new HttpError(400, "Choose a project text brief (.md, .txt, .rst) up to 8 KiB.");
       attachment = display(readFileSync33(file2, "utf8"));
       if (!attachment.trim() || attachment.includes("\0")) throw new HttpError(400, "Choose a nonempty text brief.");
@@ -17537,13 +17823,13 @@ function renderEconomicsReport(comp) {
 
 // src/gate/repeat.ts
 import { existsSync as existsSync30, readFileSync as readFileSync35, statSync as statSync28 } from "node:fs";
-import { join as join44 } from "node:path";
+import { join as join45 } from "node:path";
 import { createHash as createHash18 } from "node:crypto";
 import { createRequire as createRequire4 } from "node:module";
 var MAX_ENTRIES = 2e3;
 var MAX_WINDOWS = 20;
-var storePath = (snoutDir) => join44(snoutDir, "reads.json");
-var dbPath = (snoutDir) => join44(snoutDir, "reads.sqlite");
+var storePath = (snoutDir) => join45(snoutDir, "reads.json");
+var dbPath = (snoutDir) => join45(snoutDir, "reads.sqlite");
 var sqliteMod2;
 function getSqlite() {
   if (process.env.SNOUT_INDEX === "off") return null;
@@ -17764,7 +18050,7 @@ function forgetReads(snoutDir, session2) {
 }
 
 // src/cli.ts
-var BIN = resolve30(process.argv[1] ?? "dist/snout.mjs");
+var BIN = resolve31(process.argv[1] ?? "dist/snout.mjs");
 var requestStart = 0;
 var elapsedMs = () => Math.round(performance.now() - requestStart);
 var HOOK_EVENTS = /* @__PURE__ */ new Set(["session-start", "prompt-submit", "pre-tool", "post-tool", "pre-compact", "stop", "squeeze"]);
@@ -17840,8 +18126,8 @@ async function cmdUi(args) {
   });
   say(args.includes("--json") ? JSON.stringify({ url: ui.url, port: ui.port }) : ui.url);
   if (args.includes("--no-open") || !process.stdin.isTTY || !process.stdout.isTTY) return;
-  const [program, ...params] = process.platform === "win32" ? [join45(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", ui.url] : process.platform === "darwin" ? ["/usr/bin/open", ui.url] : ["xdg-open", ui.url];
-  const browser = spawn4(program, params, { stdio: "ignore", windowsHide: true });
+  const [program, ...params] = process.platform === "win32" ? [join46(process.env.SystemRoot || "C:\\Windows", "System32", "rundll32.exe"), "url.dll,FileProtocolHandler", ui.url] : process.platform === "darwin" ? ["/usr/bin/open", ui.url] : ["xdg-open", ui.url];
+  const browser = spawn5(program, params, { stdio: "ignore", windowsHide: true });
   browser.on("error", () => {
   });
   browser.unref();
@@ -17872,7 +18158,7 @@ function onAgentHook(agent, event, raw) {
   const text3 = fromInternal(agent, event, out);
   if (text3) writeOut(text3);
 }
-var spendCache = (paths) => existsSync31(paths.snoutDir) ? join45(paths.snoutDir, "spend-cache.json") : null;
+var spendCache = (paths) => existsSync31(paths.snoutDir) ? join46(paths.snoutDir, "spend-cache.json") : null;
 function cmdStatus(paths, cfg) {
   const rows = readDecisions(paths.ledger, 2e4);
   const s = summarizeLedger(rows);
@@ -17903,7 +18189,7 @@ function cmdSpend(paths, args) {
   const days = i >= 0 ? Math.max(1, Number(args[i + 1]) || 30) : 30;
   const since = new Date(Date.now() - (days - 1) * 864e5).toISOString().slice(0, 10);
   const cfgDir = configDir();
-  const spend = readSpend(all ? null : paths.projectDir, all ? join45(cfgDir, "spend-cache.json") : join45(paths.snoutDir, "spend-cache.json"), cfgDir);
+  const spend = readSpend(all ? null : paths.projectDir, all ? join46(cfgDir, "spend-cache.json") : join46(paths.snoutDir, "spend-cache.json"), cfgDir);
   const s = summarizeSpend([...spend.values()].flat(), since, /* @__PURE__ */ new Date(), cfgDir);
   const daily = all ? [] : dailyAggregates(readDecisions(paths.ledger, 2e4), since);
   const held = daily.reduce((a, d) => a + d.heldBack, 0);
@@ -17935,7 +18221,7 @@ function cmdSpend(paths, args) {
     const rest = projects.slice(10);
     if (rest.length) lines.push(`    ${pad(`${rest.length} more`, 42, true)}${pad(usd(rest.reduce((a, p) => a + p.s.costUsd, 0)), 11)}`);
   }
-  if (s.unpriced.length) lines.push("", `  No list price for ${s.unpriced.map((m) => safeText(m, 40)).join(", ")}: tokens counted, cost left out. Add it to ${join45(configDir(), "prices.json")}.`);
+  if (s.unpriced.length) lines.push("", `  No list price for ${s.unpriced.map((m) => safeText(m, 40)).join(", ")}: tokens counted, cost left out. Add it to ${join46(configDir(), "prices.json")}.`);
   lines.push("", "  A Claude or ChatGPT subscription is not billed per token; this is what the same work costs on the API.");
   say(lines.join("\n"));
 }
@@ -17946,6 +18232,7 @@ function cmdActivation(args) {
   const desktopConfig = configAt === -1 ? void 0 : args[configAt + 1];
   const positionals = args.filter((a, i) => !a.startsWith("--") && i !== (configAt === -1 ? -1 : configAt + 1));
   const name = positionals[0], explicit = projectHarness(name);
+  if (explicit === "grok") return say("Choose Grok Build in Workbench. No project hooks are required.");
   const desktop = name === "desktop" || args.includes("--desktop");
   const automatic = !name || args.includes("--all");
   const { projectDir } = resolvePaths(process.cwd(), { readOnly: true });
@@ -18253,14 +18540,14 @@ function sessionWithoutPlugin(paths) {
   return newest && !newest[1].recording && newest[0] !== "unknown" ? newest[0] : null;
 }
 var pluginNotice = null;
-var sessionsDir = (paths) => join45(paths.snoutDir, "sessions");
-var markerOf = (paths, session2) => join45(sessionsDir(paths), session2.replace(/[^\w.-]/g, "_").slice(0, 80));
+var sessionsDir = (paths) => join46(paths.snoutDir, "sessions");
+var markerOf = (paths, session2) => join46(sessionsDir(paths), session2.replace(/[^\w.-]/g, "_").slice(0, 80));
 function markPluginStarted(paths, session2) {
   try {
     mkdirSync24(sessionsDir(paths), { recursive: true });
-    writeFileSync5(markerOf(paths, session2), "");
-    const all = readdirSync13(sessionsDir(paths)).map((f) => ({ f, t: statSync29(join45(sessionsDir(paths), f)).mtimeMs })).sort((a, b) => b.t - a.t);
-    for (const { f } of all.slice(50)) rmSync7(join45(sessionsDir(paths), f), { force: true });
+    writeFileSync6(markerOf(paths, session2), "");
+    const all = readdirSync13(sessionsDir(paths)).map((f) => ({ f, t: statSync29(join46(sessionsDir(paths), f)).mtimeMs })).sort((a, b) => b.t - a.t);
+    for (const { f } of all.slice(50)) rmSync8(join46(sessionsDir(paths), f), { force: true });
   } catch (err) {
     recordError("markPluginStarted", err);
   }
@@ -18271,7 +18558,7 @@ function pluginMissingNotice(paths, input) {
   const marker = markerOf(paths, session2);
   if (existsSync31(marker) || existsSync31(marker + ".warned")) return null;
   try {
-    writeFileSync5(marker + ".warned", "");
+    writeFileSync6(marker + ".warned", "");
   } catch (err) {
     recordError("pluginMissingNotice", err);
     return null;
@@ -18341,7 +18628,7 @@ function afterCompactNote(input, paths, cfg, session2) {
     const card = captureSession(paths.snoutDir, paths.projectDir, session2, agentName(), facts) ?? readCard(paths.snoutDir, session2);
     checkpointHandoff(paths, cfg, session2, input, facts, card?.branch);
     const text3 = afterCompaction(facts, { session: card ? session2 : void 0 });
-    if (text3) appendRow(join45(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "after-compact", tokensEst: estimateTokens(Buffer.byteLength(text3), "x.md") });
+    if (text3) appendRow(join46(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "after-compact", tokensEst: estimateTokens(Buffer.byteLength(text3), "x.md") });
     return text3;
   } catch (err) {
     recordError("afterCompact", err);
@@ -18383,7 +18670,7 @@ function startBrief(input, paths, cfg, session2) {
     const recent = hint && cfg.memoryRecent === true ? recentIndex(cards, session2, unfinished) : "";
     const text3 = recent ? `${hint}
 ${recent}` : hint;
-    if (text3) appendRow(join45(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "hint", ...unfinished ? { unfinished } : {}, ...recent ? { recent: recent.split("\n").length - 1 } : {}, tokensEst: estimateTokens(Buffer.byteLength(text3), "x.txt") });
+    if (text3) appendRow(join46(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "hint", ...unfinished ? { unfinished } : {}, ...recent ? { recent: recent.split("\n").length - 1 } : {}, tokensEst: estimateTokens(Buffer.byteLength(text3), "x.txt") });
     return text3;
   } catch (err) {
     recordError("memoryHint", err);
@@ -18393,7 +18680,7 @@ ${recent}` : hint;
 var noteCite = (o) => o.lesson ? `a lesson the user approved, for when ${safeText(o.lesson.applies.replace(/^when\s+/i, ""), 120)}; ${lessonCite(o)}` : cite(o);
 function scriptsText(projectDir) {
   try {
-    const scripts = JSON.parse(readFileSync36(join45(projectDir, "package.json"), "utf8")).scripts ?? {};
+    const scripts = JSON.parse(readFileSync36(join46(projectDir, "package.json"), "utf8")).scripts ?? {};
     return Object.entries(scripts).filter(([k, v]) => typeof v === "string" && /^(?:test(?::.*)?|check|verify|ci)$/.test(k)).map(([, v]) => v).join("\n");
   } catch {
     return "";
@@ -18506,7 +18793,7 @@ function promptNotes(prompt, paths, cfg, state) {
     if (leftShown && resumed && left.includes(resumed.id))
       state.resumed = { id: resumed.id, digest: checkpointDigest(resumed) };
     if (block.items.length || block.dropped.length || left || peerText) {
-      appendRow(join45(paths.snoutDir, "recall.jsonl"), {
+      appendRow(join46(paths.snoutDir, "recall.jsonl"), {
         ts: (/* @__PURE__ */ new Date()).toISOString(),
         session: state.session,
         turn: state.turn,
@@ -18655,7 +18942,7 @@ function cmdOutput(paths, cfg, args) {
 }
 var FIRST_RUN_MIN_READS = 3;
 function firstRunReport(paths, cfg, s) {
-  const flag = join45(paths.snoutDir, "first-run.json");
+  const flag = join46(paths.snoutDir, "first-run.json");
   if (cfg.mode !== "observe" || existsSync31(flag) || s.reads < FIRST_RUN_MIN_READS || s.couldHoldBack <= 0) return null;
   let usd = "";
   try {
@@ -18678,17 +18965,17 @@ function setMode(paths, next) {
 var SQUEEZE_LOGS_KEPT = 30;
 function firstForCall(paths, id) {
   if (!id) return true;
-  const dir = join45(paths.snoutDir, "calls");
+  const dir = join46(paths.snoutDir, "calls");
   try {
     mkdirSync24(dir, { recursive: true });
-    writeFileSync5(join45(dir, createHash19("sha256").update(id).digest("hex").slice(0, 24)), "", { flag: "wx" });
+    writeFileSync6(join46(dir, createHash19("sha256").update(id).digest("hex").slice(0, 24)), "", { flag: "wx" });
   } catch (err) {
     if (err.code === "EEXIST") return false;
     return true;
   }
   try {
     const all = readdirSync13(dir);
-    if (all.length > 400) for (const f of all.map((f2) => ({ f: f2, t: statSync29(join45(dir, f2)).mtimeMs })).sort((a, b) => a.t - b.t).slice(0, all.length - 200)) rmSync7(join45(dir, f.f), { force: true });
+    if (all.length > 400) for (const f of all.map((f2) => ({ f: f2, t: statSync29(join46(dir, f2)).mtimeMs })).sort((a, b) => a.t - b.t).slice(0, all.length - 200)) rmSync8(join46(dir, f.f), { force: true });
   } catch {
   }
   return true;
@@ -18791,17 +19078,17 @@ function onCompactGrep(input, paths, cfg) {
   });
   emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...response, content: grouped.text } } });
 }
-var savedPath = (paths, logName) => join45(paths.snoutDir, "squeeze", logName).replace(/\\/g, "/");
+var savedPath = (paths, logName) => join46(paths.snoutDir, "squeeze", logName).replace(/\\/g, "/");
 var squeezeLogName = (command) => `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash19("sha256").update(command).digest("hex").slice(0, 8)}.log`;
 function saveSqueezeLog(paths, logName, command, full) {
-  const dir = join45(paths.snoutDir, "squeeze");
+  const dir = join46(paths.snoutDir, "squeeze");
   try {
     mkdirSync24(dir, { recursive: true });
-    writeAtomic(join45(dir, logName), `$ ${command}
+    writeAtomic(join46(dir, logName), `$ ${command}
 
 ${full}`);
     const logs = readdirSync13(dir).filter((f) => f.endsWith(".log")).sort();
-    for (const old of logs.slice(0, Math.max(0, logs.length - SQUEEZE_LOGS_KEPT))) rmSync7(join45(dir, old), { force: true });
+    for (const old of logs.slice(0, Math.max(0, logs.length - SQUEEZE_LOGS_KEPT))) rmSync8(join46(dir, old), { force: true });
     return true;
   } catch (err) {
     recordError("squeeze log", err);
@@ -18851,7 +19138,7 @@ function onMcpTrim(input, paths, cfg, started) {
       return emit({ hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput } });
     }
   }
-  const dir = join45(paths.snoutDir, "squeeze");
+  const dir = join46(paths.snoutDir, "squeeze");
   const logName = `${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${createHash19("sha256").update(tool).digest("hex").slice(0, 8)}.txt`;
   const t = isIssueTool(input.tool_name) ? null : trimMcp(input.tool_response, savedPath(paths, logName), { queryTerms: state.promptTerms });
   if (!t) {
@@ -18860,9 +19147,9 @@ function onMcpTrim(input, paths, cfg, started) {
   }
   try {
     mkdirSync24(dir, { recursive: true });
-    writeAtomic(join45(dir, logName), mcpPlainText(tool, input.tool_input, input.tool_response));
+    writeAtomic(join46(dir, logName), mcpPlainText(tool, input.tool_input, input.tool_response));
     const logs = readdirSync13(dir).sort();
-    for (const old of logs.slice(0, Math.max(0, logs.length - SQUEEZE_LOGS_KEPT))) rmSync7(join45(dir, old), { force: true });
+    for (const old of logs.slice(0, Math.max(0, logs.length - SQUEEZE_LOGS_KEPT))) rmSync8(join46(dir, old), { force: true });
   } catch (err) {
     recordError("mcp trim log", err);
     return emit({});
@@ -18918,7 +19205,7 @@ function onPromptSubmit(input, paths, cfg) {
   });
 }
 var promptHash = (prompt) => createHash19("sha256").update(prompt).digest("hex").slice(0, 12);
-var antigravityState = (dir, session2) => join45(dir, "antigravity", createHash19("sha256").update(session2).digest("hex") + ".json");
+var antigravityState = (dir, session2) => join46(dir, "antigravity", createHash19("sha256").update(session2).digest("hex") + ".json");
 var agentName = () => client === "gemini" || client === "codex" || client === "antigravity" ? client : "claude";
 function readHookFacts(transcript, paths, session2, cwd) {
   if (client === "gemini" || client === "antigravity") {
@@ -18939,7 +19226,7 @@ function readHookFacts(transcript, paths, session2, cwd) {
   );
 }
 function sessionLessonStores(paths, cfg) {
-  const configRoot = resolve30(configDir());
+  const configRoot = resolve31(configDir());
   const stores = storesFor(paths.projectDir, paths.snoutDir, configRoot);
   return { ...stores, fileGuard(file2, write3) {
     try {
@@ -19196,7 +19483,7 @@ Usage: snout memory leftoff on|off`);
     return say(forgetCard(paths.snoutDir, id) ? `Forgot ${safeText(id, 80)}.` : `No card for ${safeText(id, 80)}.`);
   }
   const cards = listCards(paths.snoutDir);
-  const head = `Memory is ${cfg.memory === false ? "off" : "on"} \xB7 ${cards.length} session record${cards.length === 1 ? "" : "s"} in ${toRel(join45(paths.snoutDir, "memory"), paths.projectDir)}`;
+  const head = `Memory is ${cfg.memory === false ? "off" : "on"} \xB7 ${cards.length} session record${cards.length === 1 ? "" : "s"} in ${toRel(join46(paths.snoutDir, "memory"), paths.projectDir)}`;
   const rows = cards.slice(0, 20).map((c) => `  ${c.updated.slice(0, 10)}  ${c.agent.padEnd(6)} ${safeText(c.session, 36)}  ${safeText(c.task ?? c.commits[0]?.subject ?? "", 70)}${c.commits.length ? `  [${c.commits.map((k) => k.sha.slice(0, 7)).join(" ")}]` : ""}`);
   const index = indexStatus(storesFor(paths.projectDir, paths.snoutDir, configDir()).indexFile);
   const indexLine2 = index.available ? `Local index: ${index.records} record${index.records === 1 ? "" : "s"}, ${(index.bytes / 1024).toFixed(0)} KB (SQLite, this machine only; snout memory reindex rebuilds it from the files)` : "Local index: none on this Node; memory reads the files directly";
@@ -19204,7 +19491,7 @@ Usage: snout memory leftoff on|off`);
 }
 function memoryUseLines(paths, cfg) {
   const since = Date.now() - 30 * 864e5;
-  const rows = readRows(join45(paths.snoutDir, "recall.jsonl")).filter((r) => Date.parse(r.ts ?? "") >= since);
+  const rows = readRows(join46(paths.snoutDir, "recall.jsonl")).filter((r) => Date.parse(r.ts ?? "") >= since);
   const n = (k) => rows.filter((r) => r.kind === k).length;
   const empty = rows.filter((r) => r.kind === "search" && !r.shown?.length).length;
   const opened = rows.filter((r) => r.kind === "fetch" && !r.missed).length;
@@ -19287,7 +19574,7 @@ Usage: snout import github on|off`);
     return say(`snout: import stopped: ${safeText(err.message, 200)}`);
   } finally {
     if (background) try {
-      rmSync7(join45(configDir(), "history", stores.project, "running"), { force: true });
+      rmSync8(join46(configDir(), "history", stores.project, "running"), { force: true });
     } catch {
     }
   }
@@ -19298,7 +19585,7 @@ Usage: snout import github on|off`);
     `${r.first ? "Imported" : "Updated"} this project's history from ${r.since.slice(0, 10)}: ${n(a.commit, "commit")}, ${n(a.pr, "PR")}, ${n(a.run, "failed CI run")}, ${n(a.session, "past session")} new \xB7 ${r.total} record${r.total === 1 ? "" : "s"} kept${r.dropped ? ` (${r.dropped} oldest dropped for the ${r.total}-record cap)` : ""}${r.gone ? ` \xB7 ${n(r.gone, "commit")} no branch has any more (rebased or amended) removed` : ""}.`,
     r.ghSkipped ? `GitHub: ${r.ghSkipped}${/not installed|auth|login/i.test(r.ghSkipped) ? "; PRs and CI runs are read with gh once it is installed and logged in" : ""}.` : `GitHub: PRs and CI runs read with your gh login (read only).${cfg.importGithub === true ? "" : " To keep them current each day: snout import github on"}`,
     r.redacted ? `${n(r.redacted, "credential")} found in that text and replaced before saving.` : "",
-    `Kept on this machine only: ${toRel(r.dir, paths.projectDir)}${a.session ? ` and session records in ${toRel(join45(paths.snoutDir, "memory"), paths.projectDir)}` : ""}. Agents find it with snout_memory_search; try: snout memory search "<words>"`,
+    `Kept on this machine only: ${toRel(r.dir, paths.projectDir)}${a.session ? ` and session records in ${toRel(join46(paths.snoutDir, "memory"), paths.projectDir)}` : ""}. Agents find it with snout_memory_search; try: snout memory search "<words>"`,
     cfg.memory === false ? "Memory is off here (snout memory on), so agents are not told it exists." : ""
   ].filter(Boolean).join("\n"));
 }
@@ -19307,7 +19594,7 @@ function startImport(paths, cfg) {
   try {
     const key2 = projectKey(paths.projectDir);
     if (!claimImport(configDir(), key2)) return;
-    spawn4(process.execPath, [BIN, "import", "--background"], { cwd: paths.projectDir, detached: true, stdio: "ignore", windowsHide: true }).unref();
+    spawn5(process.execPath, [BIN, "import", "--background"], { cwd: paths.projectDir, detached: true, stdio: "ignore", windowsHide: true }).unref();
   } catch (err) {
     recordError("backgroundImport", err);
   }
@@ -19341,8 +19628,8 @@ function cmdFast(paths, cfg, v) {
 var SERVE_BUILD = version;
 var SERVE_IDLE_MS = Number(process.env.SNOUT_SERVE_IDLE_MS) || 30 * 6e4;
 var healthUrl = () => `http://127.0.0.1:${HOOK_PORT}/snout/v1/health`;
-var servePidFile = () => join45(configDir(), `serve-${HOOK_PORT}.pid`);
-var serveTokenFile = () => join45(configDir(), `serve-${HOOK_PORT}.token`);
+var servePidFile = () => join46(configDir(), `serve-${HOOK_PORT}.pid`);
+var serveTokenFile = () => join46(configDir(), `serve-${HOOK_PORT}.token`);
 function readServeToken() {
   try {
     return readFileSync36(serveTokenFile(), "utf8").trim();
@@ -19368,7 +19655,7 @@ function reviveServer(paths, cfg) {
     if (err.code === "EPERM") return;
   }
   try {
-    spawn4(process.execPath, [BIN, "serve"], { cwd: paths.projectDir, detached: true, stdio: "ignore", windowsHide: true }).unref();
+    spawn5(process.execPath, [BIN, "serve"], { cwd: paths.projectDir, detached: true, stdio: "ignore", windowsHide: true }).unref();
   } catch (err) {
     recordError("reviveServer", err);
   }
@@ -19397,7 +19684,7 @@ async function serverVersion() {
 }
 async function ensureServer() {
   if (isCurrent(await serverVersion())) return;
-  const child = spawn4(process.execPath, [BIN, "serve"], { detached: true, stdio: "ignore", windowsHide: true });
+  const child = spawn5(process.execPath, [BIN, "serve"], { detached: true, stdio: "ignore", windowsHide: true });
   child.unref();
   for (let i = 0; i < 80; i++) {
     await new Promise((r) => setTimeout(r, 50));
@@ -19477,7 +19764,7 @@ function startServer() {
     try {
       ensureDir(configDir());
       writeAtomic(servePidFile(), String(process.pid));
-      writeFileSync5(serveTokenFile(), serveToken, { mode: 384 });
+      writeFileSync6(serveTokenFile(), serveToken, { mode: 384 });
     } catch (err) {
       recordError("servePid", err);
     }
@@ -19605,7 +19892,7 @@ function cmdHandoffTo(paths, args) {
   const json = args.includes("--json");
   try {
     const target = projectHarness(args[0]);
-    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|cursor> [--id <handoffId> | --objective "\u2026"] [--from <agent>] [--print] [--json] [--copy]');
+    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|grok|cursor> [--id <handoffId> | --objective "\u2026"] [--from <agent>] [--print] [--json] [--copy]');
     const option = (flag) => {
       const i = args.indexOf(flag);
       if (i < 0) return void 0;
@@ -19648,7 +19935,7 @@ function cmdHandoff(paths, args) {
     if (json) return say(JSON.stringify(packets, null, 2));
     if (!packets.length) return say('No matching checkpoint yet. Finish a task with Snout connected or run snout handoff export --objective "..."');
     const rows = packets.map((p) => `  ${p.id}  ${p.createdAt.slice(0, 16).replace("T", " ")}Z  ${(p.branch ?? "-").padEnd(16)} ${p.sourceHarness.padEnd(11)} ${safeText(p.objective, 70)}`);
-    return say([`${packets.length} handoff${packets.length === 1 ? "" : "s"} in ${toRel(join45(paths.snoutDir, "handoffs"), paths.projectDir)}:`, ...rows].join("\n"));
+    return say([`${packets.length} handoff${packets.length === 1 ? "" : "s"} in ${toRel(join46(paths.snoutDir, "handoffs"), paths.projectDir)}:`, ...rows].join("\n"));
   }
   if (sub === "load") {
     const id = opt("--id");
@@ -19772,7 +20059,7 @@ function onPreTool(input, paths, cfg) {
     emit({});
     return;
   }
-  const absPath = isAbsolute18(filePath) ? filePath : join45(paths.projectDir, filePath);
+  const absPath = isAbsolute18(filePath) ? filePath : join46(paths.projectDir, filePath);
   const state = loadState(paths.state, input.session_id ?? "unknown");
   if (tool === "Read" && cfg.mode === "enforce" && cfg.repeatReads !== false) {
     const rel = toRel(absPath, paths.projectDir);
@@ -20160,7 +20447,7 @@ function onPostTool(input, paths, cfg) {
   if (input.tool_name === "Read" && filePath) {
     const window = returnedWindow(input.tool_response) ?? (input.tool_response?.type === "image" ? "full" : null);
     if (window) {
-      const abs = isAbsolute18(filePath) ? filePath : join45(paths.projectDir, filePath);
+      const abs = isAbsolute18(filePath) ? filePath : join46(paths.projectDir, filePath);
       rememberRead(paths.snoutDir, state.session, agentOf2(input).agentId, abs, toRel(abs, paths.projectDir), window, state.turn);
     }
   } else if (input.tool_name === "Bash") {
@@ -20259,7 +20546,7 @@ function checkpointHandoff(paths, cfg, session2, input, facts, branch) {
 }
 function geminiCompactFile(paths, session2) {
   const id = createHash19("sha256").update(session2).digest("hex");
-  return join45(paths.snoutDir, "gemini-compact", id + ".txt");
+  return join46(paths.snoutDir, "gemini-compact", id + ".txt");
 }
 function saveGeminiCompaction(input, paths, cfg) {
   const session2 = input.session_id;
@@ -20275,7 +20562,7 @@ function saveGeminiCompaction(input, paths, cfg) {
     if (context) {
       mkdirSync24(dirname21(file2), { recursive: true });
       writeAtomic(file2, context);
-    } else rmSync7(file2, { force: true });
+    } else rmSync8(file2, { force: true });
   } catch (err) {
     recordError("geminiPreCompress", err);
   }
@@ -20297,14 +20584,14 @@ function restoreGeminiCompaction(paths, cfg, session2) {
     const tokensEst = estimateTokens(Buffer.byteLength(context), "x.md");
     const budget = typeof cfg.memoryBudget === "number" && cfg.memoryBudget >= 0 ? Math.min(cfg.memoryBudget, 4e3) : MEMORY_BUDGET;
     if (!context || tokensEst > budget) return "";
-    appendRow(join45(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "after-compact", tokensEst });
+    appendRow(join46(paths.snoutDir, "recall.jsonl"), { ts: (/* @__PURE__ */ new Date()).toISOString(), session: session2, kind: "after-compact", tokensEst });
     return context;
   } catch (err) {
     recordError("geminiAfterCompress", err);
     return "";
   } finally {
     try {
-      rmSync7(claimed, { force: true });
+      rmSync8(claimed, { force: true });
     } catch (err) {
       recordError("geminiAfterCompressCleanup", err);
     }
@@ -20431,7 +20718,7 @@ function recordToolOutput(input, paths, state, bytes) {
   });
 }
 function recordObservation(input, paths, cfg, filePath, state, bytesHint) {
-  const absPath = isAbsolute18(filePath) ? filePath : join45(paths.projectDir, filePath);
+  const absPath = isAbsolute18(filePath) ? filePath : join46(paths.projectDir, filePath);
   const rel = toRel(absPath, paths.projectDir);
   const d = decide({ absPath, projectDir: paths.projectDir, cfg });
   const returned = bytesHint ?? responseBytes(input.tool_response);
@@ -20466,7 +20753,7 @@ function recordObservation(input, paths, cfg, filePath, state, bytesHint) {
   });
 }
 function hasPreToolRow(paths, state, filePath, agentId) {
-  const rel = toRel(isAbsolute18(filePath) ? filePath : join45(paths.projectDir, filePath), paths.projectDir);
+  const rel = toRel(isAbsolute18(filePath) ? filePath : join46(paths.projectDir, filePath), paths.projectDir);
   return readDecisions(paths.ledger, 12).some(
     (r) => r.path === rel && r.turn === state.turn && r.session === state.session && r.agentId === agentId && !r.observedOnly
   );
@@ -20590,11 +20877,11 @@ function cmdAllow(paths, cfg, target) {
     say("Warning: this recursive glob can allow reads across many directories. Credential and crafted-path checks still apply.");
   }
 }
-var appliedPath = (paths) => join45(paths.snoutDir, "applied.jsonl");
+var appliedPath = (paths) => join46(paths.snoutDir, "applied.jsonl");
 function currentTips(paths, cfg) {
   let claudeMd = "";
   try {
-    claudeMd = readFileSync36(join45(paths.projectDir, "CLAUDE.md"), "utf8");
+    claudeMd = readFileSync36(join46(paths.projectDir, "CLAUDE.md"), "utf8");
   } catch {
   }
   return tipsOf(readDecisions(paths.ledger, 5e3), {
@@ -20624,7 +20911,7 @@ function cmdApply(paths, cfg, args) {
   const tip = tips[n - 1];
   if (!tip) return say(`No tip ${n}. Run snout apply to list them.`);
   const toUser = args.includes("--user") && tip.kind !== "claude-md";
-  const file2 = tip.kind === "claude-md" ? join45(paths.projectDir, "CLAUDE.md") : toUser ? userConfigPath() : paths.config;
+  const file2 = tip.kind === "claude-md" ? join46(paths.projectDir, "CLAUDE.md") : toUser ? userConfigPath() : paths.config;
   if (!args.includes("--yes")) {
     const lines = [
       `${n}. ${safeText(tip.title, 90)}`,
@@ -20668,7 +20955,7 @@ function undoApply(paths) {
     const i = text3.lastIndexOf(last.line + "\n");
     if (i < 0) return say(`The line snout added to ${safeText(last.file, 120)} is no longer there; nothing changed.`);
     const next = text3.slice(0, i) + text3.slice(i + last.line.length + 1);
-    if (last.created && next.trim() === "") rmSync7(last.file, { force: true });
+    if (last.created && next.trim() === "") rmSync8(last.file, { force: true });
     else writeAtomic(last.file, next);
   } else if (last.key) {
     setConfigKey(last.file, last.key, last.before);
@@ -20703,7 +20990,7 @@ function cmdExplain(paths, cfg, args) {
     say("Usage: snout explain <path> [--json]");
     return;
   }
-  const absPath = isAbsolute18(target) ? target : join45(paths.projectDir, target);
+  const absPath = isAbsolute18(target) ? target : join46(paths.projectDir, target);
   const rel = toRel(absPath, paths.projectDir);
   const bytes = sizeOf(absPath);
   const tokens = estimateTokens(bytes, rel);
@@ -20800,7 +21087,7 @@ function cmdScan(paths, cfg, args) {
   const topN = Math.max(0, Math.min(100, Number(flag("--top") ?? 10) || 10));
   const valued = /* @__PURE__ */ new Set(["--deny", "--ask", "--mode", "--top"]);
   const target = args.find((a, i) => !a.startsWith("--") && !valued.has(args[i - 1] ?? ""));
-  const root = target ? isAbsolute18(target) ? target : join45(paths.projectDir, target) : paths.projectDir;
+  const root = target ? isAbsolute18(target) ? target : join46(paths.projectDir, target) : paths.projectDir;
   const started = Date.now();
   const files = [];
   let truncated = false;
@@ -20815,7 +21102,7 @@ function cmdScan(paths, cfg, args) {
         truncated = true;
         break;
       }
-      const abs = join45(root, rel);
+      const abs = join46(root, rel);
       if (isRegularFile(abs)) add(abs);
     }
   }
@@ -20831,7 +21118,7 @@ function cmdScan(paths, cfg, args) {
         truncated = true;
         return;
       }
-      const abs = join45(dir, e.name);
+      const abs = join46(dir, e.name);
       if (e.isDirectory()) {
         if (!SCAN_SKIP.has(e.name)) walk2(abs);
       } else if (e.isFile()) {
@@ -21083,7 +21370,7 @@ function recordRow(path, row) {
   let model = r.model;
   if (!model) {
     try {
-      const stateFile2 = client === "antigravity" && r.session ? antigravityState(dirname21(path), r.session) : join45(dirname21(path), "state.json");
+      const stateFile2 = client === "antigravity" && r.session ? antigravityState(dirname21(path), r.session) : join46(dirname21(path), "state.json");
       const st = JSON.parse(readFileSync36(stateFile2, "utf8"));
       if (st.model && st.session === r.session) model = st.model;
     } catch {
@@ -21144,7 +21431,7 @@ function fastGateInstalled(paths) {
 function fastGateIn(projectDir) {
   for (const f of ["settings.json", "settings.local.json"]) {
     try {
-      const pre = JSON.parse(readFileSync36(join45(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
+      const pre = JSON.parse(readFileSync36(join46(projectDir, ".claude", f), "utf8")).hooks?.PreToolUse ?? [];
       if (pre.some((e) => (e.hooks ?? []).some((h) => isSnoutUrl(h.url)))) return true;
     } catch {
     }
@@ -21165,7 +21452,7 @@ function gateMatcher(paths) {
   const tools = /* @__PURE__ */ new Set();
   let found = false;
   for (const f of ["settings.json", "settings.local.json"]) {
-    const p = join45(paths.projectDir, ".claude", f);
+    const p = join46(paths.projectDir, ".claude", f);
     if (!existsSync31(p)) continue;
     try {
       const settings = JSON.parse(readFileSync36(p, "utf8"));

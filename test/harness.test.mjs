@@ -109,7 +109,7 @@ test("turn invocations resume, pick models and refuse unsafe input", () => {
   assert.throws(() => buildTurnInvocation({ agent: "claude", prompt: "--dangerously-skip-permissions" }, resolveBin), /dash/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", resume: "--last" }, resolveBin), /session id/);
   assert.throws(() => buildTurnInvocation({ agent: "codex", prompt: "x", model: "a b" }, resolveBin), /model/);
-  assert.throws(() => buildTurnInvocation({ agent: "gemini", prompt: "x" }, resolveBin), /Choose Claude, Codex, or Antigravity/);
+  assert.throws(() => buildTurnInvocation({ agent: "unknown", prompt: "x" }, resolveBin), /Choose an available coding agent/);
 });
 
 test("Antigravity reports the final scrubbed reply, tools, and provider token counters", () => {
@@ -656,6 +656,26 @@ test("a stopped Snout process leaves a recoverable draft and no automatic dispat
   const retry = await runThreadTurn(root,req,options);
   assert.equal(retry.turn.handoffId,a.turn.postHandoffId);
   assert.equal(retry.thread.turns.length,3);
+  assert.equal(calls().length,2);
+});
+
+test("an empty Antigravity success keeps the last usable checkpoint and usage without retrying", async t => {
+  const {root, resolveBin, calls} = fixture(t);
+  const first = await runThreadTurn(root,{agent:"codex",prompt:"Check cart"},{resolveBin,projectOnly:true});
+  const threadId=first.thread.id;
+  const result={status:"SUCCESS",response:"  ",usage:{input_tokens:120,output_tokens:6}};
+  const mock=join(root,"..","empty.cjs");
+  writeFileSync(mock,"console.log("+JSON.stringify(JSON.stringify({event:"result",result}))+");");
+  const failed=await runThreadTurn(root,{threadId,agent:"antigravity",prompt:"Check my work"},{
+    resolveBin:()=>({file:process.execPath,args:[mock]}),projectOnly:true,
+  });
+  assert.equal(failed.turn.ok,false);
+  assert.equal(failed.turn.tokens.output,6);
+  assert.equal(failed.turn.postHandoffId,undefined);
+  assert.match(failed.turn.error,/no reply/i);
+  assert.equal(failed.thread.turns.length,2);
+  const retry=await runThreadTurn(root,{threadId,agent:"antigravity",prompt:"Review from memory"},{resolveBin,projectOnly:true});
+  assert.equal(retry.turn.handoffId,first.turn.postHandoffId);
   assert.equal(calls().length,2);
 });
 

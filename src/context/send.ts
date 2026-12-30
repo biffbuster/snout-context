@@ -92,7 +92,7 @@ export function resolveSendBin(name: string, env: NodeJS.ProcessEnv = process.en
   }
 }
 
-export function resolveSendTargetBin(target: SendTarget, resolveBin: ResolveBin = resolveSendBin) {
+export function resolveSendTargetBin(target: SendTarget | "grok", resolveBin: ResolveBin = resolveSendBin) {
   return target === "antigravity" ? resolveBin("agy") ?? resolveBin("antigravity") : resolveBin(target);
 }
 
