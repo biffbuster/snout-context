@@ -910,7 +910,11 @@ export function prepareHandoff(paths: Paths, cfg: Config, request: { target: Pro
   });
   if (loaded) {
     if (from && projectHarness(loaded.packet.sourceHarness) !== from) throw new Error("This checkpoint was written by another harness.");
-    return targetHandoff(target, loaded, projectDir, cfg, snoutDir, request.workbench ? previewBudget(loaded.packet) : 450);
+    // Full handoff drafts need the same space as a live switch. The compact
+    // sidebar budget can end in the middle of the latest agent's question.
+    const budget = request.workbench && loaded.packet.agentSteps?.length
+      ? adaptiveHandoffBudget(loaded.packet) : request.workbench ? previewBudget(loaded.packet) : 450;
+    return targetHandoff(target, loaded, projectDir, cfg, snoutDir, budget);
   }
   if (id && !objective) throw new Error("Checkpoint no longer exists.");
   const ws = workingState(projectDir);

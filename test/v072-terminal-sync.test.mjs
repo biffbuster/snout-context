@@ -151,6 +151,152 @@ test("terminal sync discovers Claude, Codex, and Antigravity sessions scoped to 
   assert.ok(turnLines.some((l) => l.event?.text?.includes("Continued from terminal")));
 });
 
+test("Neon path hints require a whole project path and keep genuine child paths preview-only", async t => {
+  const f = fixture(t, { withNeon: true });
+  function record(n, location) {
+    const id = "77777777-2222-3333-4444-" + String(n).padStart(12, "0");
+    const dir = join(f.termRoots.antigravity, id, ".system_generated", "logs");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "transcript.jsonl");
+    writeFileSync(file, JSON.stringify({ type: "USER_INPUT", content: "Review " + n + "\n" + location }) + "\n");
+    utimesSync(file, 1, 1);
+  }
+  record(1, f.root);
+  record(2, '"' + join(f.root, "src", "index.ts") + '"');
+  record(3, f.root + "-old/index.ts");
+  record(4, f.root + ".backup/index.ts");
+  record(5, f.root + "2");
+  record(6, "prefix" + f.root);
+  record(7, f.root + "/src/../../other-repo/index.ts");
+  if (process.platform !== "win32") record(8, f.root.toUpperCase());
+  const s = await f.start();
+  const { sessions } = await s.get("terminal/sessions");
+  assert.deepEqual(sessions.map(x => x.title.slice(0, 8)).sort(), ["Review 1", "Review 2"]);
+  for (const entry of sessions) {
+    const { session } = await s.get("terminal/session?key=" + entry.key);
+    assert.equal(session.canResume, false);
+  }
+});
+
+test("Codex discovery reads bounded complete metadata and requires the exact checkout for native resume", async t => {
+  const f = fixture(t);
+  function record(n, cwd, size = 32 * 1024, corrupt = false) {
+    const id = "aaaaaaaa-bbbb-cccc-dddd-" + String(n).padStart(12, "0");
+    const file = join(f.termRoots.codex, "rollout-" + id + ".jsonl");
+    const meta = JSON.stringify({ type: "session_meta", payload: { id, cwd, base_instructions: { text: "x".repeat(size) } } });
+    const message = { type: "response_item", payload: { type: "message", role: "user", content: [{ text: "Request " + n }] } };
+    writeFileSync(file, (corrupt ? meta.slice(0, -1) : meta) + "\n" + JSON.stringify(message) + "\n");
+    utimesSync(file, 1, 1);
+  }
+  record(1, f.root);
+  record(2, join(f.root, "src"));
+  record(3, f.root + "-old");
+  record(4, f.root, 128 * 1024);
+  record(5, f.root, 32 * 1024, true);
+  record(6, f.root + "/../other-repo");
+  const s = await f.start();
+  const { sessions } = await s.get("terminal/sessions");
+  assert.deepEqual(sessions.map(x => x.title).sort(), ["Request 1", "Request 2"]);
+  for (const entry of sessions) {
+    const { session } = await s.get("terminal/session?key=" + entry.key);
+    assert.equal(session.canResume, entry.title === "Request 1");
+    assert.equal(session.events[0].text, entry.title);
+  }
+});
+
+test("only a verified initial desktop user marker can match a pathless Antigravity conversation", async t => {
+  const f = fixture(t, { withNeon: true });
+  const cli = f.termRoots.antigravity, desktop = join(f.base, "desktop");
+  f.termRoots.antigravity = [cli, desktop];
+  const s = await f.start();
+  // A local stand-in creates the same private receipt as a successful Workbench turn.
+  const response = await s.raw("threads/turn", { method: "POST", body: JSON.stringify({ agent: "codex", prompt: "Review totals" }) });
+  const end = JSON.parse((await response.text()).trim().split("\n").at(-1));
+  assert.ok(end.turn.ok && end.turn.postHandoffId);
+  const marker = "Snout checkpoint " + end.turn.postHandoffId;
+  const user = content => ({ type: "USER_INPUT", source: "USER_EXPLICIT", content });
+  function record(n, rows, store = desktop) {
+    const dir = join(store, "77777777-2222-3333-4444-" + String(n).padStart(12, "0"), ".system_generated", "logs");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "transcript.jsonl");
+    writeFileSync(file, rows.map(JSON.stringify).join("\n") + "\n");
+    utimesSync(file, 1, 1);
+  }
+  record(1, [user(marker + "\nFirst approved request")]);
+  record(2, [user("<USER_REQUEST>\r\n" + marker + "\r\nSecond approved request\r\n</USER_REQUEST>")]);
+  record(3, [user("Snout checkpoint ho_20000101000000_fedcba")]);
+  record(4, [user("Quoted " + marker)]);
+  record(5, [user(marker + "0")]);
+  record(6, [user("Unrelated opening"), user(marker)]);
+  record(7, [{ type: "PLANNER_RESPONSE", content: marker }]);
+  record(8, [{ ...user(marker), source: "MODEL" }]);
+  const tool = root => ({ type: "GENERIC", source: "TOOL", content: "Read " + join(root, "app.ts") });
+  record(9, [{ ...user(marker), workspacePaths: [f.other] }, tool(f.root)]);
+  record(10, [user(marker + "\nWorkspace: " + f.other)]);
+  record(11, [user("<ADDITIONAL_METADATA><USER_REQUEST>" + marker + "</USER_REQUEST></ADDITIONAL_METADATA>\nOther")]);
+  record(12, [user(marker)], cli);
+  record(13, [user("Read " + join(f.root, "app.ts"))]);
+  record(14, [{ ...user("Local workspace"), workspacePaths: [f.root] }, tool(f.other)]);
+  const { sessions } = await s.get("terminal/sessions");
+  assert.equal(sessions.length, 4);
+  assert.equal(sessions.filter(x => x.title.startsWith(marker)).length, 2);
+  assert.ok(sessions.some(x => x.title.startsWith("Read ")));
+  assert.ok(sessions.some(x => x.title === "Local workspace"));
+  for (const entry of sessions) {
+    const { session } = await s.get("terminal/session?key=" + entry.key);
+    assert.equal(session.canResume, false, "desktop discovery must never grant a native CLI resume");
+  }
+});
+
+test("a folder-first desktop chat uses the actual request and waits for its own reply", async t => {
+  const f = fixture(t), desktop = join(f.base,"desktop");
+  f.termRoots.antigravity = [f.termRoots.antigravity,desktop];
+  const dir = join(desktop,"77777777-2222-3333-4444-000000000012",".system_generated","logs");
+  mkdirSync(dir,{recursive:true});
+  const log = join(dir,"transcript.jsonl");
+  const ask = content => ({type:"USER_INPUT",source:"USER_EXPLICIT",content:"<USER_REQUEST>\n"+content+"\n</USER_REQUEST>"});
+  const reply = content => ({type:"PLANNER_RESPONSE",model:"gemini-4-neon-high",content});
+  const input = row => appendFileSync(log, JSON.stringify(row)+"\n");
+  input(ask(f.root));
+  input(reply("I found a folder with team notes."));
+  const s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  assert.equal(entry.title,"Project conversation");
+  const open = async () => (await s.get("terminal/session?key="+entry.key)).session;
+  const marker = "Snout checkpoint ho_20261229100000_abc123";
+  input(ask(marker+"\nSummarize the deferred work."));
+  const pending = await open();
+  assert.ok(pending.title.startsWith(marker));
+  assert.match(pending.handoffBrief,/Summarize the deferred work/);
+  assert.doesNotMatch(pending.handoffBrief,/team notes|\[local path\]/);
+  input(reply("Pricing remains deferred."));
+  const done = await open();
+  assert.equal(done.key,entry.key);
+  assert.equal(done.canResume,false);
+  assert.equal(done.events[0].text,"[local path]");
+  assert.ok(!JSON.stringify(done).includes(f.root));
+  assert.match(done.handoffBrief,/Pricing remains deferred/);
+});
+
+test("a Codex subagent remains preview-only even with an exact active rollout and checkout", async t => {
+  const f = fixture(t);
+  const sources = ["subagent", { subagent: { thread_spawn: { depth: 1 } } }, { type: "subagent" }];
+  for (const [i, source] of sources.entries()) {
+    const id = "bbbbbbbb-cccc-dddd-eeee-" + String(i).padStart(12, "0");
+    const file = join(f.termRoots.codex, "rollout-" + id + ".jsonl");
+    writeFileSync(file, JSON.stringify({ type: "session_meta", payload: { id, cwd: f.root, source } }) + "\n");
+    utimesSync(file, 1, 1);
+  }
+  const s = await f.start();
+  const { sessions } = await s.get("terminal/sessions");
+  assert.equal(sessions.length, sources.length);
+  for (const entry of sessions) {
+    const { session } = await s.get("terminal/session?key=" + entry.key);
+    assert.equal(session.canResume, false);
+    assert.equal(session.codexId, undefined);
+  }
+});
+
 test("native Neon requires a project checkpoint, idle status and matching provider identity", async t => {
   const id="77777777-2222-3333-4444-555555555555";
   const f=fixture(t,{withNeon:true});
@@ -203,6 +349,21 @@ test("native Neon requires a project checkpoint, idle status and matching provid
   assert.equal(linked.title,"Check receipts");
   assert.doesNotMatch(linked.handoffBrief,/Snout Handoff/);
   assert.deepEqual((await s.get("terminal/sessions")).sessions.map(t=>t.key),[entry.key]);
+});
+
+test("a desktop draft keeps the middle of a complete reply that fits its token budget", async t => {
+  const f = fixture(t);
+  const message = (role,text) => ({type:"response_item",payload:{type:"message",role,content:[{text}]}});
+  const reply = "Checked the project scope. ".repeat(16) + "Escalate after two failures. Return tag BACK-98. " +
+    "Review recorded. ".repeat(18) + "Pricing is deferred.";
+  writeFileSync(join(f.termRoots.codex,"review.jsonl"),[
+    {type:"session_meta",payload:{cwd:f.root}}, message("user","Review the saved policy."),message("assistant",reply),
+  ].map(JSON.stringify).join("\n")+"\n");
+  const s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  const {session} = await s.get("terminal/session?key="+entry.key);
+  assert.ok(session.handoffBrief.includes(reply));
+  assert.ok(session.handoffTokensEst <= 450);
 });
 
 test("opening a long session recovers the request across a large tool result and many replies", async (t) => {
@@ -261,6 +422,8 @@ test("readProviderQuotas reads local Codex limits, resets expired windows, and a
   assert.equal(lines[0].type, "route");
   assert.equal(lines[0].agent, "claude");
   assert.match(lines[0].quotaReason || "", /Codex 7d limit is at 12% left/);
+  assert.equal(lines[0].tier, "balanced", "a quota switch preserves the requested task difficulty");
+  assert.equal(lines.at(-1).turn.tier, lines[0].tier);
   assert.equal(lines.at(-1).turn.ok, true);
 });
 

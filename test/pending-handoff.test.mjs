@@ -58,6 +58,17 @@ test("the release reply keeps all four actions and four blockers through two swi
   assert.ok(third.turn.rejoined);
 });
 
+test("a checkpoint recap keeps nested field values out of the task list",async t=>{
+  const {send}=project(t);
+  const {packet}=await send("antigravity",[
+    "### Next Step", "- `openTasks`, `nextPointers`, and `unresolvedErrors` are all empty.",
+    "- The previous review was already captured in `agentSteps`:","  - **Review ID:** CHECK-42",
+    "  - Threshold: 2 attempts","- Verify the open review","  - [ ] Check timing"
+  ].join("\n"));
+  assert.deepEqual(packet.openTasks,["Verify the open review","Check timing"]);
+  assert.match(packet.agentSteps[0],/CHECK-42/);
+});
+
 test("partial updates, explicit resolutions and checked items do not revive stale work", async t => {
   const {send} = project(t);
   await send("codex","**Open tasks:**\n- [ ] PAY-1 Test retries\n- [ ] Keep cart\n**Blocker:** QA-9 Waiting on review");
@@ -84,16 +95,19 @@ test("skip fenced examples, quotes and unrelated lists, scrub paths and secrets"
 
 test("a fresh provider hook keeps its evidence alongside carried tasks without replacing the hook",async t=>{
   const {root,dir,send}=project(t);
-  await send("antigravity","Next step: Exercise retry\nBlocker: Missing approval");
+  await send("antigravity","Next step: Exercise retry\nBlocker: Missing approval",{
+    attachedWork:{openTasks:[],blockers:[],hardConstraints:["Never change the public API."]},
+  });
   let hook;
   const b=await send("codex","Blocker: Missing data",{onEvent(event){
     if(event.type==="session") hook=writeHandoff(root,dir,{sourceHarness:"codex",objective:"Check",
-      decisions:["Use cents"],openTasks:["Check totals"],unresolvedErrors:["Test failed"]},{sessionId:event.sessionId});
+      decisions:["Use cents"],hardConstraints:["Keep changes local."],openTasks:["Check totals"],unresolvedErrors:["Test failed"]},{sessionId:event.sessionId});
   }});
   assert.deepEqual(b.packet.unresolvedErrors,["Test failed"]);
   assert.deepEqual(b.packet.openTasks,["Exercise retry","Check totals"]);
   assert.deepEqual(b.packet.blockers,["Missing approval","Missing data"]);
   assert.equal(b.packet.decisions[0].text,"Use cents");
+  assert.deepEqual(b.packet.hardConstraints,["Keep changes local.","Never change the public API."]);
   assert.deepEqual(loadLatestHandoff(root,dir,{id:hook.id}).packet,hook);
 });
 

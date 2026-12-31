@@ -10,12 +10,38 @@ import { looksCrafted } from "../util/safe.js";
 
 export interface PatchRef { files: string[]; digest: string; index: string }
 export interface TestRun { command: string; exit: number; passed: number; failed: number; digest?: string }
+export type ReviewVerdict = "findings" | "clean" | "incomplete";
 export interface WorkReceipt {
   state: "changed" | "unverified" | "blocked" | "failed" | "reviewed";
   patch?: PatchRef;
   check?: TestRun;
   message: string;
   feedback?: string;
+  verdict?: ReviewVerdict;
+}
+
+/** Only an explicit verdict can offer a next step. Never infer one from free-form feedback. */
+export function reviewVerdict(text: string): ReviewVerdict {
+  if (typeof text !== "string") return "incomplete";
+  const reply = text.replace(/\r\n/g, "\n").trim();
+  const end = reply.indexOf("\n");
+  if (end < 0 || looksCrafted(reply.replace(/[\n\t]/g, ""))) return "incomplete";
+  const label = reply.slice(0, end).trim();
+  if (label !== "FINDINGS" && label !== "CLEAN") return "incomplete";
+  const body = reply.slice(end + 1).trim();
+  // Quoting the protocol or returning conflicting labels is not a decision.
+  if (/^[ \t>#*_-]*(?:FINDINGS|CLEAN|INCOMPLETE)[ \t*_]*(?:$|:)/im.test(body)) return "incomplete";
+  const prose = body.replace(/[*_\x60]/g, "").replace(/’/g, "'").replace(/\s+/g, " ").trim();
+  if (!/\p{L}{2}/u.test(prose) || /^(?:none|n\/a|unknown|ok|pending|not applicable)[.!]?$/i.test(prose)) return "incomplete";
+  // A label cannot turn an explicit refusal or an unavailable diff into a review.
+  if (/\b(?:cannot|can't|couldn't|could not|unable to|decline to|won't|will not|didn't|did not) (?:fully )?(?:review|inspect|assess|evaluate|(?:access|read|see) (?:the |this )?(?:submitted )?(?:diff|patch))\b/i.test(prose) ||
+      /\b(?:no (?:diff|patch) (?:was )?(?:provided|available)|review (?:is |was )?(?:incomplete|blocked|skipped|not performed))\b/i.test(prose))
+    return "incomplete";
+  if (label === "CLEAN") return "clean";
+  if (/\bno (?:actionable |blocking )?(?:findings?|issues?|defects?|bugs?|problems?|(?:code )?changes? (?:are )?(?:needed|required|recommended))\b/i.test(prose) ||
+      /^(?:looks good(?: to me)?|lgtm|nothing to (?:change|fix|report))[.!]?$/i.test(prose))
+    return "incomplete";
+  return "findings";
 }
 
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -79,11 +105,28 @@ export function testRun(item: Record<string,unknown>): TestRun | undefined {
 
   if (NODE_TEST_CMD.test(command)) {
     if (/(?:^| )(?:-[epr]|--eval|--print|--require|--import)(?:=|$| )/.test(command)) return;
-    const count = (key: string) => Number(output.match(new RegExp("^(?:ℹ|#) " + key + " (\\d+)\\s*$", "m"))?.[1] ?? 0);
-    const failed = count("fail") + count("cancelled");
-    const passed = count("pass");
-    const complete = /^(?:ℹ|#) fail \d+\s*$/m.test(output) && count("tests") === passed + failed;
-    return { command, exit, failed, passed: complete ? passed : 0 };
+    // Count one consistent Node summary. Never combine counters from different
+    // runs or let a later zero overwrite a reported failure.
+    const counts = new Map<string, number>();
+    let complete = true, reporter: string | undefined;
+    for (const line of output.split("\n")) {
+      const summary = /^(ℹ|#)[ \t]*(tests|pass|fail|cancelled|skipped|todo)\b(.*)$/.exec(line);
+      if (!summary) continue;
+      const marker = summary[1]!, key = summary[2]!, value = summary[3]!;
+      reporter ??= marker;
+      if (marker !== reporter || counts.has(key)) complete = false;
+      const count = Number(value);
+      if (!/^[ \t]+\d+[ \t]*$/.test(value) || !Number.isSafeInteger(count)) {
+        complete = false;
+        continue;
+      }
+      counts.set(key, Math.max(counts.get(key) ?? 0, count));
+    }
+    const failed = (counts.get("fail") ?? 0) + (counts.get("cancelled") ?? 0);
+    const passed = counts.get("pass") ?? 0;
+    complete &&= counts.has("pass") && counts.has("fail") && !counts.get("skipped") && !counts.get("todo") &&
+      Number.isSafeInteger(passed + failed) && counts.get("tests") === passed + failed;
+    return { command, exit, failed: Number.isSafeInteger(failed) ? failed : 1, passed: complete ? passed : 0 };
   }
 
   if (GO_TEST_CMD.test(command)) {
@@ -215,24 +258,30 @@ export function recoveryMatches(root:string, cfg:Config, state:WriteRecovery): b
   return recoveryPreview(root,cfg,state) !== undefined;
 }
 
-/** A cancellation can beat the provider's file-change event. Compare against
- * the pre-turn index and exclude unrelated edits already in the working tree. */
-export function watchWrites(root:string, cfg:Config, prior?:WriteRecovery): () => WriteRecovery | undefined {
-  const unknown = { state:"unverified" } as const;
+// Never put the user's unrelated paths, file contents or patches in the pending receipt.
+export interface WriteBaseline { index:string; existing:string[]; original:string }
+export function writeBaseline(root:string, cfg:Config, prior?:WriteRecovery): WriteBaseline | undefined {
   try {
     const index = indexOfProject(root);
     const carried = prior?.state === "observed" ? prior.patch.files : [];
     const existing = dirtyPaths(root).filter(p => !carried.includes(p));
     const original = contents(root,cfg,existing);
-    return () => {
-      try {
-        if (indexOfProject(root) !== index || contents(root,cfg,existing) !== original) return unknown;
-        const files = dirtyPaths(root).filter(p => !existing.includes(p));
-        if (carried.some(p => !files.includes(p))) return unknown;
-        if (!files.length) return prior;
-        const patch = reviewPatch(root,cfg,files,index).ref;
-        return {state:"observed",patch,contents:contents(root,cfg,files)};
-      } catch { return unknown; }
-    };
-  } catch { return () => unknown; }
+    return {index,existing:existing.map(hash),original};
+  } catch { return; }
+}
+
+/** A stop can beat the provider's file-change event. Use only paths reported by
+ * Git, even when the baseline came from an interrupted process on disk. */
+export function stoppedWrite(root:string, cfg:Config, start?:WriteBaseline, prior?:WriteRecovery): WriteRecovery | undefined {
+  const unknown = {state:"unverified"} as const;
+  try {
+    if (!start || !Array.isArray(start.existing) || start.existing.length > 16 || indexOfProject(root) !== start.index) return unknown;
+    const existing:string[] = [], files:string[] = [];
+    for (const file of dirtyPaths(root)) (start.existing.includes(hash(file)) ? existing : files).push(file);
+    if (existing.length !== start.existing.length || contents(root,cfg,existing) !== start.original) return unknown;
+    if (prior?.state === "observed" && prior.patch.files.some(p => !files.includes(p))) return unknown;
+    if (!files.length) return prior;
+    const patch = reviewPatch(root,cfg,files,start.index).ref;
+    return {state:"observed",patch,contents:contents(root,cfg,files)};
+  } catch { return unknown; }
 }

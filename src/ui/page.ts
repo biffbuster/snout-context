@@ -1,4 +1,6 @@
 import script from "./client.browser.js";
+import desktop from "./desktop.browser.js";
+import presentation from "./presentation.browser.js";
 import style from "./style.css";
 import snout from "./brand/snout.png";
 import claude from "./brand/claude.png";
@@ -15,7 +17,7 @@ export const UI_FONTS: Readonly<Record<string, Uint8Array>> = Object.freeze({ ge
 
 /** Return minified UI assets inlined deterministically at build time. */
 export async function uiAssets() {
-  return { script, style };
+  return { script: desktop + "\n" + presentation + "\n" + script, style };
 }
 
 const icon = (d: string) => `<svg class="nav-svg" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
