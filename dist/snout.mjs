@@ -15652,7 +15652,7 @@ function scrubDisplay(raw, max) {
   s = s.replace(/<\/?(?:agent-message|system-reminder|task-notification|CONTEXT_SUMMARY|USER_REQUEST|command-message|tool-output)[^>]*>/gi, " ");
   s = s.replace(/\[Subagent hand-back\][^.]*\.(?:\s*(?:It is model output|The harness indents|Notes above this frame)[^.]*\.)*/gi, " ");
   s = s.replace(/\[([^\]\n]{1,180})\]\((?:file:\/\/|[A-Za-z]:[\\/]|\/)[^)\n]*\)/gi, "$1");
-  s = s.replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\\\\)[^\s"'<>]+/gi, "[local path]");
+  s = s.replace(/(?:file:\/\/|[A-Za-z]:[\\/]|\\\\)[^\s"'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b|dev\/null\b)[\w.~-][^\s"'<>]*/gi, "[local path]");
   s = s.replace(/(?<![\w-])\.env[\w.-]*/gi, "[credential file]");
   s = s.replace(/\s+/g, " ").trim();
   return safeText(s, max);

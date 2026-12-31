@@ -695,11 +695,16 @@ test("a crashed host waits for the writer and freezes recovery at first open",as
   const crash=spawnSync(process.execPath,["--input-type=module","-e",script],{cwd:root,windowsHide:true,encoding:"utf8"});
   assert.equal(crash.status,77,crash.stderr);
   const saved=readFileSync(file,"utf8"), pending=JSON.parse(saved);
-  assert.ok(pending.pending.writerPid);
+  const childPid=pending.pending.writerPid;
+  assert.ok(childPid);
   assert.doesNotMatch(saved,/private-draft|local work|Fresh instruction/);
   pending.pending.writerPid=process.pid;
   writeFileSync(file,JSON.stringify(pending));
   await assert.rejects(runThreadTurn(root,req,opts),/already running/);
+  for (const end=Date.now()+3000; Date.now()<end; ) {
+    try { process.kill(childPid,0); } catch { break; }
+    await new Promise(r=>setTimeout(r,15));
+  }
   writeFileSync(join(root,"a.txt"),"x\npartial\n");
   writeFileSync(file,saved);
   const read=await runThreadTurn(root,{...req,write:false,prompt:"Inspect only"},opts);
