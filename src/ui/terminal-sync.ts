@@ -13,7 +13,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { resolveSendTargetBin } from "../context/send.js";
 import { estimateTokens } from "../ledger/tokens.js";
 import { scrub } from "../memory/history.js";
@@ -29,6 +29,8 @@ export interface TerminalRoots {
   antigravity: string | string[];
   /** Workbench print mode often records no project path. Only match locally saved CLI turns. */
   localNeonSessions?: ReadonlySet<string>;
+  /** Desktop-only discovery hints verified against this project's private receipts. */
+  localDesktopHandoffs?: Pick<ReadonlySet<string>, "has">;
 }
 
 export interface TerminalEvent {
@@ -65,10 +67,12 @@ interface DiscoveredFile {
   mtimeMs: number;
   size: number;
   worktree: string | null;
+  ambiguousCodexId?: boolean;
 }
 
 const ACTIVE_WINDOW_MS = 120_000;
 const MAX_SCAN_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_METADATA_BYTES = 128 * 1024;
 const MAX_TAIL_BYTES = 1024 * 1024;
 const MAX_SESSIONS = 15;
 const MAX_EVENTS = 60;
@@ -101,7 +105,8 @@ export function defaultTerminalRoots(): TerminalRoots {
 const keyFor = (agent: TerminalAgent, file: string) =>
   `ts_${createHash("sha256").update(`${agent}\0${resolve(file)}`).digest("hex").slice(0, 16)}`;
 
-const normPath = (p: string) => resolve(p).replace(/\\/g, "/").toLowerCase();
+const pathCase = (p: string) => process.platform === "win32" ? p.toLowerCase() : p;
+const normPath = (p: string) => pathCase(resolve(p).replace(/\\/g, "/"));
 
 function scrubDisplay(raw: string, max: number): string {
   let s = scrub(String(raw ?? ""));
@@ -155,9 +160,26 @@ function readHeadUtf8(file: string, bytes = 16_384): string {
   }
 }
 
+// Codex can embed its instructions in the opening metadata row. Keep the usual
+// probe small and retry only when it cuts a line, up to the identity reader's cap.
+function codexCwd(file: string, size: number): string | null {
+  for (const limit of [24 * 1024, MAX_METADATA_BYTES]) {
+    const lines = readHeadUtf8(file, limit).split("\n");
+    const partial = size > limit && !!lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("{")) continue;
+      const row = JSON.parse(line);
+      if ((row.type === "session_meta" || row.type === "turn_context") && typeof row.payload?.cwd === "string")
+        return row.payload.cwd;
+    }
+    if (!partial) break;
+  }
+  return null;
+}
+
 function pathMatchesProject(candidatePath: string | null | undefined, normDirs: string[]): { matched: boolean; worktree: string | null } {
-  if (!candidatePath) return { matched: false, worktree: null };
-  const norm = candidatePath.replace(/\\/g, "/").toLowerCase();
+  if (!candidatePath || !isAbsolute(candidatePath)) return { matched: false, worktree: null };
+  const norm = normPath(candidatePath);
   for (let i = 0; i < normDirs.length; i++) {
     const dir = normDirs[i]!;
     if (norm === dir || norm.startsWith(`${dir}/`)) {
@@ -168,15 +190,70 @@ function pathMatchesProject(candidatePath: string | null | undefined, normDirs: 
 }
 
 function textMentionsProject(text: string, normDirs: string[]): { matched: boolean; worktree: string | null } {
-  const lower = text.replace(/\\+/g, "/").toLowerCase();
+  // Samples are raw JSONL. Separate escaped whitespace from escaped path separators.
+  const sample = pathCase(text.replace(/(?<!\\)\\[nrt]/g, " ").replace(/\\"/g, '"').replace(/\\+/g, "/"));
   for (let i = 0; i < normDirs.length; i++) {
     const dir = normDirs[i]!;
-    if (lower.includes(dir)) return { matched: true, worktree: i === 0 ? null : basename(dir) };
+    for (let at = sample.indexOf(dir); at >= 0; at = sample.indexOf(dir, at + dir.length)) {
+      // A transcript for /other/path/repo or /path/repo-old does not belong to /path/repo.
+      if (at && !/[\s"'=:<>()\[\]{},\x60]/.test(sample[at - 1]!) && !/file:\/\/\/?$/i.test(sample.slice(Math.max(0, at - 8), at))) continue;
+      const tail = sample.slice(at + dir.length);
+      if (tail.startsWith("/")) {
+        const child = tail.match(/^[^\s"'<>\x60]*/)?.[0] ?? "";
+        if (/\/\.\.(?:\/|$)/.test(child)) continue;
+      } else if (!/^(?:$|[\s"'<>)\]}\x60]|:\d+\b|[.,;:!?](?:\s|$|["'<>]))/.test(tail)) continue;
+      return { matched: true, worktree: i === 0 ? null : basename(dir) };
+    }
   }
   return { matched: false, worktree: null };
 }
 
-function scanJsonlFiles(dir: string, depth: number, out: { file: string; mtimeMs: number; size: number }[]): void {
+const workspaceKey = "(?:cwd|working_?directory|workspace(?:_?(?:paths?|roots?|folders?))?)";
+const workspaceField = new RegExp('"' + workspaceKey + '"\\s*:', "i");
+const workspaceName = new RegExp("^" + workspaceKey + "$", "i");
+
+// Workspace declarations take precedence over paths quoted by tools and replies.
+function foreignDesktopWorkspace(sample: string, normDirs: string[]): boolean {
+  if (!workspaceField.test(sample)) return false;
+  for (const line of sample.split("\n")) {
+    if (!workspaceField.test(line)) continue;
+    const row = JSON.parse(line);
+    for (const fields of [row, row.metadata]) {
+      if (!fields || typeof fields !== "object") continue;
+      for (const [key, value] of Object.entries(fields)) {
+        if (!workspaceName.test(key)) continue;
+        for (const path of Array.isArray(value) ? value : [value]) {
+          if (typeof path === "string" && isAbsolute(path) && !pathMatchesProject(path, normDirs).matched) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// A desktop prompt may have no folder in its transcript. Only trust a marker in
+// the opening user request. A later quote, tool event or model reply is not a link.
+function desktopCheckpoint(head: string, sample: string, approved: TerminalRoots["localDesktopHandoffs"]): boolean {
+  if (!approved || !head.includes("Snout checkpoint ")) return false;
+  // The ordinary project-path check ran first. Never replace contrary workspace
+  // metadata with a prompt-derived hint, even for a known checkpoint.
+  if (workspaceField.test(sample)) return false;
+  for (const line of head.split("\n")) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    if (row.type !== "USER_INPUT") continue;
+    if (row.source !== "USER_EXPLICIT" || typeof row.content !== "string") return false;
+    // Exclude project paths in quoted prompts or metadata for a different checkout.
+    if (/(?:^|[\s"'=>(])(?:[a-z]:[\\/]|\/[^\s/]|\\\\|file:\/\/)/i.test(row.content)) return false;
+    const content = row.content.replace(/^(?:<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|CONTEXT_SUMMARY)>[\s\S]*?<\/\1>\s*)+/, "");
+    const request = /^<USER_REQUEST>\r?\n?([\s\S]*?)<\/USER_REQUEST>/.exec(content)?.[1] ?? content;
+    const id = /^Snout checkpoint (ho_\d{14}_[a-f0-9]{6})(?:\r?\n|$)/.exec(request)?.[1];
+    return !!id && approved.has(id);
+  }
+  return false;
+}
+
+function scanJsonlFiles(dir: string, depth: number, out: { file: string; mtimeMs: number; size: number }[], id?: string): void {
   if (depth < 0) return;
   const st = safeStatNoSymlink(dir);
   if (!st || !st.isDirectory()) return;
@@ -185,8 +262,8 @@ function scanJsonlFiles(dir: string, depth: number, out: { file: string; mtimeMs
   for (const e of entries) {
     if (e.isSymbolicLink()) continue;
     const p = join(dir, e.name);
-    if (e.isDirectory()) scanJsonlFiles(p, depth - 1, out);
-    else if (e.isFile() && e.name.endsWith(".jsonl")) {
+    if (e.isDirectory()) scanJsonlFiles(p, depth - 1, out, id);
+    else if (e.isFile() && e.name.endsWith(".jsonl") && (!id || codexFilename(e.name, id))) {
       const fst = safeStatNoSymlink(p);
       if (fst && fst.isFile() && fst.size > 0 && fst.size <= MAX_SCAN_FILE_BYTES) {
         out.push({ file: p, mtimeMs: fst.mtimeMs, size: fst.size });
@@ -195,7 +272,7 @@ function scanJsonlFiles(dir: string, depth: number, out: { file: string; mtimeMs
   }
 }
 
-function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredFile[] {
+function discoverFiles(projectDirs: string[], roots: TerminalRoots, requestedKey?: string): DiscoveredFile[] {
   const normDirs = projectDirs.map(normPath);
   const found: DiscoveredFile[] = [];
 
@@ -206,6 +283,7 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
       const files: { file: string; mtimeMs: number; size: number }[] = [];
       scanJsonlFiles(dir, 2, files);
       for (const f of files) {
+        if (requestedKey && keyFor("claude",f.file) !== requestedKey) continue;
         found.push({
           key: keyFor("claude", f.file),
           agent: "claude",
@@ -219,27 +297,33 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
   }
 
   // 2. Codex CLI & Desktop App: ~/.codex/sessions/... and ~/.codex/archived_sessions/... (scan recent files first)
-  const codexDirs = asDirs(roots.codex).filter((d) => existsSync(d));
+  const codexDirs = asDirs(roots.codex);
   if (codexDirs.length) {
     const files: { file: string; mtimeMs: number; size: number }[] = [];
-    for (const dir of codexDirs) scanJsonlFiles(dir, 3, files);
+    scanJsonlFiles(codexDirs[0]!, 3, files);
+    // Count active rollouts before truncating the recent list or adding archives.
+    // Even an older duplicate from another project makes a native ID ambiguous.
+    const seen = new Set<string>(), duplicates = new Set<string>();
+    for (const { file } of files) {
+      const id = codexRolloutId(basename(file));
+      if (!id) continue;
+      if (seen.has(id)) duplicates.add(id);
+      seen.add(id);
+    }
+    for (const dir of codexDirs.slice(1)) scanJsonlFiles(dir, 3, files);
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const f of files.slice(0, 60)) {
-      let cwd: string | null = null;
-      try {
-        for (const line of readHeadUtf8(f.file, 24_576).split("\n")) {
-          if (!line || line[0] !== "{") continue;
-          const o = JSON.parse(line);
-          if (o.type === "session_meta" && typeof o.payload?.cwd === "string") { cwd = o.payload.cwd; break; }
-          if (o.type === "turn_context" && typeof o.payload?.cwd === "string") { cwd = o.payload.cwd; break; }
-        }
-      } catch { /* skip unreadable file */ }
+    // The rail is bounded. A direct link may point to an older conversation.
+    const selected = requestedKey ? files.filter(f => keyFor("codex",f.file) === requestedKey) : files.slice(0,60);
+    for (const f of selected) {
+      let cwd: string | null;
+      try { cwd = codexCwd(f.file, f.size); } catch { continue; }
       const hit = pathMatchesProject(cwd, normDirs);
       if (hit.matched) {
         found.push({
           key: keyFor("codex", f.file),
           agent: "codex",
           file: f.file,
+          ambiguousCodexId: duplicates.has(codexRolloutId(basename(f.file)) ?? ""),
           mtimeMs: f.mtimeMs,
           size: f.size,
           worktree: hit.worktree,
@@ -249,7 +333,8 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
   }
 
   // 3. Antigravity CLI & Desktop App: ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain
-  const agyDirs = asDirs(roots.antigravity).filter((d) => existsSync(d));
+  const agyRoots = asDirs(roots.antigravity);
+  const agyDirs = agyRoots.filter((d) => existsSync(d));
   if (agyDirs.length) {
     const agyFiles: { file: string; mtimeMs: number; size: number }[] = [];
     for (const rootDir of agyDirs) {
@@ -268,13 +353,18 @@ function discoverFiles(projectDirs: string[], roots: TerminalRoots): DiscoveredF
       }
     }
     agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    for (const f of agyFiles.slice(0, 40)) {
+    const selected = requestedKey ? agyFiles.filter(f => keyFor("antigravity",f.file) === requestedKey) : agyFiles.slice(0,40);
+    for (const f of selected) {
       try {
-        const sample = readHeadUtf8(f.file, 32_768) + "\n" + readTailUtf8(f.file, f.size, 65_536);
+        const head = readHeadUtf8(f.file, 32_768);
+        const tail = readTailUtf8(f.file, f.size, 65_536);
+        const sample = f.size <= 65_536 ? tail : head + "\n" + tail;
         const conversation = dirname(dirname(dirname(f.file)));
-        const local = dirname(conversation) === agyDirs[0] && roots.localNeonSessions?.has(basename(conversation));
+        const desktop = dirname(conversation) === agyRoots[1];
+        if (desktop && foreignDesktopWorkspace(sample, normDirs)) continue;
+        const local = dirname(conversation) === agyRoots[0] && roots.localNeonSessions?.has(basename(conversation));
         const hit = local ? { matched: true, worktree: null } : textMentionsProject(sample, normDirs);
-        if (hit.matched) {
+        if (hit.matched || (desktop && desktopCheckpoint(head, sample, roots.localDesktopHandoffs))) {
           found.push({
             key: keyFor("antigravity", f.file),
             agent: "antigravity",
@@ -413,21 +503,30 @@ function parseSessionFile(meta: DiscoveredFile, nowMs = Date.now(), selected = f
   const room = MAX_EVENTS - speakers.length;
   const keep = new Set(room ? [...speakers, ...events.filter(e => e.role === "tool").slice(-room)] : speakers);
   const recentEvents = events.filter(e => keep.has(e));
-  const firstUser = events.find((e) => e.role === "user")?.text;
-  const lastAssistant = [...events].reverse().find((e) => e.role === "assistant")?.text;
-  const lastUser = [...events].reverse().find((e) => e.role === "user")?.text;
-  const title = safeText(firstUser || lastAssistant || `${meta.agent} terminal session`, 90);
+  // Pasting just a folder is a common first step. Keep it redacted in the log,
+  // but label the chat and its brief with the first actual request.
+  const isRequest = (e: TerminalEvent) => e.role === "user" && e.text !== "[local path]";
+  const firstUser = events.find(isRequest)?.text;
+  const lastUser = events.findLast(isRequest)?.text;
+  const lastSpeaker = events.findLast(e => e.role !== "tool");
+  const lastAssistant = lastSpeaker?.role === "assistant" ? lastSpeaker.text : undefined;
+  const title = safeText(firstUser || (latestRequest ? "Project conversation" : lastAssistant) || `${meta.agent} terminal session`, 90);
 
   // Build compact scrubbed handoff brief (<= ~450 tokens) for 1-click "Continue in Snout"
   const briefLines = [
     `Terminal session handoff (${meta.agent}${model ? ` / ${model}` : ""}${meta.worktree ? ` · worktree ${meta.worktree}` : ""}):`,
     firstUser ? `- Goal: ${safeText(firstUser, 220)}` : "",
     lastUser && lastUser !== firstUser ? `- Latest user ask: ${safeText(lastUser, 240)}` : "",
-    lastAssistant ? `- Latest assistant summary: ${safeText(lastAssistant, 520)}` : "",
   ].filter(Boolean);
   const recentTools = [...new Set(recentEvents.filter((e) => e.role === "tool").map((e) => `${e.tool ?? "tool"}: ${safeText(e.text, 60)}`))].slice(-4);
-  if (recentTools.length) briefLines.push(`- Recent tools: ${recentTools.join(" | ")}`);
-  const handoffBrief = briefLines.join("\n");
+  const toolsLine = recentTools.length ? `- Recent tools: ${recentTools.join(" | ")}` : "";
+  const buildBrief = (limit: number) => [...briefLines,
+    lastAssistant ? `- Latest assistant summary: ${safeText(lastAssistant, limit)}` : "", toolsLine,
+  ].filter(Boolean).join("\n");
+  // Keep the middle of a short answer when unused space for tools and earlier
+  // requests lets the entire scrubbed reply fit in the existing preview budget.
+  const complete = buildBrief(1200);
+  const handoffBrief = estimateTokens(Buffer.byteLength(complete), "handoff.md") <= 450 ? complete : buildBrief(520);
 
   return {
     key: meta.key,
@@ -458,15 +557,50 @@ export function listTerminalSessions(projectDirs: string[], opts: { roots?: Term
 export function readTerminalSession(projectDirs: string[], key: string, opts: { roots?: TerminalRoots; nowMs?: number } = {}): { meta: DiscoveredFile; detail: TerminalSessionDetail } | null {
   if (!TERMINAL_KEY.test(key)) return null;
   const roots = opts.roots ?? defaultTerminalRoots();
-  const meta = discoverFiles(projectDirs, roots).find((f) => f.key === key);
+  const meta = discoverFiles(projectDirs, roots, key).find((f) => f.key === key);
   if (!meta) return null;
   return { meta, detail: parseSessionFile(meta, opts.nowMs ?? Date.now(), true) };
 }
 
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function codexRolloutId(file: string): string | null {
+  const id = /(?:^|-)([0-9a-f-]{36})\.jsonl$/i.exec(file)?.[1];
+  return id && uuid.test(id) ? id.toLowerCase() : null;
+}
+const codexFilename = (file: string, id: string) => codexRolloutId(file) === id.toLowerCase();
+
+/** Check the provider's writer marker without opening, modifying or removing it. */
+export function codexWriterPresent(roots: TerminalRoots, id: string): boolean {
+  if (typeof id !== "string" || !uuid.test(id)) return false;
+  const active = asDirs(roots.codex)[0];
+  if (!active) return false;
+  const locks = join(dirname(active), "thread-writer-locks");
+  return !!safeStatNoSymlink(locks)?.isDirectory() && !!safeStatNoSymlink(join(locks, id + ".lock"));
+}
+
+function subagentSource(source: unknown): boolean {
+  if (typeof source === "string") return /^sub[_-]?agent\b/i.test(source);
+  if (!source || typeof source !== "object") return false;
+  return Object.entries(source).some(([key, value]) => /^(?:sub[_-]?agent|thread_spawn)$/i.test(key) ||
+    (/^(?:type|kind)$/i.test(key) && typeof value === "string" && /^sub[_-]?agent\b/i.test(value)));
+}
+
+/** Resolve only an unambiguous active rollout. Archived and child sessions stay preview-only. */
+export function codexDesktopSession(projectDir: string, roots: TerminalRoots, id: string): { id: string; key: string } | null {
+  if (typeof id !== "string" || !uuid.test(id)) return null;
+  const active = asDirs(roots.codex)[0];
+  if (!active) return null;
+  const files: { file: string; mtimeMs: number; size: number }[] = [];
+  scanJsonlFiles(active, 3, files, id);
+  if (files.length !== 1) return null;
+  const file = files[0]!.file;
+  const found = nativeIdentity({ file, agent: "codex", worktree: null }, projectDir, roots);
+  return found === id ? { id, key: keyFor("codex", file) } : null;
+}
+
 // Internal identity only. A path mention can suggest a mirror, never authorize a resume.
-export function nativeIdentity(meta: DiscoveredFile, project: string, roots: TerminalRoots): string | null {
-  if (meta.worktree) return null;
-  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export function nativeIdentity(meta: Pick<DiscoveredFile, "file" | "agent" | "worktree" | "ambiguousCodexId">, project: string, roots: TerminalRoots): string | null {
+  if (meta.worktree || meta.ambiguousCodexId) return null;
   const same = (a: string, b: string) => process.platform === "win32" ? normPath(a) === normPath(b) : resolve(a) === resolve(b);
   try {
     if (meta.agent === "antigravity") {
@@ -476,16 +610,16 @@ export function nativeIdentity(meta: DiscoveredFile, project: string, roots: Ter
       // The server additionally requires a matching project receipt and idle provider status.
       return cli && same(dirname(dir), cli) && uuid.test(id) ? id : null;
     }
-    const first = readHeadUtf8(meta.file, 128 * 1024).split("\n");
+    const first = readHeadUtf8(meta.file, MAX_METADATA_BYTES).split("\n");
     for (const line of first) {
       if (!line.startsWith("{")) continue;
       const row = JSON.parse(line);
       if (meta.agent === "codex" && row.type === "session_meta") {
-        const { id, cwd } = row.payload ?? {};
+        const { id, cwd, source } = row.payload ?? {};
         const active = asDirs(roots.codex)[0];
         return active && resolve(meta.file).startsWith(resolve(active) + sep) &&
-          typeof id === "string" && uuid.test(id) && basename(meta.file).endsWith(id + ".jsonl") &&
-          typeof cwd === "string" && same(cwd, project) ? id : null;
+          typeof id === "string" && uuid.test(id) && codexFilename(basename(meta.file), id) &&
+          typeof cwd === "string" && isAbsolute(cwd) && same(cwd, project) && !subagentSource(source) ? id : null;
       }
       if (meta.agent === "claude" && row.sessionId) {
         return typeof row.sessionId === "string" && uuid.test(row.sessionId) &&

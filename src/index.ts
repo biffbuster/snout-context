@@ -37,7 +37,7 @@ export { parseAgentLine, parseAntigravityLine, parseClaudeLine, parseCodexLine, 
 export { AGENT_CAPABILITIES } from "./harness/agents.js";
 export { buildTurnInvocation, runTurn, type TurnOptions, type TurnRequest, type TurnSummary } from "./harness/run.js";
 export { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type Thread, type ThreadOptions, type ThreadTurn, type ThreadTurnRequest } from "./harness/thread.js";
-export { observeEdits, testRun, type PatchRef, type TestRun, type WorkReceipt } from "./harness/review.js";
+export { observeEdits, reviewVerdict, testRun, type PatchRef, type ReviewVerdict, type TestRun, type WorkReceipt } from "./harness/review.js";
 export { loadRepoProfile, saveRepoProfile, clearRepoProfile, detectRepoProfile, updateRepoProfileFromFacts, renderRepoProfile, type RepoProfile, type RepoProfileFacts, type VerifiedCommand, type CommandKind } from "./context/profile.js";
 export { desktopConfigFile } from "./agents/mcp-init.js";
 export { startUiServer, type UiOptions } from "./ui/server.js";

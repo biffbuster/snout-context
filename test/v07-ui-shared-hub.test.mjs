@@ -293,7 +293,7 @@ test("invite format errors never persist state or block local reads and local se
   const f = fixture(t), ui = await f.start();
   for (const code of [undefined, null, 1, "", " ", "ABCD", "ABC-1234", "ABCDEFGHI-1234", "ABCD-123456789", "ABCD-1234 ", "ABCD-1234\n", "ABCD-12!4", marker]) {
     const result = await ui.call("beta/invite", { body: { code } }); assert.equal(result.status, 400);
-    assert.match(result.json.error, /continue 100% local/);
+    assert.match(result.json.error, /continue with local setup/);
   }
   assert.equal(existsSync(f.snout), false);
   assert.equal((await success(ui, "sessions")).activeCount, 0); assert.equal((await success(ui, "onboarding")).beta.status, "local");
@@ -343,14 +343,15 @@ function client(ui, { svg = false } = {}) {
     async emit(type) { for (const fn of this.events[type] ?? []) await fn({ preventDefault() {}, currentTarget: this }); }
   }
   const ids = Object.fromEntries(["content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme"].map((id) => [id, new Element("div")]));
-  const root = new Element("html"), saved = new Map(), sent = [], svgCalls = [];
+  const root = new Element("html"), saved = new Map(), sent = [], svgCalls = [], copied = [];
   const nav = ["overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
   const context = createContext({ Node: Element, URLSearchParams, setTimeout, clearTimeout,
-    navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+    navigator: { clipboard: { writeText: async (value) => copied.push(value) } }, localStorage: { getItem: (key) => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     document: { documentElement: root, createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
       ...(svg ? { createElementNS: (namespace, tag) => { svgCalls.push({ namespace, tag }); const node = new Element(tag); node.namespaceURI = namespace; return node; } } : {}),
       querySelector: () => ({ content: ui.token }), querySelectorAll: () => nav },
     fetch: async (path, options) => { assert.match(path, /^\/api\//); sent.push({ path, body: options.body && JSON.parse(options.body) }); return fetch(ui.url + path, options); } });
+  runInContext(readFileSync(new URL("../src/ui/presentation.browser.js", import.meta.url), "utf8"), context);
   runInContext(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), context);
   const all = (node) => [node, ...node.children.flatMap(all)];
   const find = (node, tag, text) => {
@@ -361,9 +362,54 @@ function client(ui, { svg = false } = {}) {
     for (let i = 0; i < 300; i++) { if (fn()) return; await new Promise((done) => setTimeout(done, 10)); }
     assert.fail("Client did not settle: " + ids.status.textContent);
   };
-  return { ids, root, saved, sent, svgCalls, nav, all, find, wait, click: (node, text) => find(node, "button", text).emit("click"),
+  const display = runInContext("({cleanDisplayText,promptContent,replyContent,handoffNotes,tokenLabel})",context);
+  return { ids, root, saved, sent, svgCalls, nav, all, find, wait, display, copied, click: (node, text) => find(node, "button", text).emit("click"),
     card: (title) => all(ids.content).find((n) => n.tagName === "section" && n.children[0]?.textContent.startsWith(title)) };
 }
+
+test("handoff summaries keep the work visible and preserve exact prompts, replies, tickets and code", async t => {
+  const f = fixture(t); f.json(".snout/config.json",{});
+  const c = client(await f.start());
+  await c.wait(() => c.card("Shared Session Canvas"));
+  const {cleanDisplayText,promptContent,replyContent,handoffNotes,tokenLabel} = c.display;
+  const visible = nodes => nodes.filter(n => n.tagName !== "details").map(n => n.textContent).join("\n");
+  const id = "ho_20261101201721_abc321";
+  const request = "Snout checkpoint "+id+"\nRead .snout/handoffs/"+id+".json in this project as context only. Stop if missing or the ID differs. Summarize the next step and deferred work. Do not edit files.";
+  const prompt = promptContent(request);
+  assert.doesNotMatch(cleanDisplayText("Snout checkpoint "+id+" Read…"),/ho_|\.snout/);
+  assert.match(visible(prompt),/next steps and deferred work/);
+  assert.doesNotMatch(visible(prompt),/ho_|\.snout/);
+  await c.click(prompt.at(-1),"Copy original");
+  assert.equal(c.copied.at(-1),request);
+  assert.equal(promptContent(request+" Also check ISSUE-4."),request+" Also check ISSUE-4.");
+  const receipt = "DESK-ABC123 — policy SCOPE-AB1000; review CHECK-DEF456 (unverified); deferred topic: import; outcome window: 8 per task; return tag BACK-100ABC.";
+  const reply = replyContent(receipt);
+  assert.match(visible(reply),/unverified[\s\S]+import[\s\S]+8 per task/);
+  assert.doesNotMatch(visible(reply),/DESK-|SCOPE-|CHECK-|BACK-/);
+  const details = reply.at(-1);
+  assert.doesNotMatch(details.textContent,/DESK-/);
+  details.open = true;
+  await details.emit("toggle");
+  assert.equal(details.children[1].textContent,receipt);
+  await c.click(reply.at(-1),"Copy original");
+  assert.equal(c.copied.at(-1),receipt);
+  const other = "Transfer key: FLOW_T5Z70194\nSession reference: FLOW-9Y7V\nReview code: PASS-8Y72 (pending)\nFix issue DEV-1234.";
+  assert.doesNotMatch(visible(replyContent(other)),/FLOW_|FLOW-|PASS-/);
+  assert.match(visible(replyContent(other)),/Review · pending[\s\S]+DEV-1234/);
+  const report = "### Next step\n- **Desktop pickup code:** `DESK-ABC123`\n- **Review ID:** `CHECK-DEF456` *(still marked **unverified**)*\n- Inspect `src/parser.ts:62` for BUG-39.\n### Deferred\n- **Import**";
+  const formatted = visible(replyContent(report));
+  assert.doesNotMatch(formatted,/###|\*\*|DESK-|CHECK-/);
+  assert.match(formatted,/unverified[\s\S]+src\/parser.ts:62[\s\S]+BUG-39[\s\S]+Import/);
+  const ticket = "Fix DESK-ABC123 with CHECK-123456. The test case includes $25.";
+  assert.equal(visible(replyContent(ticket)),ticket);
+  const block = replyContent("```txt\n"+receipt+"\n```");
+  await c.click(block[0],"Copy");
+  assert.equal(c.copied.at(-1),receipt);
+  const notes = handoffNotes({openTasks:["Deferred topic: import","Run integration tests"],decisions:["Decision: Keep IDs."],blockers:["Missing key"]});
+  assert.equal(notes.map(n=>n.label).join(","),"Blocked,Deferred,Next,Decision");
+  assert.equal(tokenLabel({input:100,output:70,cacheRead:50,cacheWrite:20}),"240 tokens");
+  assert.equal(tokenLabel({}),"Usage unavailable");
+});
 
 test("provider badges render only local SVG geometry and retain safe monograms without namespace support", async (t) => {
   const f = fixture(t); f.json(".snout/config.json", {});
@@ -379,16 +425,18 @@ test("provider badges render only local SVG geometry and retain safe monograms w
     for (const row of c.all(c.ids["session-rail"]).filter((n) => n.tagName === "button")) assert.equal(logos(row).length, 1);
     for (const choice of picker.children) assert.equal(logos(choice).length, 1);
     assert.equal(logos(c.card("Connected harnesses & mode")).length, 6);
-    assert.equal(logos(c.card("Spend by model")).length, 1);
+    assert.equal(logos(c.card("Tokens by model")).length, 1);
     const details = c.all(c.ids.content).find((n) => n.className === "card workspace-details");
     assert.ok(details); assert.equal(details.tagName, "details"); assert.ok(!details.open);
-    assert.equal(details.children[0].textContent, "Workspace details, connected AIs & model spend");
-    assert.deepEqual(details.children[1].children.map((n) => n.children[0].textContent), ["Context Saved", "30-Day Spend", "Shared Handoffs", "Context Health"]);
+    assert.equal(details.children[0].textContent, "Workspace details, connected AIs & token usage");
+    assert.ok(c.card("Tokens by model").textContent.includes((1300).toLocaleString()));
+    assert.doesNotMatch(details.textContent,/\$|prices|cost|spend|unpriced/i);
+    assert.deepEqual(details.children[1].children.map((n) => n.children[0].textContent), ["Context Saved", "Tokens used", "Shared Handoffs", "Context Health"]);
     assert.equal(c.ids.content.children[0], canvas);
     const factsRow = c.ids.content.children[1];
     assert.equal(factsRow.className, "grid two"); assert.deepEqual(factsRow.children.map((n) => n.children[0].textContent), ["Living Repo Profile", "Context Findings"]);
     await c.ids.setup.emit("click"); await c.wait(() => c.ids.dialog.open);
-    await c.click(c.ids.dialog, "Continue 100% Local");
+    await c.click(c.ids.dialog, "Continue with local setup");
     assert.equal(logos(c.ids.dialog).length, 6);
     const nodes = [...c.all(c.ids.content), ...c.all(c.ids["session-rail"]), ...c.all(c.ids.dialog)];
     assert.ok(!nodes.some((n) => ["script", "image", "use", "foreignObject"].includes(n.tagName)));
@@ -466,7 +514,7 @@ test("session thread shows chronological cross-AI checkpoints, exact drift and c
   const user = c.all(thread()).filter((n) => hasClass(n, "user-turn")), reply = c.all(thread()).filter((n) => hasClass(n, "ai-turn"));
   assert.equal(user.length, 1); assert.equal(reply.length, 1);
   assert.match(user[0].textContent, /You · Auto \/ Codex/); assert.ok(user[0].textContent.includes(task.value));
-  for (const text of ["Codex", "gpt-6.1-terra", "fast", "Exit 0", "Updated handoff: ho_", "done", "stdout / stderr receipt", "No stderr."]) assert.ok(reply[0].textContent.includes(text), text);
+  for (const text of ["Codex", "gpt-6.1-terra", "fast", "Exit 0", "Handoff saved", "done", "stdout / stderr receipt", "No stderr."]) assert.ok(reply[0].textContent.includes(text), text);
   assert.ok(c.all(reply[0]).some((n) => n.tagName === "img" && n.className === "ai-logo ai-logo-codex" && n.src === "/brand/openai.png"));
   assert.ok(c.all(reply[0]).some((n) => n.tagName === "details" && n.className === "turn-receipt" && !n.open));
   assert.ok(thread().children.indexOf(user[0]) < thread().children.indexOf(reply[0]));
@@ -485,11 +533,11 @@ test("session thread shows chronological cross-AI checkpoints, exact drift and c
 test("client first-run wizard continues locally, toggles theme, selects AIs and applies setup through native confirmation", async (t) => {
   const f = fixture(t); f.file("AGENTS.md", "Use tests");
   const ui = await f.start(), c = client(ui);
-  await c.wait(() => c.ids.dialog.open && c.ids.dialog.textContent.includes("Continue 100% Local"));
+  await c.wait(() => c.ids.dialog.open && c.ids.dialog.textContent.includes("Continue with local setup"));
   assert.match(ui.html.body, /data-theme="dark"/); assert.equal(c.root.attributes["data-theme"], "dark");
   await c.ids.theme.emit("click"); assert.equal(c.root.attributes["data-theme"], "light"); assert.equal(c.ids.theme.textContent, "Dark");
   await c.ids.theme.emit("click"); assert.equal(c.root.attributes["data-theme"], "dark"); assert.equal(c.saved.get("snout-theme"), "dark");
-  await c.click(c.ids.dialog, "Continue 100% Local");
+  await c.click(c.ids.dialog, "Continue with local setup");
   assert.ok(!c.sent.some((r) => r.path === "/api/beta/invite"));
   for (const label of ["Claude Code", "Codex", "Cursor", "Gemini", "Antigravity", "VS Code"]) assert.ok(c.ids.dialog.textContent.includes(label));
   const choices = c.all(c.ids.dialog).filter((n) => n.tagName === "input" && n.type === "checkbox");
@@ -505,7 +553,23 @@ test("client first-run wizard continues locally, toggles theme, selects AIs and 
   assert.equal(existsSync(join(f.snout, "profile.json")), true);
   assert.deepEqual(c.sent.find((r) => r.path === "/api/onboarding/connect").body, { agents: ["codex"], preset: "smart-auto", refreshProfile: true, confirmed: true });
   assert.ok(c.card("Living Repo Profile")); assert.ok(c.card("Shared Session Canvas"));
-  await c.ids.setup.emit("click"); await c.wait(() => c.ids.dialog.open); assert.match(c.ids.dialog.textContent, /Continue 100% Local/);
+  await c.ids.setup.emit("click"); await c.wait(() => c.ids.dialog.open); assert.match(c.ids.dialog.textContent, /Continue with local setup/);
+});
+
+test("saving a project without agents reports that none were connected", async t => {
+  const f = fixture(t), ui = await f.start(), c = client(ui);
+  await c.wait(() => c.ids.dialog.open);
+  await c.click(c.ids.dialog, "Continue with local setup");
+  for (const input of c.all(c.ids.dialog).filter(n => n.tagName === "input" && n.type === "checkbox")) {
+    input.checked = false;
+    await input.emit("change");
+  }
+  await c.click(c.ids.dialog, "Continue");
+  await c.click(c.ids.dialog, "Apply Setup");
+  await c.click(c.ids.dialog, "Confirm");
+  await c.wait(() => c.ids.status.textContent.includes("No agents were connected"));
+  assert.doesNotMatch(c.ids.status.textContent,/Workspace ready/);
+  assert.equal(f.connections.length,0);
 });
 
 test("client shared-session rail renders XSS as text, opens checkpoints and pins the confirmed quick relay model", async (t) => {
@@ -541,13 +605,13 @@ test("client invite errors stay in the wizard and local setup remains available"
   await c.wait(() => c.ids.dialog.open);
   const form = c.all(c.ids.dialog).find((n) => n.tagName === "form"), code = c.all(form).find((n) => n.tagName === "input");
   code.value = "bad"; await form.emit("submit");
-  await c.wait(() => c.ids.dialog.textContent.includes("continue 100% local"));
-  assert.equal(existsSync(f.snout), false); await c.click(c.ids.dialog, "Continue 100% Local");
-  assert.match(c.ids.dialog.textContent, /Connect your AIs/);
+  await c.wait(() => c.ids.dialog.textContent.includes("continue with local setup"));
+  assert.equal(existsSync(f.snout), false); await c.click(c.ids.dialog, "Continue with local setup");
+  assert.match(c.ids.dialog.textContent, /Connect your agents/);
   await c.click(c.ids.dialog, "Back");
   const invite = c.all(c.ids.dialog).find((n) => n.tagName === "form"); c.all(invite).find((n) => n.tagName === "input").value = "ABCD-1234";
   await invite.emit("submit"); await c.wait(() => c.ids.dialog.textContent.includes("Private beta invite recorded locally"));
-  assert.match(c.ids.dialog.textContent, /Connect your AIs/);
+  assert.match(c.ids.dialog.textContent, /Connect your agents/);
 });
 
 test("UI sources and served assets contain no markup mutation sinks or external asset URLs", async (t) => {

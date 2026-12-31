@@ -37,6 +37,7 @@ export function pendingWork(
   }
   let section: Section | undefined, fence: string | undefined;
   const prose: string[] = [];
+  let reportIndent: number | undefined;
   for (const raw of reply.split(/\r?\n/)) {
     const line = raw.trim();
     if (fence) {
@@ -47,6 +48,8 @@ export function pendingWork(
     fence = /^(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence || line.startsWith(">")) { section = undefined; prose.push(raw); continue; }
     if (!line) { prose.push(raw); continue; }
+    const indent = raw.length - raw.trimStart().length;
+    if (reportIndent !== undefined && indent <= reportIndent) reportIndent = undefined;
     const bullet = /^(?:[-*+]|\d+[.)])\s+/.exec(line);
     const item = line.slice(bullet?.[0].length ?? 0).replace(/^#{1,6}\s+/, "").replace(/\*\*/g, "");
     const heading = label.exec(item);
@@ -58,6 +61,16 @@ export function pendingWork(
       continue;
     }
     const box = /^\[([ xX])\]\s+(.+)/.exec(item);
+    // A recap of a checkpoint often sits under "Next step". Keep descriptions
+    // and their nested values in the report, without converting IDs into tasks.
+    if (!box && section === "tasks" && bullet) {
+      const plain = item.replace(/[`_]/g, "");
+      if (/^(?:openTasks|nextPointers|unresolvedErrors)\b.*\b(?:is|are) (?:all )?empty\.?$/i.test(plain) ||
+          /\b(?:already (?:recorded|captured|saved)|previously recorded)\b.*:\s*$/i.test(plain)) {
+        reportIndent = indent;
+      }
+      if (reportIndent !== undefined) { prose.push(raw); continue; }
+    }
     if (box) update(section ?? "tasks",box[2]!,box[1] !== " ");
     else if (section && bullet) update(section,item);
     else { section = undefined; prose.push(raw); }

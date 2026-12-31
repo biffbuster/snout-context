@@ -378,6 +378,7 @@ function client(ui) {
     document: { createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
       querySelector: () => ({ content: ui.token }), querySelectorAll: () => nav },
     fetch: async (path, options) => { sent.push({ path, body: options.body && JSON.parse(options.body) }); return fetch(ui.url + path, options); } });
+  runInContext(readFileSync(new URL("../src/ui/presentation.browser.js", import.meta.url), "utf8"), context);
   runInContext(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), context);
   const all = (node) => [node, ...node.children.flatMap(all)];
   const find = (node, tag, text) => {
@@ -422,7 +423,7 @@ test("client sends through a fresh native confirmation, saves presets and edits 
   f.json(".snout/config.json", { routeProfiles: { codex: { fast: "different-model" } } });
   await c.click(c.ids.dialog, "Confirm");
   assert.equal(f.runs.length, 1); assert.equal(c.ids.dialog.open, false);
-  assert.ok(f.runs[0].invocation.args.includes("gpt-6.1-terra")); assert.match(send.textContent, /Exit 0/); assert.match(send.textContent, /Updated handoff: ho_/);
+  assert.ok(f.runs[0].invocation.args.includes("gpt-6.1-terra")); assert.match(send.textContent, /Exit 0/); assert.match(send.textContent, /Handoff saved/);
   const live = c.sent.filter((r) => r.path === "/api/send" && r.body.confirmed === true).at(-1).body;
   assert.equal(live.target, "codex"); assert.equal(live.model, "gpt-6.1-terra"); assert.equal(live.id, packet.id);
   assert.equal(live.task, task.value); assert.equal(live.noHandoff, false);

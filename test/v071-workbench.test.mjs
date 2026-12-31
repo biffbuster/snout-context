@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createContext, runInContext } from "node:vm";
-import { closeDocIndex, recordPeerActivity, startUiServer, writeHandoff } from "../dist/lib.mjs";
+import { closeDocIndex, readRouteOutcomes, recordPeerActivity, startUiServer, writeHandoff } from "../dist/lib.mjs";
 
 // Prints each CLI's real line format. FAKE_SLOW keeps the turn open until it is stopped.
 const FAKE = String.raw`
@@ -68,13 +69,16 @@ function fixture(t, { antigravity = false } = {}) {
     const headers = { "X-Snout-Token": token, "Content-Type": "application/json" };
     const get = async (path) => (await fetch(ui.url + "/api/" + path, { headers })).json();
     const post = (body, signal) => fetch(ui.url + "/api/threads/turn", { method: "POST", headers, body: JSON.stringify(body), signal });
+    const desktop = (threadId, expectedTurns) => fetch(ui.url + "/api/desktop", {
+      method: "POST", headers, body: JSON.stringify({ threadId, expectedTurns }),
+    });
     const turn = async (body) => {
       const r = await post(body);
       assert.equal(r.status, 200);
       assert.match(r.headers.get("content-type"), /ndjson/);
       return (await r.text()).trim().split("\n").map((line) => JSON.parse(line));
     };
-    return { ui, html, token, get, post, turn };
+    return { ui, html, token, get, post, turn, desktop };
   };
   return { root, config, start };
 }
@@ -105,7 +109,11 @@ test("brand marks are served same-origin as PNG under a CSP that allows only loc
 test("a chat turn streams agent events, resumes on the same agent and hands off on a switch", async (t) => {
   const { root, start } = fixture(t);
   const s = await start();
-  assert.deepEqual(await s.get("threads"), { threads: [], agents: ["claude", "codex"] });
+  const { agentCapabilities, ...initial } = await s.get("threads");
+  assert.deepEqual(initial, { threads: [], agents: ["claude", "codex"] });
+  for (const [agent, label] of [["claude", "Claude"], ["codex", "Codex"], ["antigravity", "Antigravity"]]) {
+    assert.deepEqual(agentCapabilities[agent], { label, write: true, auto: true, model: true, desktop: true });
+  }
 
   const first = await s.turn({ prompt: "Read notes.txt and reply with its first line.", agent: "claude", model: "haiku" });
   assert.deepEqual(first.filter((l) => l.type === "event").map((l) => l.event.type), ["session", "tool", "usage", "text", "result"]);
@@ -148,6 +156,48 @@ test("Auto routes each message to an installed agent and says why", async (t) =>
   assert.equal(lines.at(-1).turn.ok, false, "a CLI that cannot run is a failed turn, not a crash");
 });
 
+test("Auto records the selected effort in the saved turn and in project outcomes", async t => {
+  const f = fixture(t), s = await f.start();
+  const lines = await s.turn({prompt:"Find the definition of total",agent:"auto",effort:"high"});
+  assert.equal(lines[0].shape,"lookup");
+  assert.equal(lines[0].tier,"deep");
+  const done = lines.at(-1);
+  assert.equal(done.turn.ok,true);
+  assert.equal(done.turn.tier,lines[0].tier);
+  const view = await s.get("thread?id="+done.thread.id);
+  assert.equal(view.thread.turns[0].tier,"deep");
+  assert.equal(readRouteOutcomes(f.root,join(f.root,".snout")).at(-1).tier,"deep");
+});
+
+test("Auto keeps a working Neon session when a different CLI is also installed", async t => {
+  const s = await fixture(t,{antigravity:true}).start();
+  const first = (await s.turn({agent:"antigravity",prompt:"Independent Neon check"})).at(-1);
+  assert.equal(first.turn.ok,true);
+  const lines = await s.turn({agent:"auto",threadId:first.thread.id,prompt:"Find the definition of total"});
+  assert.equal(lines[0].agent,"antigravity");
+  assert.equal(lines.at(-1).turn.sessionId,first.turn.sessionId);
+  assert.equal(lines.at(-1).turn.ok,true);
+});
+
+test("read-only Auto returns to the exact earlier recipient with the intervening checkpoint", async t => {
+  const s = await fixture(t,{antigravity:true}).start();
+  const first = (await s.turn({agent:"codex",prompt:"Check the second line."})).at(-1);
+  const threadId = first.thread.id;
+  const second = (await s.turn({agent:"antigravity",threadId,prompt:"Review the finding"})).at(-1);
+  assert.equal(second.turn.ok,true);
+  const settings = await fetch(s.ui.url+"/api/profiles",{method:"POST",headers:{
+    "X-Snout-Token":s.token,"Content-Type":"application/json"
+  },body:JSON.stringify({routeProfiles:{codex:{balanced:"gpt-6-astra"}}})});
+  assert.equal(settings.status,200);
+  const lines = await s.turn({agent:"auto",threadId,prompt:"Review Neon's findings and recommend the next step."});
+  assert.equal(lines[0].agent,"codex");
+  const back = lines.at(-1).turn;
+  assert.equal(back.ok,true);
+  assert.equal(back.rejoined,true);
+  assert.equal(back.sessionId,first.turn.sessionId);
+  assert.equal(back.handoffId,second.turn.postHandoffId);
+});
+
 test("the same Workbench thread switches from Codex to Antigravity and resumes it by id", async (t) => {
   const s = await fixture(t, { antigravity: true }).start();
   assert.deepEqual((await s.get("threads")).agents, ["claude", "codex", "antigravity"]);
@@ -172,7 +222,9 @@ test("turn requests are checked before any agent starts", async (t) => {
     assert.equal(r.status, 400);
     assert.match((await r.json()).error, pattern);
   };
-  await refused({ prompt: "x", agent: "unknown" }, /available coding agent/);
+  await refused({ prompt: "x", agent: "unknown" }, /supported agent/);
+  await refused({ prompt: "x", agent: "gemini" }, /No usable gemini CLI/);
+  await refused({ prompt: "x", agent: "grok" }, /No usable grok CLI/);
   await refused({ prompt: "--dangerously-skip-permissions", agent: "claude" }, /dash/);
   await refused({ prompt: "x", agent: "claude", threadId: "th_doesnotexist1" }, /saved thread/);
   await refused({ prompt: "x", agent: "claude", threadId: "../../etc" }, /saved thread/);
@@ -186,8 +238,45 @@ test("turn requests are checked before any agent starts", async (t) => {
   assert.deepEqual((await s.get("threads")).threads, []);
 });
 
+test("Gemini CLI and Grok Build require explicit read-only turns with CLI-managed models", async t => {
+  const f = fixture(t);
+  const s = await f.start(name => ["gemini", "grok"].includes(name)
+    ? { file: process.execPath, args: ["-e", 'require("node:fs").writeFileSync("unexpected-launch", "started")', "--"] }
+    : undefined);
+  const { agents, agentCapabilities } = await s.get("threads");
+  assert.deepEqual(agents, ["gemini", "grok"]);
+  const refused = async (agent, options, reason) => {
+    const response = await s.post({ agent, prompt: "Review the notes", ...options });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, reason);
+  };
+  for (const [agent, label] of [["gemini", "Gemini CLI"], ["grok", "Grok Build"]]) {
+    assert.deepEqual(agentCapabilities[agent], { label, write: false, auto: false, model: false, desktop: false });
+    await refused(agent, { write: true, confirmed: true }, /read-only/);
+    await refused(agent, { model: "custom-model" }, /model/);
+    await refused(agent, { effort: "high" }, /effort/);
+    await refused(agent, { resumeOriginal: true }, /desktop/);
+    await refused(agent, { nativeResume: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }, /External conversation IDs/);
+  }
+  await refused("auto", {}, /Auto requires/);
+  await refused("auto", { write: true, confirmed: true }, /Auto requires/);
+  assert.deepEqual((await s.get("threads")).threads, []);
+  assert.ok(!readdirSync(f.root).includes("unexpected-launch"));
+
+  // One-shot Gemini sends retain their separate model override.
+  const preview = await fetch(s.ui.url + "/api/send", {
+    method: "POST", headers: { "X-Snout-Token": s.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ target: "gemini", task: "Review the notes", model: "custom-model", dryRun: true }),
+  });
+  assert.equal(preview.status, 200);
+  const plan = await preview.json();
+  assert.equal(plan.target, "gemini");
+  assert.equal(plan.dryRun, true);
+  assert.deepEqual(plan.command.args.slice(-4), ["-m", "custom-model", "-p", "Review the notes"]);
+});
+
 // The shipped client against the live server, in a minimal DOM: no markup parser, so text stays text.
-function client(s, overview, crypto) {
+function client(s, overview, crypto, request = fetch) {
   class Element {
     constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.dataset = {}; this.value = ""; }
     append(...nodes) { this.children.push(...nodes); }
@@ -198,6 +287,7 @@ function client(s, overview, crypto) {
     setAttribute(key, value) { this.attributes[key] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(type, fn) { (this.events[type] ??= []).push(fn); }
+    dispatchEvent(event) { for (const fn of this.events[event.type] ?? []) fn(event); }
     showModal() { this.open = true; }
     close() { this.open = false; }
     getBoundingClientRect() { return {top:0,bottom:40,height:640}; }
@@ -209,12 +299,14 @@ function client(s, overview, crypto) {
   const ids = Object.fromEntries(["navigation","rail-picker","primary-tabs", "upper-tabs", "lower-tabs", "upper-body", "lower-body", "runtime", "open-sessions", "usage-rail", "terminal-rail", "content", "dialog", "status", "heading", "project", "refresh", "session-rail", "setup", "theme", "thread-rail", "panel", "meter", "new-task", "theme-label", "context-toggle", "find-session"]
     .map((id) => [id, new Element("div")]));
   const nav = ["chat", "overview", "handoffs", "memory", "audit"].map((tab) => { const b = new Element("button"); b.dataset.tab = tab; return b; });
-  const context = createContext({ crypto, Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
+  const context = createContext({ crypto, Event, Node: Element, URLSearchParams, setTimeout, clearTimeout, TextDecoder, AbortController,
     navigator: { clipboard: { writeText: async () => {} } }, localStorage: { getItem: () => null, setItem: () => {} },
     document: { documentElement: new Element("html"), createElement: (tag) => new Element(tag), getElementById: (id) => ids[id],
       querySelector: () => ({ content: s.token }), querySelectorAll: () => nav },
     fetch: (path, options) => overview && path === "/api/overview"
-      ? Promise.resolve(Response.json(overview)) : fetch(s.ui.url + path, options) });
+      ? Promise.resolve(Response.json(overview)) : request(s.ui.url + path, options) });
+  runInContext(readFileSync(new URL("../src/ui/desktop.browser.js", import.meta.url), "utf8"), context);
+  runInContext(readFileSync(new URL("../src/ui/presentation.browser.js", import.meta.url), "utf8"), context);
   runInContext(readFileSync(new URL("../src/ui/client.browser.js", import.meta.url), "utf8"), context);
   const all = (node) => [node, ...node.children.flatMap(all)];
   const wait = async (fn, what) => {
@@ -224,6 +316,39 @@ function client(s, overview, crypto) {
   const button = (node, text) => all(node).find((n) => n.tagName === "button" && n.textContent === text);
   return { ids, all, wait, button, nav };
 }
+
+test("the welcome screen offers setup until it detects a CLI, then suggests tasks for the current project", async t => {
+  const f = fixture(t);
+  let detected = false;
+  const s = await f.start(name => detected && name === "codex" ? {file:process.execPath,args:[]} : undefined);
+  const c = client(s), {content,dialog} = c.ids;
+  await c.wait(() => c.button(content,"Check again"),"agent setup");
+  assert.ok(c.button(content,"Project setup"));
+  assert.doesNotMatch(content.textContent,/Review changes|Start with a draft/);
+  detected = true;
+  await c.button(content,"Check again").emit("click");
+  await c.wait(() => content.textContent.includes("Review changes"),"suggestions for notes.txt");
+  const input = c.all(content).find(n => n.tagName === "textarea");
+  input.value = "Keep this unsent draft";
+  await input.emit("input");
+  const suggest = () => c.all(content).find(n => n.tagName === "button" && n.textContent.startsWith("Review changes")).emit("click");
+  await suggest();
+  await c.button(dialog,"Cancel").emit("click");
+  assert.equal(input.value,"Keep this unsent draft");
+  await suggest();
+  await c.button(dialog,"Confirm").emit("click");
+  assert.match(input.value,/uncommitted changes/);
+  assert.deepEqual((await s.get("threads")).threads,[]);
+});
+
+test("a clean checkout offers project orientation and tests without suggesting a nonexistent diff", async t => {
+  const f = fixture(t);
+  rmSync(join(f.root,"notes.txt"));
+  const c = client(await f.start());
+  await c.wait(() => c.ids.content.textContent.includes("Explore the project"),"clean checkout");
+  assert.match(c.ids.content.textContent,/Find the tests/);
+  assert.doesNotMatch(c.ids.content.textContent,/Review changes|Check test coverage/);
+});
 
 test("Context library searches visible memory, inspects original evidence and separates archived entries", async t => {
   const s = await fixture(t).start(), c = client(s);
@@ -528,6 +653,34 @@ test("three local agents stream into separate panes and appear as three saved Co
   assert.ok(hosts.every((host,i) => host.textContent.includes(replies[i])));
 });
 
+test("reselecting a conversation or switching tabs preserves the reading position and the latest reply",async t => {
+  const s = await fixture(t).start();
+  const task = (await s.turn({agent:"codex",prompt:"Inspect ordering"})).at(-1).thread;
+  const c = client(s);
+  const host = c.ids.content, tabs = c.ids["primary-tabs"];
+  const row = () => c.all(c.ids["thread-rail"]).find(n => n.dataset.thread === task.id);
+  const pick = () => row().emit("click");
+  await c.wait(row,"saved conversation");
+  await pick();
+  await c.wait(() => host.textContent.includes("bravo line"),"saved reply");
+  const log = c.all(host).find(n => n.className === "chat-log");
+  Object.assign(log,{scrollTop:125,scrollHeight:1000,clientHeight:300});
+  // Browsers discard the scroll offset on DOM removal, including same-node replacement.
+  const replace = host.replaceChildren.bind(host);
+  host.replaceChildren = (...nodes) => { if (host.contains(log)) log.scrollTop = 0; replace(...nodes); };
+  await pick();
+  assert.equal(log.scrollTop,125);
+  await c.button(tabs,"+").emit("click");
+  assert.ok(!host.contains(log));
+  await pick();
+  assert.equal(log.scrollTop,125);
+  log.scrollTop = 700;
+  await c.button(tabs,"+").emit("click");
+  log.scrollHeight = 1400;
+  await pick();
+  assert.ok(log.scrollTop >= log.scrollHeight-log.clientHeight);
+});
+
 test("parallel panes isolate model, streamed reply, draft, tab selection and stopped turn", async (t) => {
   const s = await fixture(t).start(), c = client(s);
   const top = c.ids["upper-body"], bottom = c.ids["lower-body"], center = c.ids.content;
@@ -639,6 +792,174 @@ function nativeCodex(f) {
   return {file,id,idle};
 }
 
+test("desktop handoff pairs the latest checkpoint with the verified Codex turn after a switch", async t => {
+  const f = fixture(t), source = nativeCodex(f), s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  const mirror = async () => (await s.get("terminal/session?key=" + entry.key)).session;
+  const initial = await mirror();
+  assert.equal(initial.codexId, source.id);
+  const first = (await s.turn({ agent:"codex", prompt:"Review private-marker-123.", terminalKey:entry.key,
+    resumeOriginal:true, terminalVersion:initial.version })).at(-1);
+  const threadId = first.thread.id;
+  const latest = (await s.turn({ threadId, agent:"claude", prompt:"Check private-marker-456 in payroll/secret.txt." })).at(-1);
+  assert.ok(first.turn.ok && latest.turn.ok);
+  const id = latest.turn.postHandoffId;
+  assert.match(id, /^ho_\d{14}_[a-f0-9]{6}$/);
+  const response = await s.desktop(threadId, 2);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(data, { codexId:source.id, codexKey:entry.key, codexTurn:1, checkpointTurn:2, prompt:data.prompt });
+  assert.ok(data.prompt.startsWith("Snout checkpoint " + id + "\n"));
+  assert.ok(data.prompt.includes(".snout/handoffs/" + id + ".json"));
+  assert.doesNotMatch(data.prompt, /private-marker|payroll|secret\.txt|Audit dispatch|alpha line|bravo line|[A-Za-z]:[\\/]/i);
+  for (const value of [f.root, source.id, threadId, first.turn.postHandoffId]) assert.ok(!data.prompt.includes(value));
+  assert.equal((await s.desktop(threadId, 1)).status, 409, "a stale turn count cannot open an older handoff");
+
+  const c = client(s), {content,dialog} = c.ids;
+  const row = () => c.all(c.ids["thread-rail"]).find(n => n.dataset.thread === threadId);
+  await c.wait(row, "saved desktop task");
+  await row().emit("click");
+  await c.wait(() => c.button(content,"Desktop"), "desktop action");
+  await c.button(content,"Desktop").emit("click");
+  await c.wait(() => c.button(dialog,"Copy checkpoint"), "desktop handoff preview");
+  const links = c.all(dialog).filter(n => n.tagName === "a");
+  assert.deepEqual(links.map(n => n.href), [
+    "codex://threads/" + source.id, "antigravity://open?prompt=" + encodeURIComponent(data.prompt)
+  ]);
+  assert.ok(links.every(n => n.referrerPolicy === "no-referrer"));
+  assert.match(dialog.textContent,/turn 1/);
+  assert.match(dialog.textContent,/Gemini Neon.*Local.*Projects.*Add Folder.*Create/);
+  assert.ok(dialog.textContent.includes(data.prompt));
+  await c.button(dialog,"Copy checkpoint").emit("click");
+  assert.match(dialog.textContent,/Copied/);
+  const viewing = c.button(dialog,"View Codex replies").emit("click");
+  await c.wait(() => c.button(dialog,"Open draft"), "linked Codex history");
+  assert.ok(dialog.textContent.includes("Test the cutoff next."));
+  await c.button(dialog,"Open linked chat").emit("click");
+  await viewing;
+
+  // Matching UUID and filename are not enough if the metadata belongs to a nested checkout.
+  const rows = readFileSync(source.file,"utf8").trim().split("\n").map(JSON.parse);
+  rows[0].payload.cwd = join(f.root,"nested");
+  writeFileSync(source.file, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  source.idle();
+  assert.equal((await mirror()).codexId ?? null, null);
+  assert.deepEqual(await (await s.desktop(threadId, 2)).json(), { codexId:null, codexTurn:null, checkpointTurn:2, prompt:data.prompt });
+  assert.equal((await s.get("thread?id=" + threadId)).thread.turns.length, 2, "desktop preparation does not send");
+});
+
+test("a quiet Codex thread held open by desktop offers a separate draft and never attempts a resume",async t => {
+  const f = fixture(t), source = nativeCodex(f), s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  const mirror = async () => (await s.get("terminal/session?key="+entry.key)).session;
+  const initial = await mirror();
+  assert.equal(initial.canResume,true);
+  const first = (await s.turn({agent:"codex",prompt:"Review the cutoff",terminalKey:entry.key,
+    terminalVersion:initial.version,resumeOriginal:true})).at(-1);
+  const threadId = first.thread.id;
+  const dir = join(f.root,"..","thread-writer-locks");
+  mkdirSync(dir);
+  writeFileSync(join(dir,source.id+".lock"),"");
+  const locked = await mirror();
+  assert.ok(locked.codexBusy && !locked.canResume && !locked.active);
+  assert.equal(locked.codexId,source.id);
+  assert.equal((await s.desktop(threadId,1)).status,200);
+  const message = {threadId,agent:"codex",prompt:"Do not send this"};
+  assert.equal((await s.post(message)).status,409);
+  assert.equal((await s.post({...message,terminalKey:entry.key,terminalVersion:initial.version,resumeOriginal:true})).status,409);
+  assert.equal((await s.get("thread?id="+threadId)).thread.turns.length,1);
+  const draft = (await s.turn({agent:"codex",prompt:"Separate conversation",terminalKey:entry.key,terminalVersion:locked.version})).at(-1);
+  assert.ok(draft.turn.ok && draft.turn.sessionId !== source.id && draft.thread.id !== threadId);
+});
+
+test("a desktop conversation can still be reviewed after it leaves the recent history list",async t => {
+  const f = fixture(t), source = nativeCodex(f), s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  for (let i=0;i<61;i++) {
+    const file=join(f.root,"..","codex","rollout-other-"+i+".jsonl");
+    writeFileSync(file,JSON.stringify({type:"session_meta",payload:{cwd:join(f.root,"..","other")}})+"\n");
+  }
+  assert.equal((await s.get("terminal/sessions")).sessions.length,0);
+  const {session}=await s.get("terminal/session?key="+entry.key);
+  assert.equal(session.codexId,source.id);
+});
+
+test("a duplicate active rollout in another project cannot be opened or resumed",async t => {
+  const f = fixture(t), source = nativeCodex(f), s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  const mirror = async () => (await s.get("terminal/session?key="+entry.key)).session;
+  const initial = await mirror();
+  const first = (await s.turn({agent:"codex",prompt:"Review",terminalKey:entry.key,
+    terminalVersion:initial.version,resumeOriginal:true})).at(-1);
+  const other = join(f.root,"..","codex","rollout-copy-"+source.id+".jsonl");
+  writeFileSync(other,JSON.stringify({type:"session_meta",payload:{cwd:join(f.root,"..","other"),id:source.id}})+"\n");
+  const ambiguous = await mirror();
+  assert.ok(!ambiguous.canResume && !ambiguous.codexId);
+  assert.equal((await (await s.desktop(first.thread.id,1)).json()).codexId,null);
+});
+
+test("desktop handoff never substitutes the source of a copied brief for an absent native conversation", async t => {
+  const f = fixture(t), source = nativeCodex(f), s = await f.start();
+  const [entry] = (await s.get("terminal/sessions")).sessions;
+  const done = (await s.turn({ agent:"codex", prompt:"Start a separate draft", terminalKey:entry.key })).at(-1);
+  assert.ok(done.turn.ok);
+  assert.notEqual(done.turn.sessionId, source.id);
+  assert.equal(done.turn.sourceTerminal, entry.key);
+  const response = await s.desktop(done.thread.id, 1);
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(data, { codexId:null, codexTurn:null, checkpointTurn:1, prompt:data.prompt });
+  assert.ok(data.prompt.startsWith("Snout checkpoint " + done.turn.postHandoffId + "\n"));
+  assert.ok(!data.prompt.includes(source.id) && !data.prompt.includes(done.turn.sessionId));
+});
+
+test("desktop handoff rejects a replaced or missing checkpoint and a missing private receipt", async t => {
+  const f = fixture(t), s = await f.start();
+  const done = (await s.turn({ agent:"codex", prompt:"Check the totals" })).at(-1);
+  const file = join(f.root,".snout","handoffs",done.turn.postHandoffId + ".json");
+  const original = readFileSync(file,"utf8"), open = () => s.desktop(done.thread.id, 1);
+  assert.equal((await open()).status, 200);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(original), objective:"An unrelated task" }));
+  assert.equal((await open()).status, 409, "checkpoint digest mismatch");
+  rmSync(file);
+  assert.equal((await open()).status, 409, "missing checkpoint");
+  writeFileSync(file, original);
+  assert.equal((await open()).status, 200);
+  const dir = join(f.config,"conversations");
+  const receipts = readdirSync(dir,{recursive:true}).filter(name => name.endsWith(".json"));
+  assert.equal(receipts.length, 1);
+  rmSync(join(dir,receipts[0]));
+  assert.equal((await open()).status, 409, "missing private receipt");
+});
+
+test("desktop handoff refuses the previous checkpoint while a turn is pending", async t => {
+  const s = await fixture(t).start();
+  const first = (await s.turn({ agent:"codex", prompt:"Check the totals" })).at(-1);
+  const threadId = first.thread.id;
+  process.env.FAKE_SLOW = "1";
+  const controller = new AbortController();
+  try {
+    const pending = await s.post({ threadId, agent:"claude", prompt:"Review the totals" }, controller.signal);
+    assert.equal(pending.status, 200);
+    const reader = pending.body.getReader();
+    let seen = "";
+    while (!seen.includes('"text"')) {
+      const chunk = await reader.read();
+      assert.ok(!chunk.done, "expected the mock to stay in its pending turn");
+      seen += new TextDecoder().decode(chunk.value);
+    }
+    assert.equal((await s.desktop(threadId, 1)).status, 409);
+  } finally {
+    controller.abort();
+    delete process.env.FAKE_SLOW;
+  }
+  for (let i = 0; i < 100; i++) {
+    if ((await s.get("thread?id=" + threadId)).thread.turns.length === 2) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("interrupted mock turn did not settle");
+});
+
 test("Resume original opens a read-only draft, confirms the exact Codex session and reconnects after restart",async t=>{
   const f=fixture(t,{antigravity:true}), source=nativeCodex(f);
   const s=await f.start(), c=client(s), host=c.ids.content, dialog=c.ids.dialog;
@@ -708,6 +1029,8 @@ test("terminal mirror opens a separate draft for the chosen agent without overwr
   const field = (node,label) => c.all(node).find(n=>n.attributes["aria-label"]===label);
   const item = () => c.all(c.ids["thread-rail"]).find(n=>n.tagName==="button" && n.textContent.includes("Audit dispatch"));
   await c.wait(item,"external session");
+  assert.match(c.ids["thread-rail"].textContent,/Agent history/);
+  assert.doesNotMatch(item().textContent,/Live/,"recent local activity is not proof of a running agent");
   const box=field(host,"Message an agent");
   box.value="Original draft"; await box.emit("input");
   await item().emit("click");
@@ -716,10 +1039,62 @@ test("terminal mirror opens a separate draft for the chosen agent without overwr
   field(dialog,"Receiving agent").value="antigravity";
   await c.button(dialog,"Open draft").emit("click");
   assert.equal(field(host,"Coding agent").value,"antigravity");
-  assert.match(host.textContent,/Continuing terminal/);
+  assert.match(host.textContent,/From agent history/);
   assert.ok(c.button(host,"Read only"));
   assert.equal((await s.get("threads")).threads.length,0);
   assert.equal(box.value,"Original draft");
+});
+
+for (const agents of [["codex"], ["codex", "agy"]]) {
+  test("saved handoff destinations agree in the welcome screen and picker with " + agents.join(" and "), async t => {
+    const f = fixture(t), dir = join(f.root,".snout");
+    const price = writeHandoff(f.root,dir,{ objective:"Review tax rules", sourceHarness:"codex" });
+    const totals = writeHandoff(f.root,dir,{ objective:"Check totals", sourceHarness:"antigravity" });
+    const s = await f.start(name => agents.includes(name) ? {file:process.execPath,args:["-e","process.exit(99)"]} : undefined);
+    const c = client(s), host = c.ids.content, dialog = c.ids.dialog;
+    const field = (node,label) => c.all(node).find(n => n.attributes["aria-label"] === label);
+    const tile = () => c.all(host).find(n => n.tagName === "button" && n.textContent.includes(price.objective));
+    const expected = agents.length > 1 ? "antigravity" : "codex";
+    await c.wait(tile,"recent handoff");
+    await tile().emit("click");
+    await c.wait(() => c.button(host,"Prepare reply"),"welcome preview");
+    assert.equal(field(host,"Coding agent").value,expected);
+    await c.ids["new-task"].emit("click");
+    await c.button(c.ids["rail-picker"],"From a saved handoff…").emit("click");
+    const pick = c.all(dialog).find(n => n.tagName === "select");
+    const target = field(dialog,"Receiving agent");
+    pick.value = totals.id; await pick.emit("change");
+    assert.equal(target.value,"codex");
+    pick.value = price.id; await pick.emit("change");
+    assert.equal(target.value,expected);
+    target.value = "codex"; await target.emit("change");
+    pick.value = totals.id; await pick.emit("change");
+    pick.value = price.id; await pick.emit("change");
+    assert.equal(target.value,"codex","an explicit recipient survives checkpoint changes");
+    await c.button(dialog,"Open draft").emit("click");
+    assert.equal(field(host,"Coding agent").value,"codex");
+    assert.equal((await s.get("threads")).threads.length,0);
+  });
+}
+
+test("a sole receiving agent keeps the project's fixed model on a saved handoff", async t => {
+  const f = fixture(t);
+  const cp = writeHandoff(f.root,join(f.root,".snout"),{ objective:"Check totals",sourceHarness:"antigravity" });
+  const s = await f.start(name => name === "agy" ? {file:process.execPath,args:["-e","process.exit(99)"]} : undefined);
+  const model = "gemini-3-flash-preview";
+  const response = await fetch(s.ui.url + "/api/profiles",{method:"POST",headers:{
+    "X-Snout-Token":s.token,"Content-Type":"application/json"
+  },body:JSON.stringify({routeProfiles:{antigravity:{fast:model,balanced:model,deep:model}}})});
+  assert.equal(response.status,200);
+  const c = client(s), host = c.ids.content;
+  const tile = () => c.all(host).find(n => n.tagName === "button" && n.textContent.includes(cp.objective));
+  await c.wait(tile,"Antigravity checkpoint");
+  await tile().emit("click");
+  await c.wait(() => c.button(host,"Prepare reply"),"attached handoff");
+  const field = label => c.all(host).find(n => n.attributes["aria-label"] === label);
+  assert.equal(field("Coding agent").value,"antigravity");
+  assert.equal(field("Model").value,model);
+  assert.equal((await s.get("threads")).threads.length,0);
 });
 
 test("New session opens a selected handoff and switches agents without sending until review", async t => {
@@ -748,6 +1123,22 @@ test("New session opens a selected handoff and switches agents without sending u
   await click(host,"Details");
   assert.match(dialog.textContent,/Keep prices in cents/);
   await click(dialog,"Close");
+  const box = field(host,"Message an agent");
+  box.value="Hold this draft for editing."; await box.emit("input");
+  await click(host,"Hand off");
+  const review = field(dialog,"Receiving agent");
+  review.value="antigravity"; await review.emit("change");
+  const warning = c.all(dialog).find(n => n.attributes.role === "alert");
+  assert.equal(warning.hidden,true);
+  await click(dialog,"Prepare handoff");
+  assert.ok(dialog.open,"a blocked handoff keeps the reviewed checkpoint visible");
+  assert.equal(warning.hidden,false);
+  assert.match(dialog.textContent,/unsent message/i);
+  assert.equal(review.value,"antigravity");
+  assert.equal(field(host,"Message an agent").value,"Hold this draft for editing.");
+  assert.equal(field(host,"Coding agent").value,"codex");
+  await click(dialog,"Close");
+  box.value=""; await box.emit("input");
   await click(host,"Hand off");
   const target=field(dialog,"Receiving agent");
   target.value="antigravity"; await target.emit("change");
@@ -820,6 +1211,39 @@ test("a named target missing from this installation cannot silently fall through
   assert.equal((await s.get("threads")).threads.length,0);
 });
 
+test("Auto preserves a named blocked or manual-only recipient until explicitly selected",async () => {
+  for (const explicitAuto of [false,true]) {
+    const sent=[];
+    const c=client({ui:{url:""},token:"test"},undefined,undefined,async (path,opts) => {
+      if (path==="/api/threads") return Response.json({
+        threads:[],agents:["codex","claude","gemini","grok"],blockedAgents:["claude"],
+      });
+      if (path==="/api/threads/turn") sent.push(JSON.parse(opts.body));
+      return Response.json({error:"No agent launched"},{status:400});
+    });
+    const field=label=>c.all(c.ids.content).find(n=>n.attributes["aria-label"]===label);
+    await c.wait(()=>field("Coding agent"),"composer");
+    const pick=async agent=>{
+      field("Coding agent").value=agent;
+      await field("Coding agent").emit("change");
+    };
+    if (explicitAuto) { await pick("codex"); await pick("auto"); }
+    for (const label of ["Claude","Grok Build","Gemini CLI"]) {
+      const box=field("Message an agent");
+      box.value="Ask "+label+" to review the migration.";
+      await box.emit("input");
+      await field("Send message").emit("click");
+      assert.equal(sent.length,0,label+" needs an explicit choice");
+      assert.equal(field("Coding agent").value,"auto");
+      assert.equal(field("Message an agent").value,box.value);
+      assert.match(c.ids.status.textContent,/choose|select/i);
+    }
+    await pick("gemini");
+    await field("Send message").emit("click");
+    assert.deepEqual(sent.map(s=>s.agent),["gemini"]);
+  }
+});
+
 test("reopening the server and client restores all three conversations, models, long replies and exact provider IDs", async t => {
   const f = fixture(t,{antigravity:true}), s = await f.start(), c = client(s);
   const panes = ["content","upper-body","lower-body"];
@@ -878,6 +1302,49 @@ test("reopening the server and client restores all three conversations, models, 
   assert.equal((await reopened.get("threads")).threads.length,3);
 });
 
+test("reopening an Auto chat keeps effort and reroutes around a newly excluded provider", async t => {
+  const f = fixture(t), first = await f.start();
+  const exclude = async agent => {
+    const r = await fetch(first.ui.url+"/api/threads/auto-agents", {
+      method:"POST", headers:{"X-Snout-Token":first.token,"Content-Type":"application/json"},
+      body:JSON.stringify({excluded:[agent],confirmed:true})
+    });
+    assert.equal(r.status,200);
+  };
+  const field = (c,label) => c.all(c.ids.content).find(n => n.attributes["aria-label"] === label);
+  const send = async (c,prompt) => {
+    const box = field(c,"Message an agent");
+    box.value = prompt;
+    await box.emit("input");
+    await c.button(c.ids.content,"Send ↑").emit("click");
+  };
+  await exclude("claude");
+  const c = client(first);
+  await c.wait(() => field(c,"Effort level"),"Auto composer");
+  const effort = field(c,"Effort level");
+  effort.value = "high";
+  await effort.emit("change");
+  await send(c,"Find the definition of total.");
+  const id = (await first.get("threads")).layout.tabs[0].id;
+  const saved = await first.get("thread?id="+id);
+  assert.equal(saved.thread.turns[0].agent,"codex");
+  assert.ok(saved.messages[0].auto && saved.messages[0].model);
+  await exclude("codex");
+  await new Promise(done => first.ui.server.close(done));
+
+  const reopened = await f.start(), rc = client(reopened);
+  await rc.wait(() => rc.ids.content.textContent.includes("bravo line"),"restored Auto chat");
+  assert.equal(field(rc,"Coding agent").value,"auto");
+  assert.equal(field(rc,"Model").value,"");
+  assert.equal(field(rc,"Effort level").value,"high");
+  assert.ok(rc.button(rc.ids.content,"Read only"));
+  await send(rc,"Continue where we stopped.");
+  const view = await reopened.get("thread?id="+id);
+  assert.deepEqual(view.thread.turns.map(turn => turn.agent),["codex","claude"]);
+  assert.ok(view.thread.turns[1].ok && view.messages[1].auto);
+  assert.equal(view.messages[1].effort,"high");
+});
+
 test("private history excludes credentials and injected briefs, and degrades to excerpts when missing",async t=>{
   const f=fixture(t), s=await f.start();
   writeFileSync(join(f.root,"guide.md"),"INJECTED_BRIEF_CONTENT");
@@ -931,6 +1398,8 @@ test("the timeline rebuilds outcomes and task links from saved checkpoints after
   await c.button(c.ids.dialog,"Open session").emit("click");
   await c.wait(()=>c.ids.content.textContent.includes("Correct totals"),"original messages");
   assert.match(c.ids.content.textContent,/Draft instructions for Neon.*bravo line.*Invoice review.*Correct totals/s);
+  assert.match(c.ids.content.textContent,/Reviewed invoice\.cjs/);
+  assert.doesNotMatch(c.ids.content.textContent,/\[invoice\.cjs\]\(|file:\/\/|Users/);
   const mismatch = (await reopened.turn({agent:"antigravity",threadId:a.thread.id,prompt:"Wrong identity"})).at(-1);
   assert.equal(mismatch.turn.ok,false);
   assert.match(mismatch.turn.error,/conversation ID/);
@@ -992,7 +1461,7 @@ test("Neon status checks disclose no conversation titles or ability to attach by
   assert.deepEqual((await s.get("threads")).threads,[]);
 });
 
-async function codingFixture(t) {
+async function codingFixture(t,feedback="Add a test for a negative balance.") {
   const {root,start}=fixture(t,{antigravity:true});
   const fake=join(root,"..","coding-agent.cjs");
   writeFileSync(fake,String.raw`
@@ -1002,16 +1471,29 @@ const item=record=>out({type:"item.completed",item:record});
 if(agent==="agy"){
   if(!prompt.includes("+new calculation")||prompt.includes("other work")||!args.includes("plan"))throw Error("Incorrect review patch");
   out({event:"init",conversation_id:"11112222-2222-3333-4444-555555555555"});
-  out({event:"result",result:{status:"SUCCESS",response:"Add a test for a negative balance."}});
+  if(prompt.includes("Review masked context") && (!prompt.includes("[local path]") || prompt.includes("/brand/snout.png") || prompt.includes("/api/handoff?id=")))throw Error("Unmasked context");
+  if(prompt.includes("Interrupt the review"))process.exit(130);
+  if(!prompt.includes("INCOMPLETE"))throw Error("Missing review contract");
+  out({event:"result",result:{status:"SUCCESS",response:prompt.includes("Simulate unavailable reviewer")?"":${JSON.stringify("FINDINGS\n"+feedback)}}});
 }else{
   const session="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   out({type:"thread.started",thread_id:session});
-  if(prompt==="blocked")item({type:"command_execution",command:"node --test",exit_code:-1});
+  if(args.includes('sandbox_mode="read-only"')){
+    if(!args.includes("resume")||args.at(-2)!==session)throw Error("Wrong return");
+    require("fs").writeFileSync(require("path").join(__dirname,"return-prompt.txt"),prompt);
+  }else if(prompt==="blocked")item({type:"command_execution",command:"node --test",exit_code:-1});
   else if(prompt!=="empty"){
     const applying=args.includes("resume");
     if(applying && (args.at(-2)!==session||!prompt.includes("negative balance")))throw Error("Wrong return");
-    const file=prompt==="secret"?".env.local":prompt==="new"?"new.js":"notes.txt";
-    require("fs").writeFileSync(file,prompt==="credential"?"password=secretstuff\n":applying?"fixed calculation\n":"new calculation\n");
+    const file=prompt==="secret"?".env.local":prompt==="new"||prompt==="Test negative balance"?"new.js":"notes.txt";
+    const before = prompt==="edit with context" ? require("fs").readFileSync(file,"utf8").replace("old calculation\n","") :
+      prompt.startsWith("edit regex") ? 'const ok = /^done$/m.test(s) && new RegExp("(\\\\d+)\\\\s*$").test(s);'+
+        (prompt.endsWith("network path")?' readFileSync("\\\\server\\share\\private.txt")':'')+'\n' :
+      prompt==="edit API" ? 'api("/api/context/preview", body)\n' :
+      prompt==="edit private API" ? 'api("/api/private", body)\n' :
+      prompt==="edit API as file" ? 'readFileSync("/api/context/preview")\n' :
+      prompt==="edit with path" ? 'readFileSync("/private/notes.txt")\n' : "";
+    require("fs").writeFileSync(file,before+(prompt==="credential"?"password=secretstuff\n":applying?"fixed calculation\n":"new calculation\n"));
     item({type:"file_change",status:"completed",changes:[{path:require("path").resolve(file)}]});
     if(prompt!=="prose")item({type:"command_execution",command:prompt==="spoof"?"echo node --test":"node --test",
       exit_code:prompt==="fail"?1:0,aggregated_output:"# tests 2\n# pass 2\n# fail 0\n"});
@@ -1026,7 +1508,14 @@ if(agent==="agy"){
   const inspect=(threadId,expectedTurns,action)=>fetch(s.ui.url+"/api/threads/work",{method:"POST",
     headers:{"X-Snout-Token":s.token,"Content-Type":"application/json"},body:JSON.stringify({threadId,expectedTurns,action})});
   const write=async prompt=>(await s.turn({agent:"codex",prompt,write:true,confirmed:true})).at(-1);
-  return {...s,root,write,inspect};
+  const review=async threadId=>{
+    const {fingerprint}=await (await inspect(threadId,1,"review")).json();
+    return (await s.turn({threadId,expectedTurns:1,agent:"antigravity",model:"gemini-4-neon-medium",
+      prompt:"Review the calculation and suggest a specific regression test for any missing boundary case.",
+      workAction:"review",workFingerprint:fingerprint})).at(-1);
+  };
+  const returnPrompt=()=>readFileSync(join(root,"..","return-prompt.txt"),"utf8");
+  return {...s,root,write,inspect,review,returnPrompt};
 }
 
 test("coding workflow binds the exact reviewed patch and tests to the original conversation",async t=>{
@@ -1061,6 +1550,253 @@ test("coding workflow binds the exact reviewed patch and tests to the original c
   assert.equal((await s.inspect(threadId,3,"verify")).status,409);
   assert.equal((await s.inspect(threadId,2,"apply")).status,409);
   assert.doesNotMatch(readFileSync(join(s.root,".snout","threads",threadId+".json"),"utf8"),/diff --git/);
+});
+
+test("large checkout checkpoints prioritize the edited file through review and read-only Codex return",async t=>{
+  const s=await codingFixture(t);
+  // Staged files precede untracked files in git status. Put notes.txt last in the index.
+  const files=Array.from({length:198},(_,i)=>"a-"+i+".txt");
+  for(const file of files)writeFileSync(join(s.root,file),"unrelated\n");
+  assert.equal(spawnSync("git",["add","--",...files],{cwd:s.root,windowsHide:true}).status,0);
+  const checkFiles=(result,expected)=>{
+    assert.equal(result.turn.ok,true);
+    const packet=JSON.parse(readFileSync(join(s.root,".snout","handoffs",result.turn.postHandoffId+".json"),"utf8"));
+    assert.equal(packet.changedFiles.length,40);
+    assert.deepEqual(result.checkpoint.changedFiles,packet.changedFiles.map(f=>f.path));
+    assert.equal(new Set(result.checkpoint.changedFiles).size,40);
+    assert.deepEqual(packet.changedFiles.slice(0,expected.length),expected.map(path=>({
+      path,sha256:createHash("sha256").update(readFileSync(join(s.root,path))).digest("hex"),
+    })));
+    assert.deepEqual(result.checkpoint.drift.driftedFiles,[]);
+  };
+  const edit=await s.write("implement"),threadId=edit.thread.id;
+  checkFiles(edit,["notes.txt"]);
+  const review=await s.review(threadId);
+  assert.equal(review.turn.work.state,"reviewed");
+  checkFiles(review,["notes.txt"]);
+  const back=(await s.turn({threadId,agent:"codex",prompt:"Summarize the review."})).at(-1);
+  assert.equal(back.turn.handoffId,review.turn.postHandoffId);
+  assert.match(s.returnPrompt(),/Changed files: notes\.txt/);
+  checkFiles(back,["notes.txt"]);
+  const next=(await s.turn({threadId,agent:"codex",prompt:"Test negative balance",write:true,confirmed:true})).at(-1);
+  checkFiles(next,["new.js","notes.txt"]);
+  appendFileSync(join(s.root,"notes.txt"),"later edit\n");
+  const saved=await s.get("thread?id="+threadId);
+  assert.deepEqual(saved.checkpoint.drift.driftedFiles,[{path:"notes.txt",reason:"modified"}]);
+});
+
+test("a read-only Codex return receives the complete regression test at the end of a review",async t=>{
+  const feedback=[
+    "The calculation correctly handles the sample invoices and keeps the original price unchanged when the credit is zero.",
+    "The current examples cover a partial credit and an exact match, so both can pass even if a later refactor removes the lower bound.",
+    "The remaining risk is a negative balance when a credit is larger than the original price of the items on the invoice.",
+    "Add a regression test that calls balance(40, 65) and asserts that the result is exactly 0 even when the credit exceeds the price by 25.",
+  ];
+  const s=await codingFixture(t,feedback.join("\n"));
+  const edit=await s.write("implement"),threadId=edit.thread.id;
+  const review=await s.review(threadId);
+  const normalized=feedback.join(" ");
+  assert.equal(review.turn.work.feedback,normalized);
+  assert.ok(review.checkpoint.steps[0].includes(normalized),review.checkpoint.steps[0]);
+  const back=(await s.turn({threadId,agent:"codex",prompt:"Summarize the review."})).at(-1);
+  assert.equal(back.turn.ok,true);
+  const received=s.returnPrompt();
+  assert.ok(received.includes(normalized),received);
+});
+
+test("a long independent review keeps its verdict and closing check within the compact limit",async t=>{
+  const check="Apply two credits to the same invoice in reverse order and assert that the balance stays at zero.";
+  const s=await codingFixture(t,"CONCERN. "+"The calculation is only checked with positive balances. ".repeat(12)+check);
+  const edit=await s.write("implement"),threadId=edit.thread.id;
+  const review=await s.review(threadId);
+  const step=review.checkpoint.steps[0];
+  assert.ok(step.length<=520);
+  assert.match(step,/CONCERN.*…/);
+  assert.ok(step.endsWith(check),step);
+  const back=(await s.turn({threadId,agent:"codex",prompt:"Summarize the review."})).at(-1);
+  assert.equal(back.turn.ok,true);
+  assert.ok(s.returnPrompt().includes(check),s.returnPrompt());
+});
+
+test("a failed review keeps only the matching edit and its test evidence available",async t=>{
+  const s=await codingFixture(t);
+  const first=await s.write("implement"),threadId=first.thread.id;
+  const prompt="Simulate unavailable reviewer";
+  const original=await (await s.inspect(threadId,1,"review")).json();
+  const review={threadId,expectedTurns:1,agent:"antigravity",model:"gemini-4-neon-medium",prompt,
+    workAction:"review",workFingerprint:original.fingerprint};
+  const headers={"X-Snout-Token":s.token,"Content-Type":"application/json"};
+  const memory=await (await fetch(s.ui.url+"/api/memory/create",{method:"POST",headers,
+    body:JSON.stringify({kind:"decision",text:"Preserve the private draft."})})).json();
+  assert.ok(memory.id);
+  assert.equal((await s.post({...review,contextIds:[memory.id]})).status,400);
+  const failed=(await s.turn(review)).at(-1);
+  assert.equal(failed.turn.ok,false);
+  assert.equal(failed.turn.postHandoffId,undefined);
+  assert.equal(failed.thread.retryReviewIndex,0);
+  assert.equal(failed.checkpoint.id,first.turn.postHandoffId);
+  const again=await (await s.inspect(threadId,2,"review")).json();
+  assert.equal(again.preview,original.preview);
+  assert.notEqual(again.fingerprint,original.fingerprint);
+  assert.equal((await (await s.inspect(threadId,2,"verify")).json()).check.passed,2);
+  assert.equal((await s.inspect(threadId,2,"apply")).status,409);
+  assert.equal((await s.post({...review,expectedTurns:2})).status,409);
+  const file=join(s.root,"notes.txt");
+  writeFileSync(file,"after the failed review\n");
+  for(const action of ["review","changes","verify","apply"])assert.equal((await s.inspect(threadId,2,action)).status,409);
+  writeFileSync(file,"new calculation\n");
+  const checkpoint=join(s.root,".snout","handoffs",first.turn.postHandoffId+".json");
+  const saved=readFileSync(checkpoint,"utf8");
+  writeFileSync(checkpoint,JSON.stringify({...JSON.parse(saved),objective:"Replaced"}));
+  assert.equal((await s.inspect(threadId,2,"review")).status,409);
+  assert.equal((await s.get("thread?id="+threadId)).thread.retryReviewIndex,undefined);
+  writeFileSync(checkpoint,saved);
+  // The portable checkpoint need not include a provider ID. A changed local
+  // session, a forged test result or an unmarked failure cannot stand in for it.
+  const path=join(s.root,".snout","threads",threadId+".json");
+  const originalThread=readFileSync(path,"utf8");
+  assert.equal(JSON.parse(originalThread).retryReviewIndex,undefined);
+  for (const change of [
+    turns=>{delete turns[0].sessionId},
+    turns=>{turns[0].sessionId="ffffffff-ffff-ffff-ffff-ffffffffffff"},
+    turns=>{turns[0].work.check.passed=42},
+    turns=>{delete turns[1].reviewOf},
+    turns=>{turns[1].handoffId="ho_20260928154000_abcdef"},
+    turns=>{turns[1].writeRecovery={state:"unverified"}}
+  ]) {
+    const data=JSON.parse(originalThread);
+    change(data.turns);
+    writeFileSync(path,JSON.stringify(data));
+    assert.equal((await s.inspect(threadId,2,"review")).status,409);
+    assert.equal((await s.inspect(threadId,2,"verify")).status,409);
+  }
+  writeFileSync(path,originalThread);
+  const third=(await s.turn({...review,prompt:"Interrupt the review",expectedTurns:2,workFingerprint:again.fingerprint})).at(-1);
+  assert.equal(third.turn.interrupted,true);
+  assert.equal(third.turn.ok,false);
+  assert.equal(third.thread.retryReviewIndex,0);
+  const current=await (await s.inspect(threadId,3,"review")).json();
+  const done=(await s.turn({...review,expectedTurns:3,workFingerprint:current.fingerprint,prompt:"Review again"})).at(-1);
+  assert.equal(done.turn.work?.state,"reviewed");
+  assert.equal(done.thread.retryReviewIndex,undefined);
+  assert.equal(done.turn.handoffId,first.turn.postHandoffId);
+  const apply=await (await s.inspect(threadId,4,"apply")).json();
+  assert.equal((await s.post({threadId,expectedTurns:4,agent:"codex",model:"gpt-6-astra",prompt:"Apply",
+    workAction:"apply",workFingerprint:apply.fingerprint,write:true,confirmed:true,contextIds:[memory.id]})).status,400);
+  assert.equal((await s.inspect(threadId,4,"apply")).status,200);
+  assert.equal((await s.inspect(threadId,4,"verify")).status,409);
+});
+
+test("an unrelated failed switch cannot resurrect a prior edit",async t=>{
+  const s=await codingFixture(t);
+  const first=await s.write("implement"),threadId=first.thread.id;
+  const fail=(await s.turn({threadId,agent:"antigravity",prompt:"No review requested"})).at(-1);
+  assert.equal(fail.turn.ok,false);
+  assert.equal(fail.thread.retryReviewIndex,undefined);
+  for(const action of ["changes","review","verify","apply"])
+    assert.equal((await s.inspect(threadId,2,action)).status,409);
+});
+
+for (const dropFinal of [false,true]) test("manual review retry preserves instructions and permissions "+(dropFinal?"after a lost final event":"with a complete stream"),async t=>{
+  const s=await codingFixture(t);
+  const {thread}=await s.write("implement");
+  const headers={"X-Snout-Token":s.token,"Content-Type":"application/json"};
+  const memory=await (await fetch(s.ui.url+"/api/memory/create",{method:"POST",headers,
+    body:JSON.stringify({kind:"decision",text:"Preserve the private draft."})})).json();
+  assert.ok(memory.id);
+  let calls=0;
+  const transport=async(url,opts)=>{
+    if (url.endsWith("/api/threads/turn")) assert.equal(JSON.parse(opts.body).contextIds,undefined);
+    const res=await fetch(url,opts);
+    if (!url.endsWith("/api/threads/turn")) return res;
+    calls++;
+    if (!dropFinal || !res.ok) return res;
+    const lines=(await res.text()).trim().split("\n");
+    assert.equal(JSON.parse(lines.pop()).type,"done");
+    return new Response(lines.join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
+  };
+  const c=client(s,undefined,{randomUUID:()=>"retry-review-message-"+calls},transport);
+  const host=c.ids.content,dialog=c.ids.dialog;
+  const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===thread.id);
+  await c.wait(row,"saved edit");
+  await row().emit("click");
+  await c.wait(()=>c.button(host,"Request review"),"review action");
+  // A user can pick context before typing. It belongs only to their next message.
+  await c.all(host).find(n=>n.attributes?.["aria-label"]==="Pick approved project memories").emit("click");
+  const checkbox=()=>c.all(dialog).find(n=>n.type==="checkbox");
+  await c.wait(checkbox,"memory picker without a draft");
+  const box=checkbox();
+  if (!box.checked) {
+    box.checked=true;
+    await box.emit("change");
+    await c.wait(()=>checkbox()!==box && checkbox()?.checked,"selected memory preview");
+  }
+  await c.button(dialog,"Apply to this turn").emit("click");
+  const selected=/1 approved memory selected for your next message/;
+  assert.match(host.textContent,selected);
+  await c.button(host,"Request review").emit("click");
+  const input=()=>c.all(dialog).find(n=>n.tagName==="textarea");
+  input().value="Simulate unavailable reviewer";
+  await input().emit("input");
+  await c.button(dialog,"Send to Neon").emit("click");
+  await c.wait(()=>c.button(host,"Request review") && host.textContent.includes("returned no reply"),"failed review");
+  assert.ok(c.button(host,"Verify"));
+  assert.ok(c.button(host,"Read only"));
+  assert.ok(!c.button(host,"Apply feedback"));
+  assert.match(host.textContent,selected);
+  await c.button(host,"Request review").emit("click");
+  assert.equal(input().value,"Simulate unavailable reviewer");
+  assert.match(dialog.textContent,/\+new calculation/);
+  assert.equal((await s.get("thread?id="+thread.id)).thread.turns.length,2);
+  assert.equal(calls,1);
+  input().value="Review again";
+  await input().emit("input");
+  await c.button(dialog,"Send to Neon").emit("click");
+  await c.wait(()=>c.button(host,"Apply feedback"),"completed review");
+  assert.match(host.textContent,/negative balance/);
+  assert.match(host.textContent,selected);
+  assert.ok(c.button(host,"Read only"));
+  assert.equal(calls,2);
+});
+
+test("a lost final event recovers the exact saved chat reply after a failed read without resending or restoring the draft",async t=>{
+  const s=await fixture(t).start();
+  const first="Read the first line.", prompt="Repeat the first line.", later="Read the second line.";
+  const {thread}=(await s.turn({agent:"claude",prompt:first})).at(-1);
+  const requestId="ordinary-chat-lost-final", sent=[];
+  let receipt, reads=0;
+  const transport=async(url,opts)=>{
+    // A sidebar failure and one transient thread read must not lose the saved reply.
+    if (receipt && (url.endsWith("/api/threads") || (url.endsWith("/api/thread?id="+thread.id) && ++reads===1)))
+      return Response.json({error:"Temporarily unavailable"},{status:503});
+    if (!url.endsWith("/api/threads/turn")) return fetch(url,opts);
+    sent.push(JSON.parse(opts.body).requestId);
+    const res=await fetch(url,opts);
+    const lines=(await res.text()).trim().split("\n");
+    receipt=JSON.parse(lines.at(-1));
+    // Another tab finishes a turn before this client can read its own receipt.
+    await s.turn({threadId:thread.id,agent:"codex",prompt:later,requestId:"other-tab-later-turn"});
+    // Disconnect before both the reply text and the final event.
+    const cut=lines.findIndex(line=>JSON.parse(line).event?.type==="text");
+    return new Response(lines.slice(0,cut).join("\n")+"\n",{headers:{"Content-Type":"application/x-ndjson"}});
+  };
+  const c=client(s,undefined,{randomUUID:()=>requestId},transport), host=c.ids.content;
+  const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===thread.id);
+  await c.wait(row,"existing chat");
+  await row().emit("click");
+  const input=()=>c.all(host).find(n=>n.attributes["aria-label"]==="Message an agent");
+  input().value=prompt;
+  await input().emit("input");
+  await c.button(host,"Send ↑").emit("click");
+  assert.deepEqual(sent,[requestId]);
+  assert.equal(receipt.type,"done");
+  assert.equal(receipt.turn.requestId,requestId);
+  assert.equal(reads,2);
+  const texts=cls=>c.all(host).filter(n=>n.className===cls).map(n=>n.textContent);
+  assert.deepEqual(texts("bubble text"),[first,prompt,later]);
+  assert.deepEqual(texts("msg-text"),["alpha line","alpha line","bravo line"]);
+  assert.doesNotMatch(host.textContent,/Failed|connection closed/);
+  assert.equal(input().value,"");
 });
 
 test("coding workflow rejects blocked CLI success, unsupported evidence and sensitive diffs",async t=>{
@@ -1261,6 +1997,13 @@ test("a Workbench process exit preserves the typed request privately without dis
   assert.equal(retry.turn.handoffId,a.turn.postHandoffId);
   assert.ok(retry.turn.ok);
   assert.equal((await reopened.get("thread?id="+threadId)).messages[1].prompt,body.prompt);
+  const c=client(reopened);
+  const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===threadId);
+  await c.wait(row,"recovered thread");
+  await row().emit("click");
+  await c.wait(()=>c.ids.content.textContent.includes("Switched from Codex to Antigravity"),"original sender");
+  assert.match(c.ids.content.textContent,/Handoff from Codex to Antigravity did not finish/);
+  assert.doesNotMatch(c.ids.content.textContent,/from Antigravity to Antigravity/);
 });
 
 for (const agent of ["codex","antigravity"]) {
@@ -1401,11 +2144,11 @@ test("a selected handoff marks only a passing test as checked and leaves stale a
   const pick = () => c.all(c.ids.content).find(n => n.tagName === "button" && n.textContent.includes("Review note formatting"));
   await c.wait(pick,"saved handoff");
   await pick().emit("click");
-  await c.wait(() => c.ids.content.textContent.includes("Agent history (unverified)"),"handoff preview");
+  await c.wait(() => c.ids.content.textContent.includes("Agent report · unverified"),"handoff preview");
   const rows = c.all(c.ids.content).filter(n => n.className === "checklist-row").map(n => n.textContent);
-  assert.ok(rows.some(row => row.includes("Decision: Preserve letter case.")));
+  assert.ok(rows.some(row => row.includes("Decision · Preserve letter case.")));
   assert.ok(rows.some(row => row.includes("Try uppercase.")));
-  assert.deepEqual(rows.filter(row => row.startsWith("✓")),["✓Last test (passed): node --test"]);
+  assert.deepEqual(rows.filter(row => row.startsWith("✓")),["✓Test passed · node --test"]);
   writeFileSync(join(f.root,"notes.txt"),"Different notes.\n");
   const next = (await s.turn({agent:"codex",prompt:"Read notes.txt.",handoffId:source.id})).at(-1);
   assert.deepEqual(next.checkpoint.decisions,[]);
@@ -1416,7 +2159,7 @@ test("selected checkpoint carries tasks and blockers through a new thread, reloa
   const {root, start} = fixture(t, {antigravity:true});
   const source = writeHandoff(root,join(root,".snout"),{
     sourceHarness:"antigravity", objective:"Check cart", openTasks:["Keep the retry key"],
-    blockers:["Review required"], decisions:["Preserve the retry key."],
+    blockers:["Review required"], decisions:["Preserve the retry key."], hardConstraints:["Never change the public API."],
     agentSteps:["claude: Consider replacing the retry key."],
   });
   const s = await start();
@@ -1430,13 +2173,660 @@ test("selected checkpoint carries tasks and blockers through a new thread, reloa
   const threadId = first.thread.id;
   const saved = await reopened.get("thread?id="+threadId);
   assert.match(saved.checkpoint.preview,/Review required/);
+  assert.match(saved.checkpoint.preview,/Never change the public API/);
   const next = (await reopened.turn({threadId,agent:"antigravity",prompt:"Review the notes."})).at(-1);
   assert.equal(next.turn.handoffId,first.checkpoint.id);
   assert.ok(next.checkpoint.tokenBudget >= next.checkpoint.tokensEst);
   assert.deepEqual(next.checkpoint.blockers,source.blockers);
+  assert.match(next.checkpoint.preview,/Never change the public API/);
   assert.deepEqual(next.checkpoint.decisions, ["Preserve the retry key."]);
   assert.match(next.checkpoint.preview, /Agent history \(unverified\):[\s\S]*Consider replacing/);
   assert.deepEqual(next.checkpoint.openTasks,source.openTasks);
   const sessions = await reopened.get("sessions");
   assert.equal(sessions.sessions.find(s=>s.id===next.checkpoint.id).status,"attention");
+});
+
+test("tokens count a completed retry once and only against its earlier source", async t => {
+  const s=await fixture(t).start(), id="th_m5usagechart", title="Review the patch";
+  const source=(postHandoffId,contextTokens)=>({agent:"claude",ok:true,postHandoffId,contextTokens});
+  const receive=(handoffId,handoffTokensEst,ok=true)=>({agent:"codex",ok,handoffId,handoffTokensEst});
+  const turns=[
+    source("a",20604),receive("a",604,false),receive("a",404),
+    source("b",14600),receive("b",undefined),
+    source("c",9300),receive("later",300),source("later",7800),
+    source("same",8700),{...receive("same",100),agent:"claude"},
+    source("stop",6500),{...receive("stop",200),interrupted:true},
+    source("bad",2999),receive("bad",-1)
+  ];
+  const agents=["claude","codex"];
+  const c=client(s,undefined,undefined,(url,options)=>{
+    if (url.endsWith("/api/threads")) return Promise.resolve(Response.json({agents,threads:[{id,title,agents,ok:true,turns:turns.length}]}));
+    if (url.endsWith("/api/thread?id="+id)) return Promise.resolve(Response.json({thread:{id,title,turns},messages:[],totals:{ok:true,tokens:{input:45,output:7},turns:turns.length}}));
+    if (url.endsWith("/api/threads/layout")) return Promise.resolve(Response.json({}));
+    return fetch(url,options);
+  });
+  const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===id);
+  await c.wait(row,"saved thread");
+  await row().emit("click");
+  const cards=()=>c.all(c.ids.content).filter(n=>n.className?.includes("snout-action-row"));
+  await c.wait(()=>cards().length===7,"handoff cards");
+  await c.ids["context-toggle"].emit("click");
+  await c.button(c.ids.panel,"Score").emit("click");
+  const reduced=/20(?:[.,]2k|[,\s.]?200)/ig;
+  const [failed,retry,...unmatched]=cards();
+  for(const node of [failed,...unmatched]) {
+    assert.doesNotMatch(node.textContent,/20[.,]0k|20[,\s.]?000|14[.,]6k|14[,\s.]?600|7[.,]5k|7[,\s.]?500|9[.,]0k|9[,\s.]?000|8[.,]6k|6[.,]3k|3[.,]0k/i);
+  }
+  for(const node of [retry,c.ids.heading,c.ids.panel]) {
+    assert.equal(node.textContent.match(reduced)?.length,1,node.textContent);
+    assert.doesNotMatch(node.textContent,/tokens saved|Saved by handing off/i);
+  }
+});
+
+// Hold the initial POST open so the next draft can change before the reply.
+async function m5PendingDraft() {
+  let answer, selection = ["a"];
+  const sent = [], gate = new Promise(resolve => { answer = resolve; });
+  const request = async (path,opts) => {
+    if (path === "/api/threads") return Response.json({threads:[],agents:["codex"]});
+    if (path === "/api/threads/turn") {
+      sent.push(JSON.parse(opts.body));
+      return gate;
+    }
+    if (path === "/api/context/preview") return Response.json({
+      handoff:{summary:"Saved task",tokensEst:10}, preview:"Selected " + selection.join(","),
+      candidates:[{id:"a",text:"Earlier choice",kind:"decision",tokensEst:11},
+        {id:"b",text:"Newer choice",kind:"fact",tokensEst:29}],
+      selectedIds:selection, memoryTokensEst:selection.length ? selection[0] === "a" ? 11 : 29 : 0,
+    });
+    return Response.json({error:"No other data"},{status:404});
+  };
+  const c = client({ui:{url:""},token:"test"},undefined,undefined,request);
+  const {content,dialog} = c.ids;
+  const byLabel = label => c.all(content).find(n => n.attributes["aria-label"] === label);
+  const input = () => byLabel("Message an agent");
+  const type = async text => { input().value = text; await input().emit("input"); };
+  const choose = async ids => {
+    selection = ids;
+    await byLabel("Carry over handoff or guide").emit("click");
+    const picker = byLabel("Attach context");
+    picker.value = "memories";
+    await picker.emit("change");
+    const apply = () => c.button(dialog,"Apply to this turn");
+    await c.wait(() => dialog.open && apply() && !apply().disabled,"confirmed selection");
+    await apply().emit("click");
+  };
+  await c.wait(input,"message input");
+  const original = "  Check the original changes.\n";
+  await type(original);
+  await choose(["a"]);
+  await c.button(content,"Read only").emit("click");
+  await c.button(dialog,"Confirm").emit("click");
+  const pending = byLabel("Send message").emit("click");
+  await c.wait(() => sent.length,"held send");
+  assert.deepEqual(sent[0].contextIds,["a"]);
+  assert.equal(sent[0].prompt,original.trim());
+  assert.ok(sent[0].write && sent[0].confirmed);
+  const finish = async (response = Response.json({error:"Session busy"},{status:409})) => {
+    answer(response);
+    await pending;
+    assert.equal(sent.length,1,"No automatic retry");
+    assert.ok(c.button(content,"Read only"),"One-time edit grant was consumed");
+  };
+  return {content,input,original,type,choose,finish};
+}
+
+test("draft restores text and memory only on an untouched rejected send",async () => {
+  const p = await m5PendingDraft();
+  await p.finish();
+  assert.equal(p.input().value,p.original);
+  assert.match(p.content.textContent,/1 approved memory selected for your next message .*~11 tokens/);
+});
+
+test("draft preserves a follow-up while the previous send is rejected",async () => {
+  const p = await m5PendingDraft();
+  await p.type("New question");
+  await p.finish();
+  assert.equal(p.input().value,"New question");
+  assert.doesNotMatch(p.content.textContent,/approved memory selected/);
+});
+
+test("draft respects a follow-up that was typed and erased",async () => {
+  const p = await m5PendingDraft();
+  await p.type("New question");
+  await p.type("");
+  await p.finish();
+  assert.equal(p.input().value,"");
+  assert.doesNotMatch(p.content.textContent,/approved memory selected/);
+});
+
+test("draft never pairs a new memory with the failed request",async () => {
+  const p = await m5PendingDraft();
+  await p.choose(["b"]);
+  await p.finish();
+  assert.equal(p.input().value,"");
+  assert.match(p.content.textContent,/1 approved memory selected for your next message .*~29 tokens/);
+});
+
+test("draft honors a cleared memory selection while waiting",async () => {
+  const p = await m5PendingDraft();
+  await p.choose([]);
+  await p.finish();
+  assert.equal(p.input().value,"");
+  assert.doesNotMatch(p.content.textContent,/approved memory selected/);
+});
+
+test("draft keeps the next draft private after streaming starts",async () => {
+  const p = await m5PendingDraft();
+  await p.type("Follow-up");
+  await p.finish(new Response(JSON.stringify({type:"error",error:"Stopped"}) + "\n"));
+  assert.equal(p.input().value,"Follow-up");
+  assert.doesNotMatch(p.content.textContent,/approved memory selected/);
+});
+
+test("draft does not restore consumed context after a streamed failure",async () => {
+  const p = await m5PendingDraft();
+  await p.finish(new Response(JSON.stringify({type:"error",error:"Stopped"}) + "\n"));
+  assert.equal(p.input().value,p.original);
+  assert.doesNotMatch(p.content.textContent,/approved memory selected/);
+});
+
+test("access blocked restores only the untouched memory draft and consumes the edit grant",async () => {
+  const turn={agent:"codex",ok:false,accessBlocked:true,error:"Sign in first.",ts:new Date().toISOString()};
+  const blocked=()=>new Response(JSON.stringify({type:"done",turn,saved:true,totals:{ok:false},
+    thread:{id:"th_123456789abc",title:"Review changes",turns:[turn]}})+"\n");
+  const original=await m5PendingDraft();
+  await original.finish(blocked());
+  assert.equal(original.input().value,original.original);
+  assert.match(original.content.textContent,/1 approved memory selected for your next message .*~11 tokens/);
+  const changed=await m5PendingDraft();
+  await changed.type("A new question");
+  await changed.finish(blocked());
+  assert.equal(changed.input().value,"A new question");
+  assert.doesNotMatch(changed.content.textContent,/approved memory selected/);
+});
+
+for (const kind of ["handoff", "brief", "history"]) {
+  test("access blocked before the first reply keeps the " + kind + " for explicit retry", async t => {
+    const f = fixture(t);
+    const proof = "Check the cutoff after midnight.";
+    const packet = writeHandoff(f.root,join(f.root,".snout"),{objective:proof,sourceHarness:"codex"});
+    writeFileSync(join(f.root,"guide.md"),proof);
+    if (kind === "history") {
+      const dir = join(f.root,"..","codex","2026","12","27");
+      mkdirSync(dir,{recursive:true});
+      writeFileSync(join(dir,"rollout-example.jsonl"),[
+        {type:"session_meta",payload:{cwd:f.root}},
+        {type:"response_item",payload:{type:"message",role:"user",content:[{text:"Check the audit window"}]}},
+        {type:"response_item",payload:{type:"message",role:"assistant",content:[{text:proof}]}},
+      ].map(JSON.stringify).join("\n")+"\n");
+    }
+    const blocked = {type:"result",subtype:"error_during_execution",is_error:true,
+      result:"Your organization has disabled Claude subscription access for Claude Code"};
+    const claude = "console.log(" + JSON.stringify(JSON.stringify(blocked)) + ");process.exitCode=1;";
+    const codex = "require('node:fs').writeFileSync('../received.txt',process.argv.at(-1));" + FAKE;
+    const s = await f.start(name => ["claude","codex"].includes(name)
+      ? {file:process.execPath,args:["-e",name === "claude" ? claude : codex,"--",name]} : undefined);
+    const sent = [];
+    const c = client(s,undefined,undefined,(url,opts) => {
+      if (url.endsWith("/api/threads/turn")) sent.push(JSON.parse(opts.body));
+      return fetch(url,opts);
+    });
+    const {content,dialog} = c.ids;
+    const by = (label,root=content) => c.all(root).find(n => n.attributes["aria-label"] === label);
+    const choose = async (label,value) => { const field=by(label); field.value=value; await field.emit("change"); };
+    await c.wait(() => by("Coding agent"),"composer");
+    if (kind === "history") {
+      const item = () => c.all(c.ids["thread-rail"]).find(n=>n.tagName==="button" && n.textContent.includes("Check the audit window"));
+      await c.wait(item,"external session"); await item().emit("click");
+      await c.wait(()=>c.button(dialog,"Open draft"),"terminal preview");
+      by("Receiving agent",dialog).value="claude";
+      await c.button(dialog,"Open draft").emit("click");
+    } else {
+      await choose("Coding agent","claude");
+      await by("Carry over handoff or guide").emit("click");
+      await choose("Attach context",kind==="brief" ? "brief" : packet.id);
+      if (kind === "brief") {
+        by("Repo brief path").value="guide.md";
+        await by("Repo brief path").emit("input");
+      }
+    }
+    const ask="Please review the cutoff.";
+    by("Message an agent").value=ask; await by("Message an agent").emit("input");
+    await by("Send message").emit("click");
+    const [first] = (await s.get("threads")).threads;
+    assert.ok((await s.get("thread?id="+first.id)).thread.turns[0].accessBlocked);
+    assert.equal(sent.length,1);
+    assert.equal(by("Message an agent").value,ask);
+    if (kind === "history") assert.match(content.textContent,/From agent history/);
+    else if (kind === "brief") assert.equal(by("Repo brief path").value,"guide.md");
+    else assert.equal(by("Attach context").value,packet.id);
+    await choose("Coding agent","codex");
+    assert.equal(sent.length,1,"changing agent only prepares the draft");
+    assert.ok(c.button(content,"Read only").disabled,"an attached retry never grants edits");
+    await by("Send message").emit("click");
+    assert.equal(sent.length,2);
+    assert.equal(sent[1].threadId,first.id);
+    assert.ok(!sent[1].resumeOriginal && !sent[1].confirmed && !sent[1].write);
+    const {thread} = await s.get("thread?id="+first.id);
+    assert.deepEqual(thread.turns.map(turn=>turn.ok),[false,true]);
+    assert.ok(readFileSync(join(f.root,"..","received.txt"),"utf8").includes(proof));
+    if (kind === "handoff") assert.equal(thread.turns[1].handoffId,packet.id);
+    if (kind === "history") assert.equal(sent[1].terminalVersion,sent[0].terminalVersion);
+    assert.equal(by("Carry over handoff or guide"),undefined);
+    assert.equal((await s.post({...sent[1],expectedTurns:2})).status,400,"completed chats cannot replay starting attachments");
+  });
+}
+
+test("review hides path-like context without hiding a change or weakening the patch check",async t=>{
+  const s=await codingFixture(t);
+  const file=join(s.root,"notes.txt");
+  const context='mark.src = "/brand/snout.png";\nconst reply = api("/api/handoff?id=" + id);\n';
+  writeFileSync(file,context+"old calculation\n");
+  assert.equal(spawnSync("git",["add","--","notes.txt"],{cwd:s.root,windowsHide:true}).status,0);
+  const edit=await s.write("edit with context"),threadId=edit.thread.id;
+  const check=await s.inspect(threadId,1,"verify");
+  assert.equal(check.status,200);
+  const data=await check.json();
+  assert.match(data.preview,/-old calculation\n\+new calculation/);
+  assert.match(data.preview,/\[local path\]/);
+  assert.doesNotMatch(data.preview,/\/api\/handoff|\/brand\//);
+  const review=await (await s.inspect(threadId,1,"review")).json();
+  assert.equal(review.preview,data.preview);
+  const request={threadId,expectedTurns:1,agent:"antigravity",model:"gemini-4-neon-medium",prompt:"Review masked context",
+    workAction:"review",workFingerprint:review.fingerprint};
+  writeFileSync(file,context.replace("snout.png","changed.png")+"new calculation\n");
+  assert.equal((await s.post(request)).status,409,"masked lines are still covered by the digest");
+  writeFileSync(file,context+"new calculation\n");
+  const result=(await s.turn(request)).at(-1);
+  assert.equal(result.turn.work?.state,"reviewed");
+  assert.equal((await (await s.inspect(threadId,2,"changes")).json()).preview,review.preview);
+});
+
+test("review still refuses a path inside an actual edit",async t=>{
+  const s=await codingFixture(t);
+  const edit=await s.write("edit with path");
+  assert.equal(edit.turn.work?.state,"changed");
+  for(const action of ["changes","review","verify"])
+    assert.equal((await s.inspect(edit.thread.id,1,action)).status,409);
+});
+
+test("review accepts regular expression operators but still blocks real network paths",async t=>{
+  for(const [prompt,expected] of [["edit regex",200],["edit regex with network path",409],
+    ["edit API",200],["edit private API",409],["edit API as file",409]]) {
+    const s=await codingFixture(t);
+    const edit=await s.write(prompt);
+    assert.equal(edit.turn.work?.state,"changed");
+    const review=await s.inspect(edit.thread.id,1,"review");
+    assert.equal(review.status,expected);
+    if(expected===200)assert.doesNotMatch((await review.json()).preview,/\[local path\]/);
+  }
+});
+
+// Drive the actual composer against deliberately ordered local responses.
+async function m5Picker() {
+  const pending = [], sent = [];
+  const candidates = [
+    { id:"a", kind:"decision", text:"Keep reports private", tokensEst:11 },
+    { id:"b", kind:"fact", text:"Use a daily build", tokensEst:23 },
+  ];
+  const preview = ids => ({
+    handoff:{ summary:"Saved work", tokensEst:5 }, candidates, selectedIds:ids,
+    preview:"Confirmed [" + ids.join(",") + "]",
+    memoryTokensEst:candidates.reduce((n,m) => n + (ids.includes(m.id) ? m.tokensEst : 0),0),
+  });
+  const request = async (path, opts) => {
+    if (path === "/api/threads") return Response.json({threads:[],agents:["codex"]});
+    if (path === "/api/threads/turn") {
+      sent.push(JSON.parse(opts.body));
+      return Response.json({error:"End of mock transport"},{status:409});
+    }
+    if (path === "/api/context/preview") {
+      const { includeIds } = JSON.parse(opts.body);
+      if (!includeIds) return Response.json(preview(["a"]));
+      return new Promise(resolve => pending.push({
+        ids:includeIds,
+        done:() => resolve(Response.json(preview(includeIds))),
+        fail:() => resolve(Response.json({error:"Preview unavailable"},{status:503})),
+      }));
+    }
+    return Response.json({error:"No other data"},{status:404});
+  };
+  const c = client({ui:{url:""}, token:"test"},undefined,undefined,request);
+  const { content,dialog,status } = c.ids;
+  const byLabel = label => c.all(content).find(n => n.attributes["aria-label"] === label);
+  const apply = () => c.button(dialog,"Apply to this turn");
+  const clear = () => c.button(dialog,"Clear selection");
+  const boxes = () => c.all(dialog).filter(n => n.type === "checkbox");
+  const toggle = async i => {
+    const box = boxes()[i];
+    if (!box || box.disabled) return false;
+    box.checked = !box.checked;
+    void box.emit("change");
+    return true;
+  };
+  async function cannotApply() {
+    const action = apply();
+    if (action && !action.disabled) { void action.emit("click"); await new Promise(done => setImmediate(done)); }
+    assert.ok(dialog.open,"Unconfirmed memory selection must not be applied");
+    assert.doesNotMatch(content.textContent,/approved memor(?:y|ies) selected for your next message/);
+  }
+  async function sendSelected(expected) {
+    await c.wait(() => apply() && !apply().disabled,"confirmed memory selection");
+    await apply().emit("click");
+    assert.equal(dialog.open,false);
+    const text = byLabel("Message an agent");
+    text.value = "Inspect this project";
+    await text.emit("input");
+    await byLabel("Send message").emit("click");
+    await c.wait(() => sent.length,"mock send");
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].contextIds || [],expected);
+  }
+  await c.wait(() => byLabel("Carry over handoff or guide"),"attachment button");
+  await byLabel("Carry over handoff or guide").emit("click");
+  const picker = byLabel("Attach context");
+  picker.value = "memories";
+  void picker.emit("change");
+  await c.wait(() => apply() && boxes().length === 2,"memory choices");
+  return { c,dialog,status,content,pending,clear,toggle,cannotApply,sendSelected };
+}
+
+test("picker sends only a confirmed selection",async () => {
+  const p = await m5Picker();
+  await p.toggle(1);
+  await p.c.wait(() => p.pending.length,"updated preview request");
+  assert.deepEqual(p.pending[0].ids,["a","b"]);
+  p.pending[0].done();
+  await p.c.wait(() => p.dialog.textContent.includes("Confirmed [a,b]"),"confirmed preview");
+  await p.sendSelected(["a","b"]);
+});
+
+test("picker cannot apply an old selection during clear",async () => {
+  const p = await m5Picker();
+  void p.clear().emit("click");
+  await p.c.wait(() => p.pending.length,"clear request");
+  assert.deepEqual(p.pending[0].ids,[]);
+  await p.cannotApply();
+  p.pending[0].done();
+  await p.c.wait(() => p.dialog.textContent.includes("Confirmed []"),"cleared preview");
+  await p.clear().emit("click");
+  assert.equal(p.pending.length,1,"clearing an already empty preview needs no request");
+  await p.sendSelected([]);
+});
+
+test("picker keeps the latest choice when responses arrive out of order",async () => {
+  const p = await m5Picker();
+  await p.toggle(1);
+  await p.c.wait(() => p.pending.length,"first update");
+  // A serialized implementation can keep toggles disabled until confirmation.
+  if (!await p.toggle(0)) {
+    await p.cannotApply();
+    p.pending[0].done();
+    await p.c.wait(() => p.dialog.textContent.includes("Confirmed [a,b]"),"first preview");
+    assert.ok(await p.toggle(0));
+  }
+  await p.c.wait(() => p.pending.length === 2,"second update");
+  assert.deepEqual(p.pending[1].ids,["b"]);
+  p.pending[1].done();
+  await p.c.wait(() => p.dialog.textContent.includes("Confirmed [b]"),"latest preview");
+  p.pending[0].done();
+  await new Promise(done => setImmediate(done));
+  assert.match(p.dialog.textContent,/Confirmed \[b\]/);
+  await p.sendSelected(["b"]);
+});
+
+test("picker rejects a failed refresh and allows a new selection",async () => {
+  const p = await m5Picker();
+  await p.toggle(1);
+  await p.c.wait(() => p.pending.length,"update request");
+  p.pending[0].fail();
+  await p.c.wait(() => /preview unavailable|couldn.t|could not|unable|failed|try again/i.test(
+    p.dialog.textContent + " " + p.status.textContent),"visible preview error");
+  assert.doesNotMatch(p.dialog.textContent,/Confirmed \[a\]/);
+  await p.cannotApply();
+  if (p.clear() && !p.clear().disabled) void p.clear().emit("click");
+  else assert.ok(await p.toggle(0),"Memory choices or clear must stay usable");
+  await p.c.wait(() => p.pending.length === 2,"recovery request");
+  const selected = p.pending[1].ids;
+  p.pending[1].done();
+  await p.c.wait(() => p.dialog.textContent.includes("Confirmed [" + selected.join(",") + "]"),"recovered preview");
+  await p.sendSelected(selected);
+});
+
+const tapPass = "# tests 2\n# pass 2\n# fail 0\n";
+const specPass = "\u2139 tests 2\r\n\u2139 suites 0\r\n\u2139 pass 2\r\n\u2139 fail 0\r\n\u2139 cancelled 0\r\n\u2139 skipped 0\r\n\u2139 todo 0\r\n";
+for (const [label, output, valid, preserveFailure] of [
+  ["keeps a prior failure visible", "# tests 1\n# pass 0\n# fail 1\n" + tapPass, false, true],
+  ["rejects counters split across reporters", "# tests 1\nℹ pass 1\n# fail 0\n", false],
+  ["accepts a single TAP summary", tapPass, true],
+  ["accepts a single Node spec summary", specPass, true],
+  ["rejects a malformed second count", tapPass + "# pass unknown\n", false],
+  ["rejects an unsafe total", "# tests 9007199254740993\n# pass 9007199254740992\n# fail 0\n", false],
+  ["rejects an incomplete total", "# tests 3\n# pass 2\n# fail 0\n", false],
+  ["rejects a contradictory skipped count", tapPass + "# skipped 1\n", false],
+  ["rejects a contradictory todo count", tapPass + "# todo 1\n", false],
+  ["rejects a second zero-test summary", tapPass + "# tests 0\n# pass 0\n# fail 0\n", false],
+  ["rejects two identical summaries", specPass + specPass, false],
+  ["rejects a repeated total", tapPass + "# tests 3\n", false],
+  ["rejects a conflicting pass count", specPass + "\u2139 pass 1\n", false],
+  ["rejects a conflicting failure in another reporter format", tapPass + "\u2139 fail 1\n", false],
+  ["rejects a conflicting cancellation count", specPass + "\u2139 cancelled 1\n", false],
+]) test("evidence " + label, async t => {
+  const { root, start } = fixture(t);
+  assert.equal(spawnSync("git", ["add", "--", "notes.txt"], { cwd: root, windowsHide: true }).status, 0);
+  const agent = String.raw`
+    const emit = event => console.log(JSON.stringify(event));
+    const item = item => emit({ type: "item.completed", item });
+    emit({ type: "thread.started", thread_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
+    require("node:fs").writeFileSync("notes.txt", "new calculation\n");
+    item({ type: "file_change", status: "completed", changes: [{ path: require("node:path").resolve("notes.txt") }] });
+    item({ type: "command_execution", command: "node --test", exit_code: 0, aggregated_output: JSON.parse(process.argv[1]) });
+    item({ type: "agent_message", text: "All tests passed." });
+    emit({ type: "turn.completed" });
+  `;
+  const s = await start(name => name === "codex"
+    ? { file: process.execPath, args: ["-e", agent, "--", JSON.stringify(output)] } : undefined);
+  const result = (await s.turn({ agent: "codex", prompt: "Update notes and run tests.", write: true, confirmed: true })).at(-1);
+  assert.ok(result.turn.work?.patch?.digest, "The fixture must produce a reviewable edit");
+  const verify = await fetch(s.ui.url + "/api/threads/work", {
+    method: "POST", headers: { "X-Snout-Token": s.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ threadId: result.thread.id, expectedTurns: 1, action: "verify" }),
+  });
+  assert.equal(verify.status, valid ? 200 : 409);
+  if (preserveFailure) assert.equal(result.turn.work.state,"failed");
+  if (valid) assert.equal((await verify.json()).check.passed, 2);
+  else assert.doesNotMatch(result.turn.work.message, /tests passed at run time/i);
+});
+
+test("reviewer changes bind the preview and only explicit findings offer edits",async t=>{
+  const {root,start}=fixture(t);
+  assert.equal(spawnSync("git",["add","--","notes.txt"],{cwd:root,windowsHide:true}).status,0);
+  function peer() {
+    const [agent,reply]=process.argv.slice(1), send=value=>console.log(JSON.stringify(value));
+    if (agent==="codex") {
+      send({type:"thread.started",thread_id:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"});
+      require("node:fs").writeFileSync("notes.txt","new calculation\n");
+      send({type:"item.completed",item:{type:"file_change",status:"completed",changes:[{path:require("node:path").resolve("notes.txt")}]}});
+      send({type:"item.completed",item:{type:"agent_message",text:"Updated the calculation."}});
+      send({type:"turn.completed"});
+      return;
+    }
+    const rpc=value=>send({jsonrpc:"2.0",...value});
+    const sessionId=agent==="gemini"?"11112222-2222-3333-4444-555555555555":"99992222-2222-3333-4444-555555555555";
+    require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+      const {id,method,params}=JSON.parse(line);
+      if (method==="initialize") rpc({id,result:{protocolVersion:1,agentCapabilities:{loadSession:true},authMethods:[]}});
+      else if (method==="session/load"||method==="session/new") rpc({id,result:{sessionId,modes:{currentModeId:"plan"}}});
+      else if (method==="session/prompt") {
+        if (!params.prompt[0].text.includes("+new calculation")) throw Error("Wrong review patch");
+        rpc({method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:reply}}}});
+        rpc({id,result:{stopReason:"end_turn"}});
+      }
+    });
+  }
+  let reply="INCOMPLETE\nI could not verify the change.";
+  const s=await start(name=>["codex","agy","gemini","grok"].includes(name)
+    ? {file:process.execPath,args:["-e","("+peer.toString()+")()","--",name,reply]} : undefined);
+  const {turn,thread}=(await s.turn({agent:"codex",prompt:"Implement",write:true,confirmed:true})).at(-1);
+  assert.equal(turn.work.state,"changed");
+  const sent=[];
+  let release;
+  const transport=async(url,opts)=>{
+    if (url.endsWith("/api/threads/turn")) sent.push(JSON.parse(opts.body));
+    if (!release && url.endsWith("/api/threads/work") && JSON.parse(opts.body).reviewer==="gemini")
+      await new Promise(resolve=>{release=resolve});
+    return fetch(url,opts);
+  };
+  const c=client(s,undefined,{randomUUID:()=>"review-message-"+sent.length},transport), {content,dialog}=c.ids;
+  const row=()=>c.all(c.ids["thread-rail"]).find(n=>n.dataset.thread===thread.id);
+  const picker=()=>c.all(dialog).find(n=>n.attributes?.["aria-label"]==="Reviewer");
+  const task=()=>c.all(dialog).find(n=>n.tagName==="textarea");
+  const choose=agent=>{picker().value=agent;return picker().emit("change")};
+  const open=()=>c.button(content,"Request review").emit("click");
+  await c.wait(row,"saved edit");
+  await row().emit("click");
+  await c.wait(()=>c.button(content,"Request review"),"review action");
+  await open();
+  assert.equal(picker().value,"antigravity");
+  assert.ok(c.button(dialog,"Send to Neon"));
+  task().value="Review the boundary case.";
+  await task().emit("input");
+  const delayed=choose("gemini");
+  await c.wait(()=>release,"pending preview");
+  assert.ok(!c.button(dialog,"Send to Neon"));
+  await choose("grok");
+  release();
+  await delayed;
+  assert.ok(!c.button(dialog,"Send to Gemini CLI"));
+  assert.equal(task().value,"Review the boundary case.");
+  assert.equal(sent.length,0);
+  await c.button(dialog,"Send to Grok Build").emit("click");
+  assert.ok(!c.button(content,"Apply feedback"));
+  await open();
+  assert.equal(picker().value,"grok");
+  assert.equal(task().value,"Review the boundary case.");
+  await choose("gemini");
+  assert.match(dialog.textContent,/Cannot open files/);
+  reply="CLEAN\nI reviewed the diff and no changes are needed.";
+  await c.button(dialog,"Send to Gemini CLI").emit("click");
+  assert.match(content.textContent,/No changes requested/);
+  assert.match(content.textContent,/I reviewed the diff and no changes are needed/);
+  assert.doesNotMatch(content.textContent,/\bCLEAN\b/);
+  assert.ok(!c.button(content,"Apply feedback"));
+  await open();
+  await choose("grok");
+  reply="FINDINGS\nAdd a regression test for a negative balance.";
+  await c.button(dialog,"Send to Grok Build").emit("click");
+  assert.match(content.textContent,/Add a regression test for a negative balance/);
+  assert.doesNotMatch(content.textContent,/\bFINDINGS\b/);
+  await c.button(content,"Apply feedback").emit("click");
+  assert.match(dialog.textContent,/Feedback from Grok Build/);
+  assert.deepEqual(sent.map(r=>r.agent),["grok","gemini","grok"]);
+  for (const r of sent) {
+    assert.equal(r.workAction,"review");
+    assert.ok(!r.model && !r.effort && !r.write && !r.confirmed);
+  }
+});
+
+test("review API blocks declined and clean replies and binds Apply to the newest reviewer after restart", async t => {
+  const s = await codingFixture(t);
+  const edit = await s.write("implement"), threadId = edit.thread.id;
+  const first = await s.review(threadId);
+  assert.equal(first.turn.work.verdict, "findings");
+  const older = await (await s.inspect(threadId, 2, "apply")).json();
+  await new Promise(done => s.ui.server.close(done));
+
+  // Restart with two additional reviewers. Neither can inspect the draft except through the supplied diff.
+  function reviewer() {
+    const [sessionId, reply] = process.argv.slice(1);
+    const send = msg => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+    require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") send({id, result:{protocolVersion:1, agentCapabilities:{loadSession:true}}});
+      if (method === "session/new" || method === "session/load")
+        send({id, result:{sessionId, modes:{currentModeId:"plan"}}});
+      if (method === "session/prompt") {
+        const text = params.prompt[0].text;
+        if (!text.includes("+new calculation") || !text.includes("INCOMPLETE")) throw Error("Missing diff or verdict contract");
+        send({method:"session/update", params:{sessionId, update:{sessionUpdate:"agent_message_chunk", content:{type:"text", text:reply}}}});
+        send({id, result:{stopReason:"end_turn"}});
+      }
+    });
+  }
+  let reply, ui, headers;
+  const base = join(s.root, ".."), configDir = join(base, "config");
+  const roots = {claude:join(base,"claude"), codex:join(base,"codex"), antigravity:join(base,"agy")};
+  const sessions = {gemini:"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", grok:"dddddddd-dddd-dddd-dddd-dddddddddddd"};
+  const close = async () => { if (ui?.server.listening) await new Promise(done => ui.server.close(done)); };
+  t.after(close);
+  async function restart() {
+    await close();
+    ui = await startUiServer(s.root, {port:0, configDir, spendRoots:roots, terminalRoots:roots, resolveSendBin(name) {
+      if (name === "codex") return {file:process.execPath,args:[join(base,"coding-agent.cjs"),name]};
+      if (Object.hasOwn(sessions,name))
+        return {file:process.execPath,args:["-e","("+reviewer.toString()+")()","--",sessions[name],reply]};
+    }});
+    const html = await (await fetch(ui.url+"/")).text();
+    headers = {"X-Snout-Token":/name="snout-token" content="([a-f0-9]+)"/.exec(html)[1],"Content-Type":"application/json"};
+  }
+  let expectedTurns = 2;
+  const request = async (route, fields, status=200) => {
+    const response = await fetch(ui.url+"/api/threads/"+route, {method:"POST",headers,
+      body:JSON.stringify({threadId,expectedTurns,...fields})});
+    const body = await response.text();
+    assert.equal(response.status,status,body);
+    if (status !== 200) return;
+    if (route === "work") return JSON.parse(body);
+    const result = JSON.parse(body.trim().split("\n").at(-1));
+    assert.equal(result.type,"done",body);
+    assert.equal(result.thread.turns.length,++expectedTurns);
+    return result;
+  };
+  const review = (agent,workFingerprint,flags={},status) => request("turn",
+    {agent,prompt:"Review the calculation.",workAction:"review",workFingerprint,...flags},status);
+  const apply = (workFingerprint,status) => request("turn",{agent:"codex",model:"gpt-6-astra",prompt:"Apply",
+    write:true,confirmed:true,workAction:"apply",workFingerprint},status);
+
+  await restart();
+  const gemini = await request("work",{action:"review",reviewer:"gemini"});
+  const grok = await request("work",{action:"review",reviewer:"grok"});
+  assert.equal(gemini.preview,grok.preview);
+  assert.notEqual(gemini.fingerprint,grok.fingerprint);
+  await review("grok",gemini.fingerprint,{},409);
+  await review("gemini",grok.fingerprint,{},409);
+  await review("gemini",gemini.fingerprint,{write:true,confirmed:true},400);
+  await review("grok",grok.fingerprint,{write:true,confirmed:true},400);
+
+  reply = "I cannot review the supplied patch.";
+  const refused = await review("gemini",gemini.fingerprint);
+  assert.equal(refused.turn.ok,false);
+  assert.equal(refused.turn.work.verdict,"incomplete");
+  assert.equal(refused.thread.retryReviewIndex,1);
+  await request("work",{action:"apply"},409);
+  await apply(older.fingerprint,409);
+
+  reply = "CLEAN\nThe balance guard handles all cases in the supplied diff.";
+  const retry = await request("work",{action:"review",reviewer:"grok"});
+  const clean = await review("grok",retry.fingerprint);
+  assert.equal(clean.turn.work.verdict,"clean");
+  assert.equal(clean.turn.work.patch.digest,edit.turn.work.patch.digest);
+  assert.equal(clean.turn.work.feedback,undefined);
+  await restart();
+  await request("work",{action:"apply"},409);
+  await apply(older.fingerprint,409);
+
+  reply = "FINDINGS\nCheck a negative balance when credit exceeds total.";
+  const latest = await request("work",{action:"review",reviewer:"gemini"});
+  const result = await review("gemini",latest.fingerprint);
+  assert.equal(result.turn.work.verdict,"findings");
+  assert.equal(result.turn.work.patch.digest,edit.turn.work.patch.digest);
+  await restart();
+  const ready = await request("work",{action:"apply"});
+  assert.equal(ready.preview,reply.split("\n")[1]);
+  await apply(older.fingerprint,409);
+  const applied = await apply(ready.fingerprint);
+  assert.ok(applied.turn.ok && applied.turn.rejoined);
+  assert.equal(applied.turn.sessionId,edit.turn.sessionId);
+  assert.equal((await request("work",{action:"verify"})).check.passed,2);
 });

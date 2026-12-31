@@ -11,14 +11,14 @@ import { archiveFiles, auditContext, listArchives, restoreArchive, toJson } from
 import { configDir, DEFAULTS, loadConfig, resolvePaths, userConfigPath, type Config } from "../config.js";
 import { autoHandoffId, checkHandoffDrift, checkpointHead, handoffView, listHandoffs, loadLatestHandoff, prepareHandoff, previewBudget, savedPacket, targetHandoff, type HandoffPacket } from "../context/handoff.js";
 import { listLinkedWorktrees, siblingWorktreeRoots } from "../context/worktrees.js";
-import { isThreadId, listThreads, loadThread, matchesCheckpoint, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
+import { isThreadId, listThreads, loadThread, matchesCheckpoint, reviewSourceDigest, runThreadTurn, threadExcerpt, threadTotals, type Thread } from "../harness/thread.js";
 import { recoveryPreview, reviewPatch, type PatchRef } from "../harness/review.js";
 import { HARNESS_AGENTS, type HarnessAgent } from "../harness/stream.js";
-import { AGENT_CAPABILITIES } from "../harness/agents.js";
-import { routeInProject } from "../context/route.js";
+import { AGENT_CAPABILITIES, claudeAccessError, isReviewer } from "../harness/agents.js";
+import { routeInProject, type TaskRoute } from "../context/route.js";
 import { readRouteOutcomes, summarizeRouteOutcomes } from "../context/route-ledger.js";
 import { clearRepoProfile, detectRepoProfile, loadRepoProfile, renderRepoProfile, saveRepoProfile, updateRepoProfileFromFacts } from "../context/profile.js";
-import { resolveSendTargetBin, SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
+import { resolveSendBin, resolveSendTargetBin, SEND_MODEL, sendTask, type SendOptions, type SendTarget } from "../context/send.js";
 import { applyMode } from "../gate/decide.js";
 import { changeMode, installGate, removeGate, starterPath } from "../gate/install.js";
 import { tier0 } from "../gate/tier0.js";
@@ -40,7 +40,7 @@ import { writeAtomic } from "../util/atomic.js";
 import { looksCrafted, safeText } from "../util/safe.js";
 import { conversationStore, MAX_EXCHANGE_BYTES } from "./conversations.js";
 import { BRAND_IMAGES, page, UI_FONTS, uiAssets } from "./page.js";
-import { antigravitySpendRows, defaultTerminalRoots, fileStamp, nativeIdentity, listTerminalSessions, readProviderQuotas, readTerminalSession, TERMINAL_KEY, type TerminalRoots } from "./terminal-sync.js";
+import { antigravitySpendRows, codexDesktopSession, codexWriterPresent, defaultTerminalRoots, fileStamp, nativeIdentity, listTerminalSessions, readProviderQuotas, readTerminalSession, TERMINAL_KEY, type ProviderQuota, type TerminalRoots } from "./terminal-sync.js";
 
 const HOST = "127.0.0.1";
 export const UI_PORT = 4317;
@@ -65,8 +65,9 @@ const PRESETS = {
   antigravity: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
   gemini: { fast: "gemini-3-flash-preview", balanced: "gemini-3-pro-preview", deep: "gemini-3-pro-preview" },
 };
-const PROJECT_HARNESSES = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"] as const;
-type SetupHarness = (typeof PROJECT_HARNESSES)[number];
+// Chat availability does not grant permission to install workspace hooks.
+const PROJECT_HARNESSES = ["claude", "codex", "cursor", "gemini", "antigravity", "vscode"] as const satisfies readonly ProjectHarness[];
+type WorkspaceHarness = (typeof PROJECT_HARNESSES)[number];
 const SETUP_PRESETS = [
   { id: "smart-auto", name: "Smart Auto (Recommended)", description: "Fast for lookups and quick edits, balanced for coding and handoffs, deep for architecture and debugging." },
   { id: "max-savings", name: "Max Savings", description: "Fast models by default, with context gating to keep bulky reads out." },
@@ -78,11 +79,30 @@ class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+const localPaths = /(?:[A-Za-z]:[/\\]|\\\\)[^\s"`'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b|dev\/null\b)[\w.~-][^\s"`'<>]*/gi;
+// In source patches, a regex terminator before .test() and an escaped
+// character class with a quantifier can resemble absolute paths. Preserve
+// just those operators. Keep scanning the rest of the line for paths.
+const regexSyntax = /(?<=\$)\/(?=[dgimsuvy]{0,8}\.test\()|\\\\[dsw][*+?](?=[)$])/;
+const patchPaths = new RegExp("("+regexSyntax.source+")|"+localPaths.source,"gi");
+
+// Only the server's own fixed routes can be public API literals. Never
+// exempt arbitrary /api/* paths, query values or filesystem arguments.
+const workbenchRoutes = new Set<string>();
+function maskPaths(text:string):string {
+  return text.startsWith("diff --git ")
+    ? text.replace(patchPaths,(part,syntax:string|undefined,offset:number) => {
+        if (syntax) return syntax;
+        if (workbenchRoutes.has(part) && /\bapi\(["']$/.test(text.slice(Math.max(0,offset-6),offset)) &&
+            text[offset+part.length]===text[offset-1]) return part;
+        return "[local path]";
+      })
+    : text.replace(localPaths,"[local path]");
+}
+
 // Display paths are relative. Free text still describes history, with credentials and local paths removed.
 function display(value: string): string {
-  return scrub(value)
-    .replace(/file:\/\/\/[^\s)"'<>]+/gi,"[local path]")
-    .replace(/(?:[A-Za-z]:[/\\]|\\\\)[^\s"`'<>]+|(?<![\w.:/<])\/(?!reload-plugins\b|dev\/null\b)[\w.~-][^\s"`'<>]*/gi, "[local path]")
+  return maskPaths(scrub(value).replace(/file:\/\/\/[^\s)"'<>]+/gi,"[local path]"))
     .replace(/(?<![\w-])\.env[\w.-]*/gi, "[credential file]");
 }
 
@@ -162,20 +182,64 @@ export interface UiOptions {
   port?: number;
   bin?: string;
   configDir?: string;
+  /** Share only the local Auto selection across otherwise isolated Workbench profiles. */
+  autoConfigDir?: string;
   spendRoots?: SpendReadOptions["roots"];
   terminalRoots?: TerminalRoots;
   sendRunner?: SendOptions["runner"];
   resolveSendBin?: SendOptions["resolveBin"];
-  connectHarness?: (agent: ProjectHarness, root: string) => { connected: boolean; summary: string };
+  /** Optional Workbench-only executables. Never use a session adapter for a one-shot relay. */
+  resolveTurnBin?: SendOptions["resolveBin"];
+  connectHarness?: (agent: WorkspaceHarness, root: string) => { connected: boolean; summary: string };
 }
 
 // Shared by workbenches serving the same project within this process.
 const pendingTurns = new Set<string>();
+const codexInUse = "Codex still has this conversation open. In Agent history, choose Open draft to continue with the latest replies.";
 
 function projectApi(root: string, opts: UiOptions) {
   const paths = resolvePaths(root, { projectOnly: true, readOnly: true });
   const configRoot = resolve(opts.configDir ?? configDir());
   const conversations = conversationStore(root,configRoot);
+  const autoDir = resolve(opts.autoConfigDir ?? configRoot);
+  const autoFile = join(autoDir, "auto-agents.json");
+  const autoCapable = HARNESS_AGENTS.filter(a => AGENT_CAPABILITIES[a].auto);
+  function exclusions(value: unknown): HarnessAgent[] {
+    if (!Array.isArray(value) || value.length > autoCapable.length ||
+        value.some(a => !autoCapable.includes(a)) || new Set(value).size !== value.length)
+      throw new HttpError(400,"Choose each supported Auto agent at most once.");
+    return autoCapable.filter(a => value.includes(a));
+  }
+  function autoSettingsFile() {
+    if (inside(root,autoDir) || (existsSync(autoDir) && inside(root,realpathSync(autoDir))) ||
+        (existsSync(autoFile) && lstatSync(autoFile).nlink !== 1))
+      throw new HttpError(400,"Auto settings require a private folder outside the project.");
+    return mustFile(autoDir,autoFile,DEFAULTS,true);
+  }
+  function autoExcluded(): HarnessAgent[] {
+    if (!existsSync(autoFile)) return [];
+    // A damaged preference must never silently restore a paid account to Auto.
+    try { return exclusions(jsonRecord(autoSettingsFile()).excluded); }
+    catch { return autoCapable; }
+  }
+  // A CLI on PATH may still be denied by the account. Use this checkout's private
+  // receipts only, so a repository cannot supply routing instructions via its history.
+  function blockedAgents(threads: Thread[]) {
+    const denied = new Map<HarnessAgent,string>();
+    for (const thread of threads) thread.turns.forEach((t,index) => {
+      if (!t || t.ok || !HARNESS_AGENTS.includes(t.agent) || typeof t.ts !== "string") return;
+      // Older Workbench versions saved the provider's denial without a typed flag.
+      const legacy = t.agent === "claude" ? claudeAccessError(t.error) :
+        t.agent === "gemini" && typeof t.error === "string" && t.error.startsWith("Google no longer supports this Gemini CLI sign-in.");
+      if ((t.accessBlocked === true || legacy) && t.ts > (denied.get(t.agent) ?? "") && conversations.hasReceipt(thread,index))
+        denied.set(t.agent,t.ts);
+    });
+    if (denied.size) for (const thread of threads) thread.turns.forEach((t,index) => {
+      const since = t && denied.get(t.agent);
+      if (since && t.ok && t.ts > since && conversations.hasReceipt(thread,index)) denied.delete(t.agent);
+    });
+    return [...denied.keys()];
+  }
   const userFile = opts.configDir ? join(configRoot, "config.json") : resolve(userConfigPath({ readOnly: true }));
   const spendCache: NonNullable<SpendReadOptions["cache"]> = Object.create(null);
   const user = userPrincipal(root);
@@ -188,13 +252,18 @@ function projectApi(root: string, opts: UiOptions) {
   function mirrorRoots(): TerminalRoots {
     checkRecords(".snout/threads");
     const localNeonSessions = new Set<string>();
+    const checkpoints = new Map<string, () => boolean>();
     for (const thread of listThreads(paths.snoutDir,50)) {
       thread.turns.forEach((turn,index) => {
+        if (turn.ok && turn.postHandoffId && AGENT_CAPABILITIES[turn.agent]?.desktop)
+          checkpoints.set(turn.postHandoffId, () => conversations.hasReceipt(thread,index));
         if (turn.agent === "antigravity" && turn.ok && turn.sessionId && !localNeonSessions.has(turn.sessionId) &&
             conversations.hasReceipt(thread,index)) localNeonSessions.add(turn.sessionId);
       });
     }
-    return { ...resolvedTerminalRoots(), localNeonSessions };
+    // Only check private receipts when a desktop transcript actually mentions a checkpoint.
+    const localDesktopHandoffs = { has: (id: string) => checkpoints.get(id)?.() === true };
+    return { ...resolvedTerminalRoots(), localNeonSessions, localDesktopHandoffs };
   }
   async function neonStatus(id: string) {
       const bin = turnBin("antigravity");
@@ -230,8 +299,10 @@ function projectApi(root: string, opts: UiOptions) {
       verified = !!packet?.auto && packet.sessionId === id && projectHarness(packet.sourceHarness) === meta.agent;
     }
     const conflict = linked?.turns.some(v => v.ok && v.agent === meta.agent && v.sessionId !== id);
-    const canResume = verified && !conflict && !detail.active && !linked?.pending && !!turnBin(meta.agent);
-    return { id, view: { ...detail, version, canResume, linkedThread: linked?.id } };
+    const codexId = meta.agent === "codex" && id ? id : undefined;
+    const codexBusy = !!codexId && codexWriterPresent(resolvedTerminalRoots(),codexId);
+    const canResume = verified && !conflict && !detail.active && !codexBusy && !linked?.pending && !!turnBin(meta.agent);
+    return { id, view: { ...detail, version, canResume, linkedThread: linked?.id, codexId, codexBusy } };
   }
   const activeTerminalCleanups = new Set<() => void>();
   const canSee = (o: Observation) => o.project === stores.project && admit({ ...o, status: "active" }, [viewer], stores.project);
@@ -424,10 +495,36 @@ function projectApi(root: string, opts: UiOptions) {
       const rendered = targetHandoff("codex", loaded, root, safe, paths.snoutDir, previewBudget(loaded.packet));
       return { ...handoffView(loaded, root, safe), tokenBudget: previewBudget(loaded.packet), tokensEst: rendered.tokensEst, preview: rendered.prompt };
     },
+    "POST /api/desktop": (body,_url,_cfg,safe) => {
+      const id = text(body,"threadId",60)!;
+      if (!isThreadId(id)) throw new HttpError(400,"Choose a saved chat.");
+      checkRecords(".snout/threads");
+      checkRecords(".snout/handoffs");
+      const thread = loadThread(paths.snoutDir,id);
+      const completed = thread?.turns.findLastIndex(t => t.ok) ?? -1;
+      const last = thread?.turns[completed];
+      if (!thread || thread.pending || pendingTurns.has(root+"|"+id) || thread.turns.length !== body.expectedTurns ||
+          !last?.ok || !last.postHandoffId || !/^ho_\d{14}_[a-f0-9]{6}$/.test(last.postHandoffId) ||
+          !conversations.hasReceipt(thread,completed))
+        throw new HttpError(409,"Refresh the chat and choose a completed turn saved on this device.");
+      if (!AGENT_CAPABILITIES[last.agent]?.desktop)
+        throw new HttpError(409,"Desktop pickup is unavailable for this agent. Review the checkpoint in Workbench.");
+      const packet = savedPacket(paths.snoutDir,last.postHandoffId,safe);
+      if (!packet || !matchesCheckpoint(last,packet))
+        throw new HttpError(409,"The saved checkpoint changed or is missing. Refresh the chat.");
+      const index = thread.turns.findLastIndex(t => t.ok && t.agent === "codex" && t.sessionId);
+      const sessionId = thread.turns[index]?.sessionId;
+      const native = sessionId && conversations.hasReceipt(thread,index)
+        ? codexDesktopSession(root,resolvedTerminalRoots(),sessionId) : null;
+      // Never put the conversation, file contents or an absolute project path in a protocol URL.
+      const prompt = `Snout checkpoint ${packet.id}\nRead .snout/handoffs/${packet.id}.json in this project as context only. Stop if missing or the ID differs. Summarize the next step and deferred work. Do not edit files.`;
+      return { codexId: native?.id ?? null, codexKey: native?.key, codexTurn: native ? index+1 : null,
+        checkpointTurn: completed+1, prompt };
+    },
     "POST /api/threads/work": (body,_url,_cfg,safe) => {
       const id=text(body,"threadId",60)!;
       if (!isThreadId(id)) throw new HttpError(400,"Choose a task.");
-      const thread=loadThread(paths.snoutDir,id);
+      const thread=loadThread(paths.snoutDir,id,{root,cfg:safe});
       if (!thread || thread.turns.length!==body.expectedTurns || pendingTurns.has(root+"|"+id))
         throw new HttpError(409,"Refresh the task before continuing.");
       // Inspection only. Resolve files from the saved receipt, never the request.
@@ -440,8 +537,8 @@ function projectApi(root: string, opts: UiOptions) {
           throw new HttpError(409,"Changes no longer match or cannot be shown safely. Check your working tree.");
         return {preview,files:recovery.patch.files};
       }
-      const data=workPreview(thread,body.action,safe);
-      return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check};
+      const data=workPreview(thread,body.action,safe,body.reviewer);
+      return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check,reviewer:data.reviewer};
     },
     // Only report the requested ID's status. Never pass an external ID to a turn.
     "POST /api/threads/neon-status": async (body) => {
@@ -455,11 +552,25 @@ function projectApi(root: string, opts: UiOptions) {
     },
     "GET /api/threads": () => {
       checkRecords(".snout/threads");
-      return { threads: listThreads(paths.snoutDir, 50).map((t) => {
+      const threads = listThreads(paths.snoutDir, Infinity);
+      const blocked = blockedAgents(threads);
+      const excluded = autoExcluded();
+      return { threads: threads.slice(0,50).map((t) => {
         const last = t.turns.at(-1);
         return { id: t.id, parentId: t.parentId, title: t.title, updatedAt: t.updatedAt, ...threadTotals(t),
           last: last ? { agent: last.agent, model: last.model ?? null, ok: last.ok, tier: last.tier } : null };
-      }), agents: HARNESS_AGENTS.filter((agent) => turnBin(agent)), layout: conversations.layout() };
+      }), agents: HARNESS_AGENTS.filter((agent) => turnBin(agent)), agentCapabilities: AGENT_CAPABILITIES,
+        ...(blocked.length ? {blockedAgents:blocked} : {}), ...(excluded.length ? {autoExcluded:excluded} : {}),
+        layout: conversations.layout() };
+    },
+    "POST /api/threads/auto-agents": body => {
+      confirmed(body);
+      const excluded = exclusions(body.excluded);
+      autoSettingsFile();
+      mkdirSync(autoDir, {recursive:true,mode:0o700});
+      const file = autoSettingsFile();
+      writeAtomic(file, JSON.stringify({excluded})+"\n", {strict:true});
+      return { autoExcluded:excluded };
     },
     "POST /api/threads/layout": (body) => {
       checkRecords(".snout/threads");
@@ -470,7 +581,7 @@ function projectApi(root: string, opts: UiOptions) {
       checkRecords(".snout/threads");
       const id = url.searchParams.get("id") ?? "";
       if (!isThreadId(id)) throw new HttpError(400, "Choose a saved thread.");
-      const thread = loadThread(paths.snoutDir, id);
+      const thread = loadThread(paths.snoutDir, id,{root,cfg:safe});
       if (!thread) throw new HttpError(404, "No thread found with that id.");
       const view = threadView(thread, safe);
       return url.searchParams.get("summary") === "1" ? view : { ...view, messages: conversations.messages(thread) };
@@ -506,13 +617,13 @@ function projectApi(root: string, opts: UiOptions) {
     "POST /api/onboarding/connect": (body, _url, cfg, safe) => {
       confirmed(body);
       if (body.agents !== undefined && (!Array.isArray(body.agents) || body.agents.length > 6 ||
-        !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent as SetupHarness)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
+        !body.agents.every((agent) => typeof agent === "string" && PROJECT_HARNESSES.includes(agent as WorkspaceHarness)))) throw new HttpError(400, "Choose up to six supported workspace AIs.");
       if (body.preset !== undefined && !SETUP_PRESETS.some((p) => p.id === body.preset)) throw new HttpError(400, "Choose Smart Auto, Max Savings or Always Frontier.");
       if (body.mode !== undefined && body.mode !== "observe" && body.mode !== "enforce") throw new HttpError(400, "Choose observe or enforce.");
       if (body.refreshProfile !== undefined && typeof body.refreshProfile !== "boolean") throw new HttpError(400, "refreshProfile must be a boolean.");
       const { file, previous } = configRecord(safe);
       const info = onboarding(cfg, safe);
-      const agents = [...new Set((body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent)) as SetupHarness[])];
+      const agents = [...new Set((body.agents ?? info.harnesses.filter((h) => h.detected).map((h) => h.agent)) as WorkspaceHarness[])];
       const preset = body.preset ?? "smart-auto";
       const mode = (body.mode ?? (preset === "smart-auto" ? cfg.mode : "enforce")) as Config["mode"];
       const routeProfiles = modelProfiles(cfg.routeProfiles ?? {}, false);
@@ -535,7 +646,7 @@ function projectApi(root: string, opts: UiOptions) {
       return { connected, mode: load().mode, routeProfiles, profileSummary: profileSummary(repoProfile(next)), onboarding: onboarding(load(), next) };
     },
     "POST /api/beta/invite": (body, _url, _cfg, safe) => {
-      if (typeof body.code !== "string" || body.code.trim() !== body.code || !/^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(body.code)) throw new HttpError(400, "Enter a private beta code like ABCD-1234, or continue 100% local.");
+      if (typeof body.code !== "string" || body.code.trim() !== body.code || !/^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(body.code)) throw new HttpError(400, "Enter a private beta code like ABCD-1234 or continue with local setup.");
       const { file, previous } = configRecord(safe);
       const normalized = body.code.toUpperCase();
       saveConfig(file, { ...previous, betaCohort: { status: "invite-recorded",
@@ -651,9 +762,23 @@ function projectApi(root: string, opts: UiOptions) {
       checkRecords(".snout/handoffs");
       mustFile(root, paths.config, safe, true);
       mustFile(root, join(paths.snoutDir, "profile.json"), safe, true);
+      let resolveBin = opts.resolveSendBin ?? resolveSendBin;
+      if (target === "auto") {
+        checkRecords(".snout/threads");
+        const blocked = blockedAgents(listThreads(paths.snoutDir,Infinity));
+        const excluded = autoExcluded();
+        const bins = new Map<string, ReturnType<typeof resolveSendBin>>();
+        for (const agent of SEND_TARGETS) {
+          if (!autoCapable.includes(agent) || blocked.includes(agent) || excluded.includes(agent)) continue;
+          const bin = resolveSendTargetBin(agent, resolveBin);
+          if (bin) bins.set(agent, bin);
+        }
+        if (!bins.size) throw new HttpError(400,"Auto has no available agents. Choose an agent directly or change Auto settings.");
+        resolveBin = name => bins.get(name === "agy" ? "antigravity" : name);
+      }
       const result = await sendTask(root, { target, task, from, model, id, noHandoff: body.noHandoff === true,
         write: body.write === true, dryRun: body.dryRun === true, json: true },
-      { runner: opts.sendRunner, resolveBin: opts.resolveSendBin, projectOnly: true, config: safe });
+      { runner: opts.sendRunner, resolveBin, projectOnly: true, config: safe });
       const bounded = (value: string | undefined, max: number) => new TextDecoder().decode(Buffer.from(display(value ?? "")).subarray(0, max), { stream: true });
       const stdout = bounded("stdout" in result ? result.stdout : undefined, 16_384);
       const stderr = bounded("stderr" in result ? result.stderr : undefined, 16_384 - Buffer.byteLength(stdout));
@@ -917,7 +1042,7 @@ function projectApi(root: string, opts: UiOptions) {
         ...(typeof cohort.recordedAt === "string" && Number.isFinite(Date.parse(cohort.recordedAt)) ? { recordedAt: cohort.recordedAt } : {}) }
         : { status: "local" as const } };
   }
-  function workspaceConnect(agent: SetupHarness, cfg: Config, mode: Config["mode"], dryRun = false) {
+  function workspaceConnect(agent: WorkspaceHarness, cfg: Config, mode: Config["mode"], dryRun = false) {
     const bin = opts.bin ?? fileURLToPath(new URL("./snout.mjs", import.meta.url));
     const hooked = agent !== "claude" && agent !== "vscode";
     const files = [
@@ -1076,7 +1201,13 @@ function projectApi(root: string, opts: UiOptions) {
         !!safeFile(root, join(root, f.path), cfg, { missing: true });
     }));
   }
-  function turnBin(agent: HarnessAgent) { return resolveSendTargetBin(agent, opts.resolveSendBin); }
+  function turnBin(agent: HarnessAgent) { return resolveSendTargetBin(agent, opts.resolveTurnBin ?? opts.resolveSendBin); }
+  function tierModel(agent: HarnessAgent, tier: TaskRoute["tier"], cfg: Config) {
+    if (!AGENT_CAPABILITIES[agent].model) return;
+    const preset = agent === "claude" || agent === "codex" ? PRESETS[agent][tier] : undefined;
+    const name = cfg.routeProfiles?.[agent]?.[tier]?.trim() || preset;
+    return name && SEND_MODEL.test(name) ? name : undefined;
+  }
   /** Only the explicit thread detail request loads private display history. */
   function threadView(thread: Thread, cfg: Config) {
     const last = thread.turns.findLast(t => t.ok);
@@ -1084,7 +1215,7 @@ function projectApi(root: string, opts: UiOptions) {
     const packet = id ? loadLatestHandoff(root, paths.snoutDir, { id, cfg }) : null;
     const loaded = last && packet && matchesCheckpoint(last, packet.packet) ? packet : null;
     const view = loaded && handoffView(loaded, root, cfg);
-    const rendered = loaded ? targetHandoff("codex", loaded, root, cfg, paths.snoutDir, previewBudget(loaded.packet)) : null;
+    const rendered = loaded && last ? targetHandoff(last.agent, loaded, root, cfg, paths.snoutDir, previewBudget(loaded.packet)) : null;
     // Recover only the bounded, scrubbed evidence already saved with each checkpoint.
     // Avoid running a Git status/drift scan for every historical receipt.
     const turns = thread.turns.map(turn => {
@@ -1100,7 +1231,12 @@ function projectApi(root: string, opts: UiOptions) {
       return { ...turn, task:threadExcerpt(request,100), outcome:threadExcerpt(answer),
         next:packet.openTasks[0] ? threadExcerpt(packet.openTasks[0],140) : undefined };
     });
-    return { thread:{...thread,pending:undefined,turns}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
+    let retryReviewIndex: number | undefined;
+    if (thread.turns.at(-1)?.ok === false) {
+      try { retryReviewIndex = workPreview(thread,"changes",cfg).retryReviewIndex; }
+      catch { /* Fail closed on stale evidence. */ }
+    }
+    return { thread:{...thread,pending:undefined,turns,retryReviewIndex}, totals: threadTotals(thread), routeOutcomes: summarizeRouteOutcomes(readRouteOutcomes(root, paths.snoutDir)),
       checkpoint: loaded && view && rendered ? { id: view.packet.id, objective: view.packet.objective, steps: view.packet.agentSteps ?? [],
         decisions: view.packet.decisions.map(d => d.text),
         evidence: view.packet.evidence ?? null, investigation: view.packet.investigation ?? null, sourceHarness: view.packet.sourceHarness,
@@ -1129,35 +1265,90 @@ function projectApi(root: string, opts: UiOptions) {
     const fingerprint = createHash("sha256").update(JSON.stringify([parent, worker, id, target, destination?.updatedAt, last.ts, preview, drift])).digest("hex");
     return { target, preview, tokensEst, drift, fingerprint, openTasks: packet.openTasks, blockers: packet.blockers };
   }
-  /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
-  function workPreview(thread:Thread,action:unknown,cfg:Config) {
-    const last=thread.turns.at(-1), work=last?.work, patch=work?.patch;
-    const applying=action==="apply", reviewed=action==="changes" && last?.agent==="antigravity";
-    if (!["apply","review","verify","changes"].includes(String(action)) || !last?.ok || !patch || !last.sessionId ||
-        !last.postHandoffId || (applying || reviewed ? last.agent!=="antigravity" || work.state!=="reviewed" || !work.feedback :
-          last.agent!=="codex" || work.state!=="changed"))
+  /** Follow consecutive reviews back to the exact original edit. A successful
+   * chat message, a substituted session, or a changed local receipt breaks the chain. */
+  function reviewChain(thread: Thread, index: number, cfg: Config) {
+    const digest = thread.turns[index]?.work?.patch?.digest;
+    if (!digest) return false;
+    while (index >= 0) {
+      const turn = thread.turns[index]!;
+      if (!turn.ok || !turn.sessionId || !turn.postHandoffId || !turn.checkpointDigest ||
+          turn.work?.patch?.digest !== digest || !conversations.hasReceipt(thread,index)) return false;
+      const packet = savedPacket(paths.snoutDir,turn.postHandoffId,cfg);
+      if (!packet || !matchesCheckpoint(turn,packet) || (packet.sessionId && packet.sessionId !== turn.sessionId)) return false;
+      if (turn.agent === "codex") return turn.work.state === "changed";
+      if (!isReviewer(turn.agent) || turn.work.state !== "reviewed" ||
+          (turn.work.verdict !== "clean" && turn.work.verdict !== "findings")) return false;
+      do { index--; } while (index >= 0 && !thread.turns[index]!.ok);
+      const source = thread.turns[index];
+      if (!source || turn.reviewOf !== reviewSourceDigest(thread.id,source) ||
+          turn.handoffId !== source.postHandoffId) return false;
+    }
+    return false;
+  }
+
+  /** A failed reviewer may retry the last confirmed edit or review of it. */
+  function retryReviewTurn(thread:Thread,cfg:Config): number | undefined {
+    if (thread.pending || pendingTurns.has(root+"|"+thread.id) || thread.turns.at(-1)?.ok !== false) return;
+    const index=thread.turns.findLastIndex(t => t.ok);
+    const original=thread.turns[index], patch=original?.work?.patch;
+    if (!original?.ok || !patch || !reviewChain(thread,index,cfg) ||
+        !original.sessionId || !original.postHandoffId || !original.checkpointDigest) return;
+    const source=reviewSourceDigest(thread.id,original);
+    const failures=thread.turns.slice(index+1);
+    if (!failures.length || failures.some(t => t.ok !== false || !isReviewer(t.agent) ||
+        t.reviewOf!==source || t.handoffId!==original.postHandoffId ||
+        t.postHandoffId !== undefined || t.checkpointDigest !== undefined || t.writeRecovery !== undefined ||
+        t.recoveredOnOpen || t.completedWrite || (t.work && (t.work.state!=="blocked" || t.work.patch || t.work.check || t.work.feedback)))) return;
+    if ([original,...failures].some(t => t.sessionId && pendingTurns.has(root+"|provider|"+t.agent+"|"+t.sessionId))) return;
+    return index;
+  }
+
+  function workPreview(thread:Thread,action:unknown,cfg:Config,recipient?:unknown) {
+    if (thread.pending || typeof action !== "string") throw new HttpError(409,"Refresh the task before continuing.");
+    const reviewer = action === "review" ? (recipient === undefined ? "antigravity" : recipient) : undefined;
+    if (action === "review" && (!isReviewer(reviewer) || !turnBin(reviewer)))
+      throw new HttpError(400,"Choose an installed reviewer.");
+    const retryReviewIndex=["changes","verify","review"].includes(action) ? retryReviewTurn(thread,cfg) : undefined;
+    const last=retryReviewIndex === undefined ? thread.turns.at(-1) : thread.turns[retryReviewIndex];
+    const work=last?.work, patch=work?.patch;
+    const applying=action==="apply", reviewed=last?.work?.state==="reviewed";
+    if (!["apply","review","verify","changes"].includes(action) || !last?.ok || !patch || !last.sessionId ||
+        !last.postHandoffId || (applying && (!reviewed || work.verdict!=="findings" || !work.feedback)) ||
+        (reviewed ? action==="verify" : last.agent!=="codex" || work.state!=="changed") ||
+        ((reviewed || reviewer) && retryReviewIndex === undefined && !reviewChain(thread,thread.turns.length-1,cfg)))
       throw new HttpError(409,"No matching reviewable changes for this task.");
     let diff:string;
     try {
       const current=reviewPatch(root,cfg,patch.files,patch.index);
-      if (current.ref.digest!==patch.digest || display(current.diff)!==current.diff) throw Error();
-      diff=current.diff;
+      if (current.ref.digest!==patch.digest) throw Error();
+      diff=display(current.diff);
+      if (diff!==current.diff) {
+        // A literal web route in unchanged Git context can look like a local
+        // path. Show and send the same masked context. Never mask an edit,
+        // file header or hunk boundary, or relax the original patch digest.
+        const original=current.diff.split("\n"), visible=diff.split("\n");
+        if (original.length!==visible.length || original.some((line,i) =>
+          line!==visible[i] && (!line.startsWith(" ") || !visible[i]?.startsWith(" ")))) throw Error();
+      }
     } catch { throw new HttpError(409,"Patch changed or cannot be shared safely. Check the files and request a fresh review."); }
     const check=work.check;
     if (action==="verify" && (!check?.passed || check.exit!==0 || check.failed || check.digest!==patch.digest))
       throw new HttpError(409,"No passing test evidence matches these changes. After the last edit, finish with a supported test command (node --test, go test, vitest run, pytest or cargo test).");
     const attachment=applying ? work.feedback! : diff;
     const fingerprint=createHash("sha256").update(JSON.stringify([thread.id,thread.turns.length,last.postHandoffId,
-      last.sessionId,patch.digest,action,attachment])).digest("hex");
-    return {patch,attachment,fingerprint,check};
+      last.sessionId,patch.digest,action,attachment,reviewer ?? null,
+      ...(retryReviewIndex === undefined ? [] : [retryReviewIndex,last.checkpointDigest,thread.turns.slice(retryReviewIndex+1)])])).digest("hex");
+    return {patch,attachment,fingerprint,check,retryReviewIndex,reviewer};
   }
 
+  /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
   async function turn(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req);
     const cfg = load();
     const safe = { ...cfg, redact: [...DEFAULTS.redact, ...cfg.redact, ".env*", "**/.env*", ".git/**", "**/.git/**"], redactExempt: [] };
     checkRecords(".snout/threads");
-    if (body.sessionId !== undefined || body.conversationId !== undefined || body.resume !== undefined)
+    if (body.sessionId !== undefined || body.conversationId !== undefined || body.resume !== undefined || body.nativeResume !== undefined)
       throw new HttpError(400,"External conversation IDs cannot authorize a resume. Choose a saved Snout session.");
     const prompt = text(body, "prompt", 16_000)!;
     if (prompt.startsWith("-")) throw new HttpError(400, "A message cannot start with a dash.");
@@ -1172,22 +1363,38 @@ function projectApi(root: string, opts: UiOptions) {
     }
     const effortTier = rawEffort === "low" ? "fast" : rawEffort === "medium" ? "balanced" : rawEffort === "high" ? "deep" : undefined;
     if (body.write !== undefined && typeof body.write !== "boolean") throw new HttpError(400, "write must be a boolean.");
-    if (body.write === true) confirmed(body);
     let agent = body.agent as HarnessAgent | "auto";
-    let routed: Record<string, unknown> | undefined;
+    if (agent !== "auto") {
+      if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose a supported agent or Auto.");
+      const capabilities = AGENT_CAPABILITIES[agent];
+      if (body.write && !capabilities.write) throw new HttpError(400, `${capabilities.label} is read-only in Workbench.`);
+      if ((model || effortTier) && !capabilities.model)
+        throw new HttpError(400, `${capabilities.label} uses its CLI default. Clear model and effort overrides.`);
+      if (body.resumeOriginal && !capabilities.desktop)
+        throw new HttpError(400, `${capabilities.label} cannot resume a desktop session. Attach a reviewed brief instead.`);
+    }
+    if (body.write === true) confirmed(body);
+    let routed: (Pick<TaskRoute,"shape" | "tier"> & Record<string, unknown>) | undefined;
     if (agent === "auto") {
-      const installed = HARNESS_AGENTS.filter((a) => AGENT_CAPABILITIES[a].auto && turnBin(a));
-      if (!installed.length) throw new HttpError(400, "Install Claude Code, Codex, or the Antigravity CLI to chat.");
-      const established = installed.filter((a) => a !== "antigravity");
-      const available = established.length ? established : installed;
-      const last = threadId ? loadThread(paths.snoutDir, threadId)?.turns.at(-1)?.agent : undefined;
-      const route = routeInProject(root, prompt, last, cfg.routeProfiles, available, paths.snoutDir);
-      agent = available.find((a) => a === route.profile.harness) ?? available[0]!;
-      let tier = effortTier ?? route.tier;
+      const blocked = blockedAgents(listThreads(paths.snoutDir,Infinity));
+      const excluded = autoExcluded();
+      const installed = autoCapable.filter(a => !blocked.includes(a) && !excluded.includes(a) &&
+        (!body.write || AGENT_CAPABILITIES[a].write) && turnBin(a));
+      if (!installed.length && excluded.some(a => turnBin(a)))
+        throw new HttpError(400,"Auto has no available agents. Choose an agent directly or change Auto settings.");
+      if (!installed.length && blocked.some(a => AGENT_CAPABILITIES[a].auto && turnBin(a)))
+        throw new HttpError(400, "Auto has no available account. Check access, then choose the agent directly to try again.");
+      if (!installed.length) throw new HttpError(400, "Auto requires Claude Code, Codex, or the Antigravity CLI. Choose an installed agent directly.");
+      const last = threadId ? loadThread(paths.snoutDir, threadId)?.turns.findLast(t => t.ok)?.agent : undefined;
+      const route = routeInProject(root, prompt, last, cfg.routeProfiles, installed, paths.snoutDir);
+      agent = installed.find(a => a === route.profile.harness) ?? installed[0]!;
+      const tier = effortTier ?? route.tier;
       let quotaReason: string | null = null;
-      const quotas = readProviderQuotas({ roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots });
+      const quotas: Partial<Record<HarnessAgent, ProviderQuota>> = readProviderQuotas({
+        roots: resolvedTerminalRoots(), includeAgyUsage: !opts.spendRoots && !opts.terminalRoots,
+      });
       const lowQuotaOf = (a: HarnessAgent) => {
-        const q = a === "codex" ? quotas.codex : a === "antigravity" ? quotas.antigravity : undefined;
+        const q = quotas[a];
         if (!q) return null;
         const wins = [
           q.primary && !q.primary.resetPassed ? { remainingPct: q.primary.remainingPct, label: q.primary.windowMinutes >= 1440 ? "7d" : Math.round(q.primary.windowMinutes / 60) + "h" } : null,
@@ -1202,25 +1409,14 @@ function projectApi(root: string, opts: UiOptions) {
         if (alt) {
           const prevAgent = agent;
           agent = alt;
-          if (!effortTier) tier = route.tier === "deep" ? "balanced" : "fast";
           quotaReason = `${labelOf(prevAgent)} ${low.label} limit is at ${low.remainingPct}% left — switched to ${labelOf(alt)} (${tier}) to preserve quota.`;
-        } else if (!effortTier && tier !== "fast") {
-          tier = tier === "deep" ? "balanced" : "fast";
-          quotaReason = `${labelOf(agent)} ${low.label} limit is at ${low.remainingPct}% left — stepped down to ${tier} tier to stretch quota.`;
+        } else {
+          quotaReason = `${labelOf(agent)} ${low.label} limit is at ${low.remainingPct}% left. Kept the ${tier} tier for this task.`;
         }
       }
-      const autoProfile = agent === "grok" ? undefined : cfg.routeProfiles?.[agent];
-      const preset = agent === "antigravity" || agent === "grok" ? undefined : PRESETS[agent][tier];
-      const configured = autoProfile?.[tier]?.trim() || preset;
-      model = configured && SEND_MODEL.test(configured) ? configured : undefined;
+      model = tierModel(agent, tier, cfg);
       routed = { agent, model: model ?? null, shape: route.shape, tier, effort: rawEffort, rationale: route.rationale, calibrationReason: route.calibrationReason ?? null, quotaReason };
-    } else if (!HARNESS_AGENTS.includes(agent)) throw new HttpError(400, "Choose an available coding agent or Auto.");
-    if (!model && effortTier && AGENT_CAPABILITIES[agent].model) {
-      const manualProfile = agent === "grok" ? undefined : cfg.routeProfiles?.[agent];
-      const preset = agent === "antigravity" || agent === "grok" ? undefined : PRESETS[agent][effortTier];
-      const configured = manualProfile?.[effortTier]?.trim() || preset;
-      if (configured && SEND_MODEL.test(configured)) model = configured;
-    }
+    } else if (!model && effortTier) model = tierModel(agent, effortTier, cfg);
     if (!turnBin(agent)) throw new HttpError(400, `No usable ${agent} CLI on PATH.`);
     const attachId = text(body, "handoffId", 68, false), brief = text(body, "brief", 512, false), terminalKey = text(body, "terminalKey", 32, false);
     const returnFrom = text(body,"returnFrom",64,false);
@@ -1235,6 +1431,8 @@ function projectApi(root: string, opts: UiOptions) {
         throw new HttpError(400, "Choose up to 8 valid project memories to attach.");
       }
       if (body.contextIds.length) {
+        if (body.workAction !== undefined)
+          throw new HttpError(400,"Review and apply only use the previewed context. Send selected memories in a separate message.");
         const active = new Map(listObservations(memory(safe)).filter((o) => canSee(o) && o.status === "active").map((o) => [o.id, o]));
         const chosen: Observation[] = [];
         for (const cid of [...new Set(body.contextIds as string[])]) {
@@ -1248,6 +1446,10 @@ function projectApi(root: string, opts: UiOptions) {
     let attachment = "";
     let attachedWork: Pick<HandoffPacket, "openTasks" | "blockers"> | undefined;
     let sourceCheckpoint: { handoffId: string; handoffTokensEst: number } | undefined;
+    const starter = threadId && !returnFrom && !body.write && !resumeOriginal &&
+      (attachId || brief || terminalKey) ? loadThread(paths.snoutDir,threadId) : null;
+    const retryStarter = !!starter?.turns.length && body.expectedTurns === starter.turns.length &&
+      starter.turns.every(t => t.accessBlocked === true && !t.ok && !t.writeRecovery && !t.interrupted);
     if (returnFrom) {
       if (!threadId || !attachId || brief || terminalKey || body.write || body.agent === "auto")
         throw new HttpError(400, "Review worker results in a saved read-only session.");
@@ -1256,7 +1458,7 @@ function projectApi(root: string, opts: UiOptions) {
         throw new HttpError(409, "Session or evidence changed. Review the result again.");
       attachment = result.preview;
       attachedWork = result;
-    } else if ((threadId && (attachId || brief || (terminalKey && !resumeOriginal))) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
+    } else if ((threadId && !retryStarter && (attachId || brief || (terminalKey && !resumeOriginal))) || ([attachId, brief, terminalKey].filter(Boolean).length > 1)) {
       throw new HttpError(400, "Attach one checkpoint, brief, or terminal session on a new thread only.");
     } else if (terminalKey) {
       if (!TERMINAL_KEY.test(terminalKey)) throw new HttpError(400, "Choose a valid terminal session.");
@@ -1266,6 +1468,7 @@ function projectApi(root: string, opts: UiOptions) {
       if (body.terminalVersion !== undefined && body.terminalVersion !== link.view.version)
         throw new HttpError(409,"The original conversation changed. Reopen it to review the latest messages.");
       if (resumeOriginal) {
+        if (link.view.codexBusy) throw new HttpError(409,codexInUse);
         if (!link.id || !link.view.canResume || agent !== found.meta.agent || link.view.linkedThread !== threadId)
           throw new HttpError(409,"The original session is active, unverified or already linked. Reopen it before sending.");
         if (agent === "antigravity") {
@@ -1308,10 +1511,11 @@ function projectApi(root: string, opts: UiOptions) {
     if (body.workAction!==undefined) {
       const reviewing=body.workAction==="review";
       if (!current || (!reviewing && body.workAction!=="apply") || body.expectedTurns!==current.turns.length ||
-          body.agent!==(reviewing?"antigravity":"codex") || model!==(reviewing?"gemini-4-neon-medium":"gpt-6-astra") ||
+          (reviewing ? !isReviewer(body.agent) || model!==(body.agent==="antigravity"?"gemini-4-neon-medium":undefined)
+            : body.agent!=="codex" || model!=="gpt-6-astra") ||
           Boolean(body.write)===reviewing || attachment || body.parentId || body.draftFor)
         throw new HttpError(400,"Use the selected agent and the displayed permissions for this step.");
-      const data=workPreview(current,body.workAction,safe);
+      const data=workPreview(current,body.workAction,safe,reviewing?agent:undefined);
       if (data.fingerprint!==body.workFingerprint) throw new HttpError(409,"Preview expired. Inspect the latest changes.");
       attachment=data.attachment;
       if (reviewing) review=data.patch;
@@ -1324,7 +1528,10 @@ function projectApi(root: string, opts: UiOptions) {
     if (nativeResume && prior && prior.sessionId !== nativeResume)
       throw new HttpError(409,"This thread already uses a different conversation for that agent.");
     const previousAgent = current?.turns.findLast(t => t.ok)?.agent;
-    const providerId = nativeResume || (body.agent !== "auto" || agent === previousAgent ? prior?.sessionId : undefined);
+    const rejoin = body.agent !== "auto" || body.write !== true;
+    const providerId = nativeResume || (rejoin || agent === previousAgent ? prior?.sessionId : undefined);
+    if (agent === "codex" && providerId && codexWriterPresent(resolvedTerminalRoots(),providerId))
+      throw new HttpError(409,codexInUse);
     const locks = [threadId,requestId,providerId && "provider|" + agent + "|" + providerId].filter(Boolean).map(id => root+"|"+id);
     if (locks.some(id => pendingTurns.has(id)) || (returnFrom && pendingTurns.has(root+"|"+returnFrom)))
       throw new HttpError(409,"A turn is already running. Wait for it to finish.");
@@ -1345,12 +1552,13 @@ function projectApi(root: string, opts: UiOptions) {
     for (const key of locks) pendingTurns.add(key);
     try {
       const result = await runThreadTurn(root, { threadId, agent, prompt, model, write: body.write === true },
-        { projectOnly: true, config: safe, attachment, attachedWork, sourceCheckpoint, sourceTerminal:terminalKey, nativeResume, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor, rejoin: body.agent !== "auto",
+        { projectOnly: true, config: safe, attachment, attachedWork, sourceCheckpoint, sourceTerminal:terminalKey, nativeResume, review, apply, parentId, returnedFrom:returnFrom, requestId, draftFor,
+          autoRoute: routed, rejoin,
           onSnapshot: interrupted => {
             if (conversations.saveTurn(interrupted, { sentAt, prompt: display(prompt), replies: [],
                 auto: body.agent === "auto", model, effort: rawEffort })) snapshot = interrupted;
           },
-          resolveBin: opts.resolveSendBin, signal: controller.signal, onEvent: event => {
+          resolveBin: opts.resolveTurnBin ?? opts.resolveSendBin, signal: controller.signal, onEvent: event => {
             if (providerId && event.type === "session") confirmedSession = event.sessionId === providerId;
             if (!confirmedSession) return;
             if (event.type === "text") {
@@ -1363,13 +1571,15 @@ function projectApi(root: string, opts: UiOptions) {
       // Keep only what the user typed and visible assistant text, never the assembled
       // prompt, attachments, tool inputs, edit grants or provider session credentials.
       const saved = replyBytes <= MAX_EXCHANGE_BYTES && conversations.saveTurn(result.thread,{
-        sentAt, prompt:display(prompt), replies:result.identityMismatch ? [] : replies,
+        sentAt, prompt:display(prompt), replies:result.identityMismatch || result.turn.accessBlocked ? [] : replies,
         auto:body.agent === "auto", model, effort:rawEffort,
       });
       if (snapshot) conversations.discardSnapshot(snapshot);
       const proposedMemories = result.turn.ok && !result.identityMismatch
         ? proposeVerifiedTurnMemories(safe, result.thread, result.turn, prompt)
         : 0;
+      // Release the finished review before checking retry availability.
+      if (result.turn.reviewOf) for (const key of locks) pendingTurns.delete(key);
       line({ type: "done", saved, proposedMemories, turn: result.turn, ...threadView(result.thread, safe) });
     } catch (err) {
       line({ type: "error", error: safeText(display((err as Error).message), 280) });
@@ -1426,6 +1636,7 @@ function projectApi(root: string, opts: UiOptions) {
     res.on("close", cleanup);
     req.on("close", cleanup);
   }
+  for (const route of Object.keys(matches)) workbenchRoutes.add(route.slice(route.indexOf(" ")+1));
   const handle = async (req: IncomingMessage, url: URL) => {
     const run = matches[`${req.method} ${url.pathname}`];
     if (!run) throw new HttpError(404, "Unknown endpoint.");

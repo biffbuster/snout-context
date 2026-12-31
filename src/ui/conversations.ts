@@ -74,7 +74,13 @@ export function conversationStore(root: string, configRoot: string) {
     writeAtomic(file(name,true),json,{strict:true});
   }
   // Binding to the exact receipt keeps old text from appearing under a replaced turn.
-  const key = (thread: Thread, index: number) => hash(JSON.stringify([thread.id,index,thread.turns[index]]));
+  const key = (thread: Thread, index: number) => {
+    const turn = thread.turns[index];
+    // A crash snapshot predates the file check on reopen. The original request,
+    // timestamp and every other receipt field still have to match.
+    const receipt = turn?.interrupted && !turn.ok && turn.recoveredOnOpen ? {...turn,writeRecovery:undefined} : turn;
+    return hash(JSON.stringify([thread.id,index,receipt]));
+  };
   return {
     // Discovery hint only. Check an exact, local receipt without reading private text.
     hasReceipt(thread: Thread, index: number) {

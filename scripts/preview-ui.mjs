@@ -62,7 +62,7 @@ await compile();
 const ui = await startUiServer(root,{port:4849,bin:fileURLToPath(new URL("../dist/snout.mjs",import.meta.url)),preview:() => current});
 let timer;
 const watcher = watch(new URL("../src/ui/",import.meta.url),(_,name) => {
-  if (name && !["style.css","page.ts","client.browser.js"].includes(name)) return;
+  if (name && !["style.css","page.ts","client.browser.js","desktop.browser.js","presentation.browser.js"].includes(name)) return;
   clearTimeout(timer);
   timer = setTimeout(() => compile().catch(e => console.error(e.message)),140);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -679,6 +679,42 @@ test("an empty Antigravity success keeps the last usable checkpoint and usage wi
   assert.equal(calls().length,2);
 });
 
+test("a crashed host waits for the writer and freezes recovery at first open",async t=>{
+  const {root,resolveBin,calls}=fixture(t);
+  const dir=join(root,".snout"), opts={resolveBin,projectOnly:true};
+  const git=(...args)=>spawnSync("git",args,{cwd:root,windowsHide:true,encoding:"utf8"});
+  assert.equal(git("add","--","a.txt").status,0);
+  const index=git("ls-files","--stage").stdout;
+  writeFileSync(join(root,"private-draft.txt"),"local work\n");
+  const first=await runThreadTurn(root,{agent:"codex",prompt:"Inspect checkout"},opts);
+  const threadId=first.thread.id,file=join(dir,"threads",threadId+".json");
+  const req={threadId,agent:"codex",prompt:"Fresh instruction",write:true};
+  const script='import {runThreadTurn} from '+JSON.stringify(new URL("../dist/lib.mjs",import.meta.url).href)+
+    '; await runThreadTurn(process.cwd(),'+JSON.stringify(req)+
+    ',{projectOnly:true,resolveBin:()=>({file:process.execPath,args:["-e","process.exit(0)","--"]}),onSpawn(){process.exit(77)}})';
+  const crash=spawnSync(process.execPath,["--input-type=module","-e",script],{cwd:root,windowsHide:true,encoding:"utf8"});
+  assert.equal(crash.status,77,crash.stderr);
+  const saved=readFileSync(file,"utf8"), pending=JSON.parse(saved);
+  assert.ok(pending.pending.writerPid);
+  assert.doesNotMatch(saved,/private-draft|local work|Fresh instruction/);
+  pending.pending.writerPid=process.pid;
+  writeFileSync(file,JSON.stringify(pending));
+  await assert.rejects(runThreadTurn(root,req,opts),/already running/);
+  writeFileSync(join(root,"a.txt"),"x\npartial\n");
+  writeFileSync(file,saved);
+  const read=await runThreadTurn(root,{...req,write:false,prompt:"Inspect only"},opts);
+  const stopped=read.thread.turns[1];
+  assert.equal(stopped.interrupted,true);
+  assert.deepEqual(stopped.writeRecovery.patch.files,["a.txt"]);
+  assert.equal(stopped.postHandoffId,undefined);
+  assert.equal(loadThread(dir,threadId).pending,undefined);
+  writeFileSync(join(root,"a.txt"),"later manual change\n");
+  await assert.rejects(runThreadTurn(root,req,opts),/changed since/);
+  assert.equal(calls().length,2);
+  assert.equal(readFileSync(join(root,"private-draft.txt"),"utf8"),"local work\n");
+  assert.equal(git("ls-files","--stage").stdout,index);
+});
+
 test("a second sender cannot start while the first turn is pending", async t => {
   const {root,resolveBin,calls} = fixture(t);
   const options = {resolveBin,projectOnly:true};
@@ -791,6 +827,62 @@ test("session hooks survive concurrent work and review checkpoints from another 
   const unchanged=await runThreadTurn(root,{agent:"codex",prompt:"Continue",threadId},{projectOnly:true,resolveBin});
   assert.ok(unchanged.turn.ok);
   assert.doesNotMatch(unchanged.turn.postHandoffId,/^ho_auto_/);
+});
+
+test("a native Claude checkpoint keeps its new edit ahead of dirty Codex work and preserves hook hashes", async t => {
+  const {root,resolveBin}=fixture(t), dir=join(root,".snout");
+  mkdirSync(join(root,"src"));
+  const first=await runThreadTurn(root,{agent:"codex",prompt:"Add the total",write:true},{
+    projectOnly:true,resolveBin,onEvent(event) {
+      if (event.type==="session") writeFileSync(join(root,"src","b.ts"),"export const total = 5;\n");
+    }
+  });
+  assert.equal(first.turn.ok,true);
+  assert.deepEqual(first.turn.work?.patch?.files,["src/b.ts"]);
+  const previous=process.platform==="win32" && existsSync(join(root,"SRC","b.ts")) ? "SRC/b.ts" : "src/b.ts";
+  let hook;
+  const next=await runThreadTurn(root,{threadId:first.thread.id,agent:"claude",prompt:"Add a label",write:true},{
+    projectOnly:true,resolveBin,onEvent(event) {
+      if (event.type!=="session") return;
+      writeFileSync(join(root,"src","z.ts"),'export const label = "Total";\n');
+      hook=writeHandoff(root,dir,{sourceHarness:"claude",objective:"Add a label",
+        changedFiles:["src/z.ts",previous]},{sessionId:event.sessionId});
+      // Changes after the hook must remain detectable when Workbench copies the packet.
+      for (const file of hook.changedFiles) writeFileSync(join(root,file.path),"later change\n");
+    }
+  });
+  assert.ok(hook && next.turn.ok);
+  assert.deepEqual(hook.changedFiles.map(f=>f.path),["src/z.ts",previous]);
+  const saved=JSON.parse(readFileSync(join(dir,"handoffs",next.turn.postHandoffId+".json"),"utf8"));
+  assert.deepEqual(saved.changedFiles,hook.changedFiles);
+});
+
+test("a desktop pickup keeps the complete threshold when a short result fits beside the opening task", async t => {
+  const {root,resolveBin}=fixture(t);
+  const prompt="From the reviewed handoff give the desktop pickup code, policy ID, review ID, deferred topic, outcome window and failure threshold. Keep the report read only and preserve the return tag.";
+  const reply="The project policy remains local. The latest review is unverified. Pricing stays deferred. The recent outcome window covers ten outcomes per task shape. Escalation requires 2 unrecovered failures at the same tier.";
+  const [stub]=resolveBin("codex").args;
+  writeFileSync(stub,FAKE.replace("codex done",reply));
+  const result=await runThreadTurn(root,{agent:"codex",prompt},{projectOnly:true,resolveBin});
+  assert.ok(result.turn.ok);
+  const packet=JSON.parse(readFileSync(join(root,".snout","handoffs",result.turn.postHandoffId+".json"),"utf8"));
+  assert.equal(packet.objective,prompt);
+  assert.equal(packet.agentSteps[0],"codex: "+reply);
+});
+
+test("a Workbench desktop checkpoint survives the same session's next Stop hook", async t => {
+  const {root,resolveBin}=fixture(t), dir=join(root,".snout");
+  const result=await runThreadTurn(root,{agent:"codex",prompt:"Check the totals"},{
+    projectOnly:true,resolveBin,requestId:"desktop-review",onEvent(event) {
+      if (event.type==="session") writeHandoff(root,dir,{sourceHarness:"codex",objective:"Verify the checkout total"},{sessionId:event.sessionId});
+    }
+  });
+  const {sessionId,postHandoffId}=result.turn;
+  assert.ok(result.turn.ok && sessionId);
+  assert.match(postHandoffId,/^ho_\d{14}_[a-f0-9]{6}$/);
+  writeHandoff(root,dir,{sourceHarness:"codex",objective:"Next turn"},{sessionId});
+  const saved=JSON.parse(readFileSync(join(dir,"handoffs",postHandoffId+".json"),"utf8"));
+  assert.equal(saved.objective,"Verify the checkout total");
 });
 
 test("a hook at the expected path must still match the agent, session and turn", async t => {
