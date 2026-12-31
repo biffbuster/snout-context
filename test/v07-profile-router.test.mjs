@@ -323,6 +323,43 @@ test("automatic decisions require the user's exact evidence and never approve th
   assert.equal(lessons(s).length, 1);
 });
 
+test("Auto routes structural work by scope even when a scan comes first", () => {
+  const available = ["claude", "codex"];
+  const route = task => routeTask({ task, available });
+  const billing = route("Refactor the cross-service billing flow");
+  for (const task of [
+    "Refactor the cross-service inventory flow",
+    "Refactor inventory across services",
+    "Bulk scan then cross-service refactor",
+    "List all packages and perform a multi-file refactor",
+    "List all files, then refactor across multiple files",
+    "Scan the repo and migrate the helpers across packages",
+  ]) assert.deepEqual(route(task), billing, task);
+  assert.equal(route("Enumerate helpers, then refactor this one").tier, "balanced");
+});
+
+test("Auto keeps genuine inventories cheap without treating a topic or filename as a scan", () => {
+  for (const task of [
+    "Inventory the files in this project",
+    "Please inventory dependencies",
+    "Make an inventory of public APIs",
+    "List all refactoring candidates across services",
+    "Scan the repo for cross-service refactor candidates",
+    "List all files matching *.refactor.ts",
+    "Scan the repo for inventory tests",
+  ]) {
+    const result = routeTask({ task });
+    assert.equal(result.shape, "bulk-scan", task);
+    assert.equal(result.tier, "fast", task);
+  }
+  for (const [task, shape] of [
+    ["Implement the inventory search tool", "general"],
+    ["Update src/inventory/stock.ts to validate quantities", "general"],
+    ["Compare inventory tracking options", "research"],
+    ["What is the inventory limit?", "lookup"],
+  ]) assert.equal(routeTask({ task }).shape, shape, task);
+});
+
 test("router v2 selects cost tiers, promotes long refactors and preserves custom providers", () => {
   for (const [task, shape, tier, cost] of [
     ["What is the configured timeout?", "lookup", "fast", "low"], ["Find the line/value for PORT", "lookup", "fast", "low"],

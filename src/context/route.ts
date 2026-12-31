@@ -31,11 +31,16 @@ export interface RouteProvider {
   route(input: RouteInput): TaskRoute;
 }
 
+// "Inventory" names a domain as well as an action. Only count a request to inventory
+// something or to produce an inventory, never a mention such as src/inventory/stock.ts.
+const SCAN = /\b(?:bulk scan|inventory of|enumerate|catalog|list all|scan (?:the |every |all )?(?:repo\w*|files?|worktree\w*))\b|(?:^\s*|\b(?:please|you|then)\s+)inventory(?=\s|$)/i;
+// "List all refactoring candidates" is discovery. "List all, then refactor" is an edit.
+const REFACTOR_ACTION = /(?:^\s*|[\n,;:][ \t]*|(?:[.!?]|\b(?:and|then|please|you))\s+)(?:(?:perform|do) (?:a )?)?(?:cross[- ]service |multi[- ]file )?(?:refactor|migrate|extract|restructure|rename across)\b/i;
 const RULES: { shape: TaskShape; tier: ModelTier; match: RegExp; rationale: string }[] = [
   { shape: "architecture", tier: "deep", match: /\b(?:architect\w*|system design|design (?:the|a|an) (?:service|system|schema|api)|design proposal)\b/i, rationale: "System design needs trade-off and interface reasoning." },
   { shape: "deep-debug", tier: "deep", match: /\b(?:root cause|debug\w*|race condition|deadlock|flaky|regression|intermittent|memory leak|crash\w*)\b/i, rationale: "Diagnosis needs evidence and verification across failure paths." },
   { shape: "audit-review", tier: "balanced", match: /\b(?:audit|review|code review|risk assessment)\b/i, rationale: "A review needs evidence, coverage and prioritization." },
-  { shape: "bulk-scan", tier: "fast", match: /\b(?:bulk scan|inventory|enumerate|catalog|list all|scan (?:the |every |all )?(?:repo\w*|files?|worktree\w*))\b/i, rationale: "Broad discovery is mostly local search and filtering." },
+  { shape: "bulk-scan", tier: "fast", match: SCAN, rationale: "Broad discovery is mostly local search and filtering." },
   { shape: "refactor", tier: "balanced", match: /\b(?:refactor\w*|migrate|extract|restructure|rename across)\b/i, rationale: "A structural edit needs compatibility and regression checks." },
   { shape: "research", tier: "balanced", match: /\b(?:research|compare|investigate options|survey|trade[- ]offs)\b/i, rationale: "Research needs focused evidence and comparison." },
   { shape: "quick-edit", tier: "fast", match: /\b(?:typo|quick edit|one[- ]line|small edit|formatting|copy edit|rename|bump version)\b/i, rationale: "A narrow edit has few dependencies and a small verification surface." },
@@ -54,7 +59,8 @@ export function routeTask(input: RouteInput, provider?: RouteProvider): TaskRout
 }
 
 function localRoute({ task, from, available = [], profiles }: RouteInput, floor?: ModelTier): TaskRoute {
-  const rawMatch = RULES.find((rule) => rule.match.test(task));
+  const rawMatch = RULES.find(rule => rule.match.test(task) &&
+    !(rule.shape === "bulk-scan" && REFACTOR_ACTION.test(task)));
   const match = rawMatch?.shape === "lookup" && /\b(?:fix|implement|patch|rewrite|redesign|modify|update|change|add|remove|delete)\b/i.test(task) ? undefined : rawMatch;
   const shape = match?.shape ?? "general";
   const longRefactor = shape === "refactor" && /\b(?:multi[- ]file|across (?:files|services|packages)|cross[- ]service|long[- ]horizon|multiple (?:files|services|packages)|monorepo)\b/i.test(task);
@@ -66,7 +72,8 @@ function localRoute({ task, from, available = [], profiles }: RouteInput, floor?
   };
   const configured = PREFER[tier].filter((agent) => !!modelFor(agent));
   const candidates = available.length ? available : configured;
-  const chosen = candidates.length ? [...configured, ...(from ? [from] : []), ...PREFER[tier]].find((a) => candidates.includes(a)) : from;
+  const chosen = candidates.length === 1 ? candidates[0] : candidates.length
+    ? [...configured, ...(from ? [from] : []), ...PREFER[tier]].find((a) => candidates.includes(a)) : from;
   const contextRisk = tier === "deep" || shape === "bulk-scan" || task.length > 2_000 ? "high" : tier === "fast" ? "low" : "medium";
   const compactionHint = contextRisk === "high" ? "Keep a fresh handoff before changing harnesses or compacting."
     : contextRisk === "medium" ? "Keep a short checkpoint if the work spans sessions." : "Use the current session and a bounded read.";

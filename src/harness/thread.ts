@@ -27,6 +27,7 @@ import { observeEdits, recoveryMatches, reviewPatch, watchWrites, type WriteReco
 import { pendingWork, type PendingWork } from "./pending.js";
 import { runTurn, type TurnOptions, type TurnSummary } from "./run.js";
 import { HARNESS_AGENTS, type HarnessAgent, type HarnessTokens } from "./stream.js";
+import { validateAgentOptions } from "./agents.js";
 
 export interface ThreadTurn {
   ts: string;
@@ -343,7 +344,7 @@ function checkpointReads(root: string, packet: HandoffPacket, cfg: Config, drift
 
 export async function runThreadTurn(projectDir: string, request: ThreadTurnRequest, options: ThreadOptions = {}) {
   const { agent, prompt, model, write } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
+  validateAgentOptions(agent, request);
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   if (request.threadId !== undefined && !isThreadId(request.threadId)) throw new Error("Invalid thread id.");
   const paths = resolvePaths(projectDir, { readOnly: true, projectOnly: options.projectOnly });
@@ -370,6 +371,7 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
   if (options.nativeResume && (write || (previousTurn && previousTurn.sessionId !== options.nativeResume)))
     throw new Error("Review the linked conversation in read-only mode before continuing.");
   const resume = previousTurn?.sessionId ?? options.nativeResume;
+  validateAgentOptions(agent, { resume });
   if (options.rejoin && previousTurn && !resume)
     throw new Error("Missing conversation ID. Open a new session with a reviewed checkpoint.");
   const checkpoint = last?.postHandoffId;
@@ -404,11 +406,16 @@ export async function runThreadTurn(projectDir: string, request: ThreadTurnReque
     ? "Changes from an interrupted turn are still on disk. Check the live files first. Preserve completed work and skip edits already present."
     : "A prior edit stopped without a verified file state. Check current files before acting. Never replay the interrupted task automatically.") : "";
   const currentTask = recoveryNote ? recoveryNote + "\n\n" + task : task;
-  const fullPrompt = handoff ? `${handoff.prompt}\n\nTask:\n${currentTask}` : currentTask;
+  const limits = agent === "gemini"
+    ? "Use only the supplied context. No file access, commands or tests. State what remains unverified."
+    : agent === "grok" ? "Read files only. No edits, commands or tests. State what remains unverified." : "";
+  const fullPrompt = [handoff?.prompt, (handoff || options.review) && limits,
+    handoff ? `Task:\n${currentTask}` : currentTask].filter(Boolean).join("\n\n");
 
   const route = routeInProject(paths.projectDir, prompt, last?.agent, cfg.routeProfiles, [agent], paths.snoutDir);
   // A model the user configured for a tier tells the ledger which tier actually ran.
-  const tier = (model && MODEL_TIERS.find((t) => cfg.routeProfiles?.[agent]?.[t]?.trim() === model)) || route.tier;
+  const routeProfile = agent === "grok" ? undefined : cfg.routeProfiles?.[agent];
+  const tier = (model && MODEL_TIERS.find((t) => routeProfile?.[t]?.trim() === model)) || route.tier;
 
   const previous = sessionCheckpoints(paths.snoutDir, cfg, agent, resume);
   const startedAt = Date.now();

@@ -307,6 +307,7 @@ function cmdActivation(args: string[]): void {
   const desktopConfig = configAt === -1 ? undefined : args[configAt + 1];
   const positionals = args.filter((a, i) => !a.startsWith("--") && i !== (configAt === -1 ? -1 : configAt + 1));
   const name = positionals[0], explicit = projectHarness(name);
+  if (explicit === "grok") return say("Choose Grok Build in Workbench. No project hooks are required.");
   const desktop = name === "desktop" || args.includes("--desktop");
   const automatic = !name || args.includes("--all");
   const { projectDir } = resolvePaths(process.cwd(), { readOnly: true });
@@ -2115,7 +2116,7 @@ function cmdHandoffTo(paths: Paths, args: string[]): void {
   const json = args.includes("--json");
   try {
     const target = projectHarness(args[0]);
-    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|cursor> [--id <handoffId> | --objective "…"] [--from <agent>] [--print] [--json] [--copy]');
+    if (!target || target === "vscode") throw new Error('Usage: snout handoff to <claude|codex|agy|gemini|grok|cursor> [--id <handoffId> | --objective "…"] [--from <agent>] [--print] [--json] [--copy]');
     const option = (flag: string) => {
       const i = args.indexOf(flag);
       if (i < 0) return undefined;

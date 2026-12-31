@@ -9,7 +9,9 @@ import { scrub } from "../memory/history.js";
 import { costOf } from "../spend/prices.js";
 import { invocationEnv, resolveSendTargetBin, SEND_MODEL, type SendInvocation } from "../context/send.js";
 import { safeText } from "../util/safe.js";
-import { HARNESS_AGENTS, parseAgentLine, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./stream.js";
+import { parseAgentLine, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./stream.js";
+import { AGENT_ADAPTERS, claudeAccessError, validateAgentOptions } from "./agents.js";
+import { runAcp } from "./acp.js";
 
 export interface TurnRequest {
   agent: HarnessAgent;
@@ -37,38 +39,34 @@ export interface TurnSummary {
   /** The agent's last message, bounded. */
   reply: string;
   error?: string;
+  accessBlocked?: boolean;
 }
 export interface TurnOptions {
   resolveBin?: (name: string) => SendInvocation | undefined;
   onEvent?: (event: HarnessEvent) => void;
   signal?: AbortSignal;
   onCodexItem?: (item:Record<string,unknown>) => void;
+  /** Track a local writer even if the Workbench process disappears first. */
+  onSpawn?: (pid:number) => void;
 }
 
-const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 const MAX_LINE = 1_048_576;
 const MAX_STDERR = 4_096;
 
 export function buildTurnInvocation(request: TurnRequest, resolveBin?: TurnOptions["resolveBin"]): SendInvocation {
-  const { agent, prompt, model, resume, write } = request;
-  if (!HARNESS_AGENTS.includes(agent)) throw new Error("Choose Claude, Codex, or Antigravity.");
+  const { agent, prompt, model } = request;
+  validateAgentOptions(agent, request);
   if (!prompt.trim() || prompt.includes("\0")) throw new Error("Provide nonempty prompt text without NUL characters.");
   // A dash-led prompt can be interpreted as a flag.
   if (prompt.startsWith("-")) throw new Error("A prompt cannot start with a dash.");
   if (model !== undefined && !SEND_MODEL.test(model)) throw new Error("Invalid model name. Use up to 80 letters, digits, or ._:/-.");
-  if (resume !== undefined && !SESSION_ID.test(resume)) throw new Error("Invalid session id.");
   const bin = resolveSendTargetBin(agent, resolveBin);
   if (!bin || !isAbsolute(bin.file)) throw new Error(`No usable ${agent} CLI on PATH.`);
   if (process.platform === "win32" && !/\.(?:exe|com)$/i.test(bin.file)) throw new Error("Windows relays require a native executable or a resolved Node entry point.");
-  const modelArgs = model ? [agent === "codex" ? "-m" : "--model", model] : [];
-  if (agent === "antigravity") return { file: bin.file, args: [...bin.args, "--output-format", "stream-json",
-    "--sandbox", "--disable-slash-commands", "--mode", write ? "auto" : "plan",
-    ...modelArgs, ...(resume ? ["--conversation", resume] : []), "--print", prompt] };
-  const args = agent === "claude"
-    ? ["-p", "--output-format", "stream-json", "--verbose", ...modelArgs, ...(write ? ["--permission-mode", "acceptEdits"] : []), ...(resume ? ["--resume", resume] : []), prompt]
-    : ["exec", ...(resume ? ["resume"] : []), "--json", ...modelArgs,
-      "-c", write ? 'sandbox_mode="workspace-write"' : 'sandbox_mode="read-only"', ...(resume ? [resume] : []), prompt];
-  return { file: bin.file, args: [...bin.args, ...args] };
+  const adapter = AGENT_ADAPTERS[agent];
+  const args = [...bin.args, ...adapter.args(request)];
+  if (adapter.transport === "jsonl") args.push(prompt);
+  return { file: bin.file, args };
 }
 
 const zero = (): HarnessTokens => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0 });
@@ -80,6 +78,7 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
     return Promise.resolve({ agent, ...(request.model ? { model: request.model } : {}), ok: false, exitCode: 130, tokens: zero(), durationMs: 0, reply: "", error: "Turn cancelled." });
   }
   const started = performance.now();
+  if (AGENT_ADAPTERS[agent].transport === "acp") return runAcp(projectDir, request, invocation, options);
   return new Promise((done, fail) => {
     let settled = false;
     const finish = (summary: TurnSummary) => { if (!settled) { settled = true; done(summary); } };
@@ -89,8 +88,12 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
     });
     const env = invocationEnv(invocation);
     const child = spawn(invocation.file, invocation.args, { env, cwd: projectDir, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], signal: options.signal });
+    if (child.pid) {
+      try { options.onSpawn?.(child.pid); } catch { /* A missing PID must leave crash recovery unverified. */ }
+    }
     let model = request.model, sessionId: string | undefined, contextTokens: number | undefined, reply = "", error: string | undefined;
     let result: Extract<HarnessEvent, { type: "result" }> | undefined;
+    let denied: string | undefined;
     const summed = zero();
     const emit = (event: HarnessEvent) => {
       if (event.type === "session") { sessionId = event.sessionId; model ??= event.model; }
@@ -101,6 +104,7 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       }
       if (event.type === "result") result = event;
       if (event.type === "error") error = event.message;
+      if (event.type === "error" && event.accessBlocked) denied = event.message;
       try { options.onEvent?.(event); } catch { /* A listener cannot stop the turn. */ }
     };
     let pending = "";
@@ -132,7 +136,7 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
     child.once("close", (code, signal) => {
       lines("", true);
       const exitCode = code ?? (signal ? 128 + (osConstants.signals[signal] ?? 0) : 1);
-      const ok = exitCode === 0 && result?.ok === true;
+      const ok = !denied && exitCode === 0 && result?.ok === true;
       // Claude totals this turn. Codex and Antigravity report their running session totals.
       const reported = result?.tokens ?? summed;
       const base = agent !== "claude" && request.resume ? request.baseline : undefined;
@@ -141,10 +145,12 @@ export function runTurn(projectDir: string, request: TurnRequest, options: TurnO
       const priced = model && agent !== "antigravity" ? costOf(model, { input: tokens.input, cacheRead: tokens.cacheRead, cacheWrite5m: tokens.cacheWrite, cacheWrite1h: 0, output: tokens.output }) : null;
       const costUsd = result?.costUsd ?? priced ?? undefined;
       const lastErr = stderr.trim().split("\n").pop();
-      const failure = ok ? undefined : result?.error ?? error ?? (lastErr ? safeText(scrub(lastErr), 240) : `${agent} exited with code ${exitCode}.`);
+      if (!ok && agent === "claude") denied ??= claudeAccessError(result?.error) ?? claudeAccessError(lastErr);
+      const failure = ok ? undefined : denied ?? result?.error ?? error ?? (lastErr ? safeText(scrub(lastErr), 240) : `${agent} exited with code ${exitCode}.`);
       finish({ agent, ...(model ? { model } : {}), ...(sessionId ? { sessionId } : {}), ok, exitCode, tokens,
         ...(contextTokens !== undefined ? { contextTokens } : {}), ...(costUsd !== undefined ? { costUsd } : {}),
-        durationMs: Math.round(performance.now() - started), reply, ...(failure ? { error: failure } : {}) });
+        durationMs: Math.round(performance.now() - started), reply: denied ? "" : reply,
+        ...(denied ? { accessBlocked: true } : {}), ...(failure ? { error: failure } : {}) });
     });
   });
 }

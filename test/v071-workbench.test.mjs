@@ -172,7 +172,7 @@ test("turn requests are checked before any agent starts", async (t) => {
     assert.equal(r.status, 400);
     assert.match((await r.json()).error, pattern);
   };
-  await refused({ prompt: "x", agent: "gemini" }, /Claude, Codex, Antigravity, or Auto/);
+  await refused({ prompt: "x", agent: "unknown" }, /available coding agent/);
   await refused({ prompt: "--dangerously-skip-permissions", agent: "claude" }, /dash/);
   await refused({ prompt: "x", agent: "claude", threadId: "th_doesnotexist1" }, /saved thread/);
   await refused({ prompt: "x", agent: "claude", threadId: "../../etc" }, /saved thread/);

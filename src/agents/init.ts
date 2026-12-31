@@ -44,14 +44,15 @@ const HARNESS_MARKERS = {
   vscode: { workspace: [".vscode"], executables: ["code", "code-insiders", "vscode"] },
 } as const;
 
-export type ProjectHarness = keyof typeof HARNESS_MARKERS;
+// Grok can receive a handoff without installing any hooks in the project.
+export type ProjectHarness = keyof typeof HARNESS_MARKERS | "grok";
 export const projectHarness = (name: string | undefined): ProjectHarness | undefined => {
   const canonical = name === "agy" ? "antigravity" : name === "claude-code" ? "claude" : name;
-  return canonical && Object.hasOwn(HARNESS_MARKERS, canonical) ? canonical as ProjectHarness : undefined;
+  return canonical === "grok" || (canonical && Object.hasOwn(HARNESS_MARKERS, canonical)) ? canonical as ProjectHarness : undefined;
 };
 
 export function detectHarnesses(projectDir: string, env = process.env) {
-  return (Object.keys(HARNESS_MARKERS) as ProjectHarness[]).flatMap((agent) => {
+  return (Object.keys(HARNESS_MARKERS) as (keyof typeof HARNESS_MARKERS)[]).flatMap((agent) => {
     const marker = HARNESS_MARKERS[agent];
     const workspace = marker.workspace.filter((path) => {
       try {

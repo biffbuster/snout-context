@@ -34,6 +34,7 @@ export { routeTask, routeInProject, renderRoute, type RouteProvider, type RouteI
 export { recordRouteOutcome, readRouteOutcomes, summarizeRouteOutcomes, calibrateTier, type RouteOutcome, type RouteOutcomeSummary, type ShapeOutcomeSummary } from "./context/route-ledger.js";
 export { sendTask, buildSendInvocation, resolveSendBin, type SendInvocation, type SendOptions, type SendRequest, type SendTarget } from "./context/send.js";
 export { parseAgentLine, parseAntigravityLine, parseClaudeLine, parseCodexLine, HARNESS_AGENTS, type HarnessAgent, type HarnessEvent, type HarnessTokens } from "./harness/stream.js";
+export { AGENT_CAPABILITIES } from "./harness/agents.js";
 export { buildTurnInvocation, runTurn, type TurnOptions, type TurnRequest, type TurnSummary } from "./harness/run.js";
 export { isThreadId, listThreads, loadThread, runThreadTurn, threadTotals, type Thread, type ThreadOptions, type ThreadTurn, type ThreadTurnRequest } from "./harness/thread.js";
 export { observeEdits, testRun, type PatchRef, type TestRun, type WorkReceipt } from "./harness/review.js";

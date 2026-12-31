@@ -5,8 +5,8 @@
 import { scrub } from "../memory/history.js";
 import { safeText } from "../util/safe.js";
 
-export const HARNESS_AGENTS = ["claude", "codex", "antigravity"] as const;
-export type HarnessAgent = (typeof HARNESS_AGENTS)[number];
+import { claudeAccessError, type HarnessAgent } from "./agents.js";
+export { HARNESS_AGENTS, type HarnessAgent } from "./agents.js";
 
 export interface HarnessTokens { input: number; cacheRead: number; cacheWrite: number; output: number }
 export type HarnessEvent =
@@ -16,7 +16,7 @@ export type HarnessEvent =
   /** One model call. contextTokens is the prompt that call sent: what the context meter shows. */
   | { type: "usage"; tokens: HarnessTokens; contextTokens?: number }
   | { type: "result"; ok: boolean; tokens?: HarnessTokens; costUsd?: number; error?: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; accessBlocked?: boolean };
 
 // Keep complete message blocks within the existing JSON-line guard.
 const MAX_TEXT = 1_048_576;
@@ -52,6 +52,8 @@ export function parseClaudeLine(line: string): HarnessEvent[] {
   if (!row) return [];
   if (row.type === "system" && row.subtype === "init") return session(row.session_id, row.model);
   if (row.type === "assistant") {
+    const denied = claudeAccessError(row.error);
+    if (denied) return [{ type: "error", message: denied, accessBlocked: true }];
     const message = object(row.message);
     const out: HarnessEvent[] = [];
     for (const block of Array.isArray(message?.content) ? message.content : []) {
@@ -118,7 +120,9 @@ export function parseCodexLine(line: string): HarnessEvent[] {
 
 export function parseAgentLine(agent: HarnessAgent, line: string): HarnessEvent[] {
   if (agent === "antigravity") return parseAntigravityLine(line);
-  return agent === "claude" ? parseClaudeLine(line) : parseCodexLine(line);
+  if (agent === "claude") return parseClaudeLine(line);
+  if (agent === "codex") return parseCodexLine(line);
+  return []; // ACP replies require a matched request and session.
 }
 
 export function parseAntigravityLine(line: string): HarnessEvent[] {
@@ -132,15 +136,18 @@ export function parseAntigravityLine(line: string): HarnessEvent[] {
   if (row?.event !== "result") return [];
   const result = object(row.result);
   if (!result) return [];
-  const ok = result.status === "SUCCESS";
+  // A denied tool can end with SUCCESS, usage and no answer. Never publish
+  // that as a completed conversation or advance its checkpoint.
+  const reply = text(result.response);
+  const empty = result.status === "SUCCESS" && !reply.trim();
+  const ok = result.status === "SUCCESS" && !empty;
   const usage = object(result.usage);
   // Keep the provider's input and output counters intact. Its separate cache attribution
   // is not an extra input charge, and can exceed a resumed turn's reported input.
   const tokens = usage ? { input: count(usage.input_tokens), cacheRead: 0, cacheWrite: 0, output: count(usage.output_tokens) } : undefined;
-  const reply = text(result.response);
   return [
     ...(reply.trim() ? [{ type: "text" as const, text: reply }] : []),
     { type: "result", ok, ...(tokens ? { tokens } : {}),
-      ...(!ok ? { error: label(result.error, 240) ?? label(result.status, 80) ?? "The Antigravity turn failed." } : {}) },
+      ...(!ok ? { error: label(result.error, 240) ?? (empty ? "Antigravity returned no reply. Check the conversation and tool permissions before trying again." : label(result.status, 80) ?? "The Antigravity turn failed.") } : {}) },
   ];
 }
