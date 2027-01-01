@@ -8,8 +8,8 @@ export const AGENT_CAPABILITIES = {
 } as const;
 
 export type HarnessAgent = keyof typeof AGENT_CAPABILITIES;
-export const isReviewer = (agent: unknown): agent is "antigravity" | "gemini" | "grok" =>
-  agent === "antigravity" || agent === "gemini" || agent === "grok";
+export const isReviewer = (agent: unknown): agent is "antigravity" | "claude" | "gemini" | "grok" =>
+  agent === "antigravity" || agent === "claude" || agent === "gemini" || agent === "grok";
 export const HARNESS_AGENTS: readonly HarnessAgent[] = Object.freeze(Object.keys(AGENT_CAPABILITIES) as HarnessAgent[]);
 
 /** Only inspect provider errors, never the content of a successful reply. */

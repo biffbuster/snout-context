@@ -538,7 +538,8 @@ function projectApi(root: string, opts: UiOptions) {
         return {preview,files:recovery.patch.files};
       }
       const data=workPreview(thread,body.action,safe,body.reviewer);
-      return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check,reviewer:data.reviewer};
+      return {preview:data.attachment,fingerprint:data.fingerprint,files:data.patch.files,check:data.check,reviewer:data.reviewer,
+        ...(data.writerModel ? {writerModel:data.writerModel} : {})};
     },
     // Only report the requested ID's status. Never pass an external ID to a turn.
     "POST /api/threads/neon-status": async (body) => {
@@ -1267,25 +1268,25 @@ function projectApi(root: string, opts: UiOptions) {
   }
   /** Follow consecutive reviews back to the exact original edit. A successful
    * chat message, a substituted session, or a changed local receipt breaks the chain. */
-  function reviewChain(thread: Thread, index: number, cfg: Config) {
+  function reviewOrigin(thread: Thread, index: number, cfg: Config): Thread["turns"][number] | undefined {
     const digest = thread.turns[index]?.work?.patch?.digest;
-    if (!digest) return false;
+    if (!digest) return;
     while (index >= 0) {
       const turn = thread.turns[index]!;
       if (!turn.ok || !turn.sessionId || !turn.postHandoffId || !turn.checkpointDigest ||
-          turn.work?.patch?.digest !== digest || !conversations.hasReceipt(thread,index)) return false;
+          turn.work?.patch?.digest !== digest || !conversations.hasReceipt(thread,index)) return;
       const packet = savedPacket(paths.snoutDir,turn.postHandoffId,cfg);
-      if (!packet || !matchesCheckpoint(turn,packet) || (packet.sessionId && packet.sessionId !== turn.sessionId)) return false;
-      if (turn.agent === "codex") return turn.work.state === "changed";
+      if (!packet || !matchesCheckpoint(turn,packet) || (packet.sessionId && packet.sessionId !== turn.sessionId)) return;
+      if (turn.agent === "codex") return turn.work.state === "changed" ? turn : undefined;
       if (!isReviewer(turn.agent) || turn.work.state !== "reviewed" ||
-          (turn.work.verdict !== "clean" && turn.work.verdict !== "findings")) return false;
+          (turn.work.verdict !== "clean" && turn.work.verdict !== "findings")) return;
       do { index--; } while (index >= 0 && !thread.turns[index]!.ok);
       const source = thread.turns[index];
       if (!source || turn.reviewOf !== reviewSourceDigest(thread.id,source) ||
-          turn.handoffId !== source.postHandoffId) return false;
+          turn.handoffId !== source.postHandoffId) return;
     }
-    return false;
   }
+  const reviewChain = (thread: Thread, index: number, cfg: Config) => Boolean(reviewOrigin(thread, index, cfg));
 
   /** A failed reviewer may retry the last confirmed edit or review of it. */
   function retryReviewTurn(thread:Thread,cfg:Config): number | undefined {
@@ -1313,10 +1314,11 @@ function projectApi(root: string, opts: UiOptions) {
     const last=retryReviewIndex === undefined ? thread.turns.at(-1) : thread.turns[retryReviewIndex];
     const work=last?.work, patch=work?.patch;
     const applying=action==="apply", reviewed=last?.work?.state==="reviewed";
+    const origin=(reviewed || reviewer) && retryReviewIndex === undefined ? reviewOrigin(thread,thread.turns.length-1,cfg) : undefined;
     if (!["apply","review","verify","changes"].includes(action) || !last?.ok || !patch || !last.sessionId ||
         !last.postHandoffId || (applying && (!reviewed || work.verdict!=="findings" || !work.feedback)) ||
         (reviewed ? action==="verify" : last.agent!=="codex" || work.state!=="changed") ||
-        ((reviewed || reviewer) && retryReviewIndex === undefined && !reviewChain(thread,thread.turns.length-1,cfg)))
+        ((reviewed || reviewer) && retryReviewIndex === undefined && !origin))
       throw new HttpError(409,"No matching reviewable changes for this task.");
     let diff:string;
     try {
@@ -1336,10 +1338,12 @@ function projectApi(root: string, opts: UiOptions) {
     if (action==="verify" && (!check?.passed || check.exit!==0 || check.failed || check.digest!==patch.digest))
       throw new HttpError(409,"No passing test evidence matches these changes. After the last edit, finish with a supported test command (node --test, go test, vitest run, pytest or cargo test).");
     const attachment=applying ? work.feedback! : diff;
+    const writerModel=applying ? origin?.model : undefined;
     const fingerprint=createHash("sha256").update(JSON.stringify([thread.id,thread.turns.length,last.postHandoffId,
       last.sessionId,patch.digest,action,attachment,reviewer ?? null,
+      ...(applying && writerModel ? [writerModel] : []),
       ...(retryReviewIndex === undefined ? [] : [retryReviewIndex,last.checkpointDigest,thread.turns.slice(retryReviewIndex+1)])])).digest("hex");
-    return {patch,attachment,fingerprint,check,retryReviewIndex,reviewer};
+    return {patch,attachment,fingerprint,check,retryReviewIndex,reviewer,writerModel};
   }
 
   /** One chat turn, streamed as JSON lines. Closing the request stops the agent. */
@@ -1512,10 +1516,12 @@ function projectApi(root: string, opts: UiOptions) {
       const reviewing=body.workAction==="review";
       if (!current || (!reviewing && body.workAction!=="apply") || body.expectedTurns!==current.turns.length ||
           (reviewing ? !isReviewer(body.agent) || model!==(body.agent==="antigravity"?"gemini-4-neon-medium":undefined)
-            : body.agent!=="codex" || model!=="gpt-6-astra") ||
+            : body.agent!=="codex") ||
           Boolean(body.write)===reviewing || attachment || body.parentId || body.draftFor)
         throw new HttpError(400,"Use the selected agent and the displayed permissions for this step.");
       const data=workPreview(current,body.workAction,safe,reviewing?agent:undefined);
+      if (!reviewing && model!==data.writerModel && !(data.writerModel===undefined && model==="gpt-6-astra"))
+        throw new HttpError(400,"Use the selected agent and the displayed permissions for this step.");
       if (data.fingerprint!==body.workFingerprint) throw new HttpError(409,"Preview expired. Inspect the latest changes.");
       attachment=data.attachment;
       if (reviewing) review=data.patch;
