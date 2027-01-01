@@ -1822,7 +1822,7 @@ async function openThread(id,preferredPane) {
 function reviewStatus(work) {
   return work.verdict==="findings" ? "Changes suggested" : work.verdict==="clean" ? "No changes requested" : "Review incomplete";
 }
-const reviewAgents = () => ["antigravity","gemini","grok"].filter(a=>shared.agents.includes(a));
+const reviewAgents = () => ["antigravity","claude","gemini","grok"].filter(a=>shared.agents.includes(a));
 const reviewName = a => a==="antigravity" ? "Neon" : agentName(a);
 function bindSession(chat) {
     chat.paint = renderChat;
@@ -2044,8 +2044,10 @@ function bindSession(chat) {
       : "Apply the valid findings from the review to this patch. Add regression coverage, then run the project's test command as the final command. Report the changes and test results.");
     const cancel=button("Cancel",()=>dialog.close()),actions=el("div","actions",cancel);
     const detail=el("div","stack");
+    const applyOrigin=!reviewing ? chat.view.thread.turns.findLast(t=>t.ok && t.agent==="codex" && t.work?.state==="changed") : null;
+    const applyBadge=applyOrigin?.model===astraModel ? "Astra · Edit once" : "Codex · Edit once";
     editDialog(reviewing?"Request review":"Apply feedback",el("div","stack work-dialog",
-      reviewing ? field("Reviewer",picker) : el("div","row",aiBadge("codex","Astra · Edit once"),
+      reviewing ? field("Reviewer",picker) : el("div","row",aiBadge("codex",applyBadge),
         description("Feedback from "+reviewName(chat.view.thread.turns.at(-1).agent))),
       detail,field("Instructions",task),actions));
 
@@ -2076,7 +2078,7 @@ function bindSession(chat) {
         const draft={text:task.value,reviewer};
         workDrafts.set(key,draft);
         dialog.close();
-        stageMessage(reviewing?reviewer:"codex",draft.text.trim());
+        stageMessage(reviewing?reviewer:"codex",draft.text.trim(),reviewing?undefined:(data.writerModel ?? ""));
         chat.write=!reviewing;
         await sendTurn({workAction:action,workFingerprint:data.fingerprint});
         const thread=chat.view?.thread;
@@ -2120,10 +2122,11 @@ function bindSession(chat) {
       appendNextAction(blocks,live.turn,live.texts.join("\n\n").trim(),live.forNeon,false);
     return blocks;
   }
-  function stageMessage(agent,draft) {
+  function stageMessage(agent,draft,model) {
     if (chat.controller || chat.incoming || chat.draft.trim()) return say("Finish the current message before preparing another.",true);
     if (draft.length > 16000) return say("Select a shorter excerpt before sending.",true);
-    chat.beforeRoute = null; chat.draft = draft; chat.agent = agent; chat.model = agent === "antigravity" ? neonModels.medium : agent === "codex" ? astraModel : "";
+    chat.beforeRoute = null; chat.draft = draft; chat.agent = agent;
+    chat.model = model !== undefined ? model : agent === "antigravity" ? neonModels.medium : agent === "codex" ? astraModel : "";
     chat.effort = "auto"; chat.manualPick = true; chat.write = false; chat.autoHint = null;
     renderChat(); chat.input.focus?.(); chat.input.scrollTop = 0;
   }
